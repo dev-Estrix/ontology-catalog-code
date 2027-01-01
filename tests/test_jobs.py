@@ -22,6 +22,7 @@ from ontology_catalog.reading import utc_now
 from ontology_catalog.stops import explain
 from tests.practice import Practice, ROOT, LEAF, ORIGIN, turtle
 from tests.test_evidence import simulated_reader
+from tests.test_pages import Markup
 
 # What the log of a run may say of a fault: its kind, and lines of this program.
 LINES = r"^ValueError( [a-z_]+[.]py:[0-9]+)+$"
@@ -1550,6 +1551,9 @@ class Jobs(TestCase):
             page = (self.site(f"disagree-{n}") / f"submissions/{n}/index.html").read_text()
             for text in (self.reply.read_text(), page):
                 self.assertIn("The two readers disagree", text)
+                self.assertIn("catalog’s readers may have resolved a relative name differently", text)
+                self.assertNotIn("had to guess", text)
+                self.assertNotIn("Declare these annotation properties", text)
                 self.assertNotIn("A curator can now review", text)
                 self.assertIn("close and reopen", text)
             self.assertIn("The check found a problem in 2 files", page)
@@ -1586,10 +1590,14 @@ class Jobs(TestCase):
             return dict(report, code="axiom-guessed")
         self.submit(reader=reader)
         self.assertEqual(catalog.submissions(self.data)[1]["latest"]["outcome"], "incomplete")
-        self.assertIn("The check read every file and found this in the submitted file.", self.reply.read_text())
         self.assertNotIn("stopped", self.reply.read_text())
         page = (self.site("awaiting") / "submissions/1/index.html").read_text()
-        self.assertIn("The check read every file and found this in the submitted file.", page)
+        for text in (page, self.reply.read_text()):
+            self.assertIn("The catalog read both files.", text)
+            self.assertIn("1 annotation property", text)
+            self.assertIn("neither this file nor its imports declare", text)
+            self.assertIn("The publisher of the main file", text)
+            self.assertNotIn("had to guess", text)
         self.assertIn("A curator can now review", page)
         key = self.approve()
         self.assertTrue(key)
@@ -1597,6 +1605,70 @@ class Jobs(TestCase):
         row = register.active(self.records, self.data)[key]
         self.assertEqual((row["latest"]["outcome"], row["change"]), ("incomplete", "unchanged"))
         self.assertIn("Incomplete as read", (self.site("site") / f"ontologies/{key}/index.html").read_text())
+
+    def test_one_undeclared_annotation_in_an_import_follows_the_listed_reading(self):
+        imports = [f"{ORIGIN}/branch-{i}" for i in range(1, 6)]
+        self.source.routes[ROOT] = 200, turtle(ROOT, imports)
+        for address in imports:
+            self.source.routes[address] = 200, turtle(address)
+        affected = imports[1]
+        first, later = "urn:test:changeNote", "urn:test:editorNote"
+
+        def check(number, example):
+            self.source.routes[affected] = 200, turtle(affected, [imports[0]]) + (
+                f'<{affected}#Tree> <{example}> "A note" .\n').encode()
+
+            def reader(folder, documents):
+                report = simulated_reader(folder, documents)
+                self.assertEqual(documents[2]["asked"], affected)
+                report["documents"][2].update(undeclared_annotations=1, undeclared_examples=[f"<{example}>"])
+                return dict(report, code="axiom-guessed")
+
+            self.submit(number, reader=reader)
+
+        def opening(page):
+            return Markup(page.partition('<section id="evidence"')[0]).text
+
+        check(1, first)
+        reply = self.reply.read_text()
+        self.assertTrue(reply.startswith("Incomplete as read."))
+        submission = "submissions/1/index.html"
+        waiting = (self.site("waiting") / submission).read_text()
+        self.assertNotIn(first, waiting)
+        self.assertNotIn(first, reply)
+        anchor = "evidence-latest-attempt-file-2"
+        self.assertIn("#" + anchor, Markup(waiting).links)
+        self.assertEqual(Markup(waiting).ids.count(anchor), 1)
+        for source, text in (("issue", reply), ("page", opening(waiting))):
+            with self.subTest(source=source):
+                self.assertIn(affected, text)
+                self.assertIn("publisher of imported file 2", text)
+                self.assertIn("neither this file nor its imports declare", text)
+                self.assertIn("shows property names only for the listed reading", text)
+                for words in ("all 6 files", "1 annotation property", "publisher", "curator", "review"):
+                    self.assertIn(words, text.lower())
+                self.assertNotIn("had to guess", text.lower())
+
+        key = self.approve()
+        self.assertTrue(key)
+        listed = self.site("listed")
+        card = Markup((listed / "index.html").read_text())
+        self.assertIn(f"ontologies/{key}/index.html#{anchor}", card.links)
+        self.assertIn(first, card.text)
+        check(None, later)
+        changed = self.site("changed")
+        self.assertEqual(register.active(self.records, self.data)[key]["change"], "imports")
+        for route in (submission, f"ontologies/{key}/index.html"):
+            with self.subTest(route=route):
+                page = (changed / route).read_text()
+                summary = opening(page)
+                self.assertNotIn(later, summary)
+                self.assertNotIn(first, summary)
+                self.assertIn(first, page.partition('id="evidence-listed-reading"')[2])
+                before = (listed / route).read_text()
+                self.assertIn(first, opening(before))
+                self.assertNotIn("shows property names only for the listed reading", opening(before))
+                self.assertEqual(Markup(before).ids.count(anchor), 1)
 
     def test_record_with_issue_title_is_not_a_form(self):
         self.prepare()

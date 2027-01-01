@@ -600,6 +600,58 @@ class PageTests(unittest.TestCase):
                       "Request finished " + check["documents"][0]["finished"]):
             self.assertIn(value, text)
 
+    def test_annotation_counts_belong_to_each_file_and_distinguish_guesses(self):
+        from ontology_catalog import evidence, reading as reader
+        from tests.practice import Practice, ROOT, LEAF
+        from tests.test_evidence import answer
+        headers = reader.inspect(ROOT, Practice())
+        headers["documents"][1].update(title="Leaf & Stem", answered=LEAF + "/LeafOntology.ttl")
+        report = answer(headers["documents"])
+        report["code"] = "axiom-guessed"
+        main, leaf = report["documents"]
+        main.update(guessed=2, guessed_annotations=1, guessed_examples=[
+            "<urn:test:label> as OWLAnnotationProperty", "<urn:test:plant> as OWLClass"])
+        leaf.update(undeclared_annotations=2, undeclared_examples=["<urn:test:label>", "<urn:test:source>"])
+        check = evidence.combine(headers, report)
+        item = dict(row(), address=ROOT, listed=check, latest=check, last_successful=check)
+        reply = pages.issue_stop(dict(item, key=None, listed=None))
+        self.assertIn("LeafOntology.ttl", reply)
+        self.assertIn(f"`{LEAF}`", reply)
+        self.assertNotIn("Leaf & Stem", reply)
+        self.assertNotIn("urn:test:", reply)
+        opening = Markup(pages.listing(item)).text.split("Reading history")[0]
+        for text in (opening, reply):
+            self.assertIn("limitation in 2 files", text)
+            self.assertIn("guessed that 1 property", text)
+            self.assertIn("2 annotation properties", text)
+            self.assertIn("publisher of each affected file", text)
+            self.assertNotIn("3 annotation properties", text)
+        self.assertIn("Leaf & Stem", opening)
+        self.assertIn("urn:test:label", opening)
+        self.assertIn("urn:test:source", opening)
+        self.assertNotIn("urn:test:plant", opening)
+
+    def test_annotation_opening_skips_incomplete_names_and_keeps_the_notice(self):
+        from ontology_catalog.stops import explain
+        item = row()
+        check = item["latest"]
+        check.update(outcome="incomplete", stop=explain("axiom-guessed"), owl=matching_report(check))
+        check["documents"][0].update(imports=[])
+        report = check["owl"]["documents"][0]
+        report.update(undeclared_annotations=1, imports=[])
+        for name in ("[name omitted]", "[local name omitted]", "[Value withheld for privacy]",
+                     "<urn:test:cut…", "<https://example.org/a?token>", "<urn:test:available>"):
+            report["undeclared_examples"] = [name]
+            page = Markup(pages.listing(item)).text.split("Reading history")[0]
+            self.assertIn("read 1 file", page)
+            self.assertIn("this file does not declare", page)
+            self.assertEqual("Property IRI" in page, name == "<urn:test:available>")
+        check["documents"][0]["local_names"] = True
+        self.assertNotIn("urn:test:available", Markup(pages.home([item])).text)
+        issue = pages.issue_stop(dict(item, key=None, listed=None), notice="Check the earlier entry.")
+        self.assertIn("Check the earlier entry.", issue)
+        self.assertNotIn("A curator can now review", issue)
+
     def test_owl_xml_does_not_treat_a_missing_declaration_as_a_guess(self):
         item = row()
         item["latest"] = reading(2, None)
