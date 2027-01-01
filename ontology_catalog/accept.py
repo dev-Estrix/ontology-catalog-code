@@ -362,6 +362,8 @@ def accept(args):
         report["catalog_errors"] = sum(first["outcome"] == "error" for _, first, _ in results)
         for item, first, _ in results:
             recheck(args.data, rows[item["ref"]], first, utc_now())
+        # If the next run could not read what this one recorded, stop here, and nothing is published.
+        active(args.records, args.data)
         note = dict(checked_at=utc_now(), checked=[], read=[], not_received=[], other=[])
         for item, first, _ in results:
             # A listing set aside until the run ended has a history entry but no attempt.

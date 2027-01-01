@@ -212,6 +212,7 @@ def withdraw(key, reason, records, data):
     except Exception:
         save(path, original)
         raise
+    active(records, data)
     return result
 
 
@@ -389,8 +390,11 @@ def approve(n, address, records, data, answer, marker, *, decided_at=None, said=
         if bar := identity_notice(records, known, row):
             return finish(f"{bar} No listing changed.")
         # The same file cannot have changed its name. If a newer reader finds another one in it, a label takes that.
-        if held and not (same_ontology(stated, held)
-                         or history.same_file(history.named(row["listed"], row["last_successful"]), result)):
+        same_file = held and history.same_file(history.named(row["listed"], row["last_successful"]), result)
+        if same_file and not stated:
+            return finish("The catalog’s readers have changed and find no ontology IRI in the same file any more. "
+                          "The listing keeps its reading and its name.")
+        if held and not (same_file or same_ontology(stated, held)):
             return finish("The ontology identifier changed. A curator must review the identity. If this is another "
                           "ontology, the curator can withdraw this listing for the reason ‘identity’ and list a new "
                           "submission of the file. No listing changed.")
@@ -447,6 +451,8 @@ def approve(n, address, records, data, answer, marker, *, decided_at=None, said=
     save(data / "readings" / key / "listed.json", result)
     save(data / "submissions" / f"{n}.json", row)
     save(records / "ontologies" / f"{key}.json", _record(row))
+    # A run publishes nothing if the program stops here. So no decision can leave a record that the next run refuses.
+    active(records, data)
     if row["last_successful"] != result:
         note += " The listing shows what the readers found and explains the result of the check."
     return finish(f"The curator listed the reading of {result['checked_at']} for {key}. "

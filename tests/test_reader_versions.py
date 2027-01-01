@@ -14,7 +14,7 @@ from unittest.mock import patch
 from ontology_catalog import evidence, header, history, reading, register
 from ontology_catalog.evidence import digest, load
 from tests import test_jobs
-from tests.practice import LEAF, ORIGIN, ROOT
+from tests.practice import LEAF, ORIGIN, ROOT, turtle
 
 _TURTLE = f"""@prefix owl: <http://www.w3.org/2002/07/owl#> . @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
 @prefix dcterms: <http://purl.org/dc/terms/> . @prefix skos: <http://www.w3.org/2004/02/skos/core#> . @prefix : <{ROOT}#> .
@@ -147,6 +147,25 @@ class ChangedReaders(TestCase):
             self.assertEqual(self.approve(), key)
         row = register.active(self.records, self.data)[key]
         self.assertEqual((row["listed"]["ontology_iri"], row["last_successful"]), (ORIGIN + "/hedge", row["listed"]))
+
+    def test_a_reader_that_finds_no_name_any_more_takes_none_away(self):
+        """The address may also be that of a listing without a name, and then two listings would be known by it."""
+        self.source.routes[ROOT] = 200, b"@prefix owl: <http://www.w3.org/2002/07/owl#> . <#Oak> a owl:Class ."
+        self.submit()
+        register.withdraw(self.approve(), "identity", self.records, self.data)
+        self.source.routes[ROOT] = 200, turtle(ROOT)
+        self.submit(2)
+        key = self.approve(2)
+        row = register.active(self.records, self.data)[key]
+        newer = deepcopy(row["latest"])
+        for found in (newer, newer["documents"][0], newer["owl"]["documents"][0]):
+            found["ontology_iri"] = None
+        newer["readers"][0] = settings = dict(evidence.HEADER, reader_version=reading.HEADER_READER + 1)
+        with patch.object(evidence, "HEADER", settings):
+            register.recheck(self.data, row, newer)
+            self.assertIsNone(self.approve(2))
+        self.assertIn("The listing keeps its reading and its name.", self.reply.read_text())
+        self.assertEqual(register.active(self.records, self.data)[key]["listed"]["ontology_iri"], ROOT)
 
     def test_a_changed_reader_cannot_take_the_name_of_another_listing(self):
         self.submit()

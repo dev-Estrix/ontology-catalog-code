@@ -243,6 +243,24 @@ class Courses(TestCase):
         self.submit(None)
         self.assertEqual(self.row(key)["change"], "imports")
 
+    def test_a_run_stops_before_it_records_what_the_next_one_would_refuse(self):
+        """No rule of this program is known to fail so. These stand for one that does."""
+        self.source.routes = {ROOT: (200, BROKEN), LEAF: (200, turtle(LEAF))}
+        self.submit()
+        key = self.approve()
+        self.submit(2, LEAF)
+        self.approve(2, LEAF)
+        self.source.routes[ROOT] = 200, turtle(LEAF)
+        self.submit(None)
+        before = {path: path.read_bytes() for tree in (self.data, self.records) for path in tree.rglob("*") if path.is_file()}
+        with patch.object(register, "identity_notice", return_value=""), self.assertRaises(ValueError):
+            self.approve()
+        for path, content in before.items():
+            path.write_bytes(content)
+        self.assertEqual(self.row(key)["change"], "root")
+        with patch.object(register, "successful", return_value=False), self.assertRaises(ValueError):
+            self.on(2, self.submit, None)
+
     def test_what_did_not_arrive_is_not_listed(self):
         for n, answer in enumerate(((404, b""), (200, PAGE), (200, b"")), 1):
             address = f"{ORIGIN}/{n}"
