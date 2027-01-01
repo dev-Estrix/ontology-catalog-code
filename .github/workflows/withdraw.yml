@@ -113,10 +113,17 @@ jobs:
           took() {
             # A push whose answer was lost may have been taken all the same. Then both commits stand in GitHub's branches,
             # and deciding again would answer as if this run had recorded nothing.
-            git -C "$main" -c "http.extraheader=$auth" fetch --quiet "$remote" \
-              "+refs/heads/main:refs/remotes/took/main" "+refs/heads/data:refs/remotes/took/data" 2>/dev/null || return 1
-            git -C "$main" merge-base --is-ancestor HEAD refs/remotes/took/main || return 1
-            git -C "$main" merge-base --is-ancestor "$(git -C "$data" rev-parse HEAD)" refs/remotes/took/data
+            # GitHub may give no answer at that very moment either, so it is asked up to four times.
+            for ask in 1 2 3 4; do
+              if git -C "$main" -c "http.extraheader=$auth" fetch --quiet "$remote" \
+                "+refs/heads/main:refs/remotes/took/main" "+refs/heads/data:refs/remotes/took/data" 2>/dev/null; then
+                git -C "$main" merge-base --is-ancestor HEAD refs/remotes/took/main || return 1
+                git -C "$main" merge-base --is-ancestor "$(git -C "$data" rev-parse HEAD)" refs/remotes/took/data
+                return
+              fi
+              if [ "$ask" != 4 ]; then sleep $(( ask * 5 )); fi
+            done
+            return 1
           }
           # Runs that start together take turns, each with one push. A batch of labels can start twenty at once.
           for attempt in $(seq 40); do
@@ -197,11 +204,16 @@ jobs:
             # Only a page that the catalog itself opened counts: anybody can open an issue with the same title.
             number="$( { gh api --method GET "repos/$GITHUB_REPOSITORY/issues" -f state=open -f creator='github-actions[bot]' -f per_page=100 \
               | jq --raw-output --arg title "$1" '[.[] | select((.pull_request | not) and .title == $title) | .number] | first // empty'; } || true)"
-            if [ -n "$number" ]; then
-              gh issue comment "$number" --repo "$GITHUB_REPOSITORY" --body "$2"
-            else
-              gh issue create --repo "$GITHUB_REPOSITORY" --title "$1" --body "$2"
-            fi
+            # A request that GitHub did not take is tried again, as the answers are.
+            for try in 1 2 3; do
+              if [ -n "$number" ]; then
+                gh issue comment "$number" --repo "$GITHUB_REPOSITORY" --body "$2" && return 0
+              else
+                gh issue create --repo "$GITHUB_REPOSITORY" --title "$1" --body "$2" && return 0
+              fi
+              sleep $(( try * 5 ))
+            done
+            return 1
           }
           # The key has a key's form whenever this job runs, and each listing gets a page of its own.
           title="A withdrawal did not finish: $KEY"

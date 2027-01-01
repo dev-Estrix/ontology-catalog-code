@@ -145,8 +145,14 @@ class WorkflowCommands(unittest.TestCase):
         publish = text[text.index("\n  publish:\n"):text.index("\n  answer:\n")]
         self.assertIn("    if: always() && needs.record.result == 'success' && needs.record.outputs.recorded == 'yes'\n", publish)
         answer = text[text.index("\n  answer:\n"):text.index("\n  fault:\n")]
-        for words in ('elif [ ! -e "$RUNNER_TEMP/answer/comment.md" ]; then', "recorded nothing new", "failure)", "cancelled)"):
+        for words in ('if [ -n "$EXPECT" ] && [ "$sum" = "$EXPECT" ]; then', "recorded nothing new", "failure)", "cancelled)"):
             self.assertIn(words, answer)
+        # The answer job posts only the text whose sum the recording job itself named, whatever file arrives.
+        self.assertIn("      answer: ${{ steps.place.outputs.answer }}\n", record)
+        self.assertEqual(record.count("              told\n              exit 0\n"), 2)
+        self.assertIn("          EXPECT: ${{ needs.record.outputs.answer }}\n", answer)
+        self.assertIn('if [ -s "$file" ]; then say --body-file "$file"; fi', answer)
+        self.assertEqual(answer.count("--body-file"), 1)
         # A push whose answer was lost is found recorded at the next try, and is then published.
         nothing = record[record.index('echo "Nothing to record."'):record.index("git -C \"$data\" commit")]
         self.assertIn('if [ "$attempt" -gt 1 ]; then echo "recorded=yes" >> "$GITHUB_OUTPUT"; fi', nothing)
@@ -213,6 +219,10 @@ class WorkflowCommands(unittest.TestCase):
         fault = check[check.index("\n  fault:\n"):]
         # A run that stopped early or was not published names its catalog errors beside the other fault.
         self.assertEqual(fault.count('.$more"\n'), 2)
+        # Pages that were not published are not said to show anything.
+        self.assertIn('if [ "$PUBLISHED" = "success" ]; then shown="their pages say so for this check"; fi', fault)
+        self.assertEqual(fault.count('and $shown."\n'), 2)
+        self.assertNotIn('those listings, and their pages say so for this check."', fault)
         self.assertIn('page "$title" "$text The fault is the catalog\'s, not an ontology\'s. The run: $RUN_URL"', fault)
 
     def test_an_answer_that_could_not_be_written_is_tried_again_and_then_told(self):
@@ -235,6 +245,18 @@ class WorkflowCommands(unittest.TestCase):
         answer = listing[listing.index("\n  answer:\n"):listing.index("\n  fault:\n")]
         self.assertLess(answer.index("          esac\n"), answer.index('if [ "$PUBLISHED" = "failure" ]; then'))
         self.assertLess(answer.index('if [ "$PUBLISHED" = "failure" ]; then'), answer.index("again gh issue close"))
+        # A publication that a newer one replaced is told, a label is said to be off only when it is,
+        # and an issue that could not be closed is told as that.
+        self.assertIn('          elif [ "$PUBLISHED" = "cancelled" ]; then\n', answer)
+        self.assertIn('if again gh issue edit "$NUMBER" --repo "$GITHUB_REPOSITORY" --remove-label listed; then', answer)
+        self.assertIn('|| say --body "The listing is recorded. This issue could not be closed just now', answer)
+        # The maintainers' page is written with the same three tries.
+        for name in ("check", "intake", "list", "withdraw"):
+            text = workflow(name)
+            page = text[text.index("          page() {\n"):]
+            page = page[:page.index("\n          }\n")]
+            self.assertIn("for try in 1 2 3; do", page)
+            self.assertEqual(page.count("&& return 0"), 2)
 
     def test_the_time_of_a_decision_is_held_to_its_form_before_a_filter_uses_it(self):
         text = workflow("list")
@@ -249,8 +271,16 @@ class WorkflowCommands(unittest.TestCase):
                 text = workflow(name)
                 self.assertEqual(text.count(push), 1)
                 took = text[text.index("          took() {\n"):text.index("for attempt in")]
-                self.assertIn("merge-base --is-ancestor", took)
-                self.assertIn("|| return 1", took)
+                # GitHub is asked again when it gives no answer, and only a commit that stands there counts as taken.
+                self.assertIn("            for ask in 1 2 3 4; do\n", took)
+                if push == one:
+                    self.assertIn('                git -C "$data" merge-base --is-ancestor HEAD FETCH_HEAD\n'
+                                  "                return\n", took)
+                else:
+                    self.assertIn('                git -C "$main" merge-base --is-ancestor HEAD refs/remotes/took/main || return 1\n'
+                                  '                git -C "$main" merge-base --is-ancestor "$(git -C "$data" rev-parse HEAD)" '
+                                  "refs/remotes/took/data\n                return\n", took)
+                self.assertIn("            done\n            return 1\n          }\n", took)
 
     def test_withdraw(self):
         from ontology_catalog.register import WITHDRAWAL_REASONS

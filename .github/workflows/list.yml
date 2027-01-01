@@ -101,10 +101,17 @@ jobs:
           took() {
             # A push whose answer was lost may have been taken all the same. Then both commits stand in GitHub's branches,
             # and deciding again would answer as if this run had recorded nothing.
-            git -C "$main" -c "http.extraheader=$auth" fetch --quiet "$remote" \
-              "+refs/heads/main:refs/remotes/took/main" "+refs/heads/data:refs/remotes/took/data" 2>/dev/null || return 1
-            git -C "$main" merge-base --is-ancestor HEAD refs/remotes/took/main || return 1
-            git -C "$main" merge-base --is-ancestor "$(git -C "$data" rev-parse HEAD)" refs/remotes/took/data
+            # GitHub may give no answer at that very moment either, so it is asked up to four times.
+            for ask in 1 2 3 4; do
+              if git -C "$main" -c "http.extraheader=$auth" fetch --quiet "$remote" \
+                "+refs/heads/main:refs/remotes/took/main" "+refs/heads/data:refs/remotes/took/data" 2>/dev/null; then
+                git -C "$main" merge-base --is-ancestor HEAD refs/remotes/took/main || return 1
+                git -C "$main" merge-base --is-ancestor "$(git -C "$data" rev-parse HEAD)" refs/remotes/took/data
+                return
+              fi
+              if [ "$ask" != 4 ]; then sleep $(( ask * 5 )); fi
+            done
+            return 1
           }
           # The catalog's own comments that stood on the page before the label was set. If a file matches a November entry only
           # in part, the program gives it that entry's key only if it has said so there, for the same check.
@@ -213,6 +220,7 @@ jobs:
         run: |
           again() {
             # A request that GitHub did not take is tried again. Without the answer nobody would be told what was decided.
+            # If only GitHub's reply was lost, a comment stands twice, which is better than not at all.
             for try in 1 2 3; do
               if "$@"; then return 0; fi
               sleep $(( try * 5 ))
@@ -236,11 +244,15 @@ jobs:
               else
                 say --body "Nothing was listed. The submission's page on the catalog says what the latest check found."
               fi
-              gh issue edit "$NUMBER" --repo "$GITHUB_REPOSITORY" --remove-label listed || true
+              again gh issue edit "$NUMBER" --repo "$GITHUB_REPOSITORY" --remove-label listed || true
               ;;
             not-curator)
-              gh issue edit "$NUMBER" --repo "$GITHUB_REPOSITORY" --remove-label listed || true
-              say --body "Only the catalog's curator can list a submission. The label was taken off."
+              # The answer says that the label was taken off only when it was.
+              if again gh issue edit "$NUMBER" --repo "$GITHUB_REPOSITORY" --remove-label listed; then
+                say --body "Only the catalog's curator can list a submission. The label was taken off."
+              else
+                say --body "Only the catalog's curator can list a submission."
+              fi
               ;;
             *)
               echo "Nothing to answer."
@@ -249,10 +261,16 @@ jobs:
           # A decision that listed nothing can still have recorded something, and its publication can fail as well.
           if [ "$PUBLISHED" = "failure" ]; then
             say --body "The pages could not be published just now. They follow with the next publication. The fault is the catalog's."
+          elif [ "$PUBLISHED" = "cancelled" ]; then
+            say --body "The pages follow with the next publication."
           fi
           if [ "$OUTCOME" = "listed" ]; then
-            again gh issue close "$NUMBER" --repo "$GITHUB_REPOSITORY" --reason completed
+            # An issue that stays open after its listing is no fault of the answer, and is told as what it is.
+            again gh issue close "$NUMBER" --repo "$GITHUB_REPOSITORY" --reason completed \
+              || say --body "The listing is recorded. This issue could not be closed just now; a maintainer can close it."
           fi
+          # How much of the hour's allowance of requests is left to the runs, for whoever paces many submissions.
+          gh api rate_limit --jq '.resources.core | "Requests left this hour: \(.remaining) of \(.limit)"' || true
 
   fault:
     needs: [list, publish, answer]
@@ -278,11 +296,16 @@ jobs:
             # Only a page that the catalog itself opened counts: anybody can open an issue with the same title.
             number="$( { gh api --method GET "repos/$GITHUB_REPOSITORY/issues" -f state=open -f creator='github-actions[bot]' -f per_page=100 \
               | jq --raw-output --arg title "$1" '[.[] | select((.pull_request | not) and .title == $title) | .number] | first // empty'; } || true)"
-            if [ -n "$number" ]; then
-              gh issue comment "$number" --repo "$GITHUB_REPOSITORY" --body "$2"
-            else
-              gh issue create --repo "$GITHUB_REPOSITORY" --title "$1" --body "$2"
-            fi
+            # A request that GitHub did not take is tried again, as the answers are.
+            for try in 1 2 3; do
+              if [ -n "$number" ]; then
+                gh issue comment "$number" --repo "$GITHUB_REPOSITORY" --body "$2" && return 0
+              else
+                gh issue create --repo "$GITHUB_REPOSITORY" --title "$1" --body "$2" && return 0
+              fi
+              sleep $(( try * 5 ))
+            done
+            return 1
           }
           told=0
           if [ "$LISTED" != "success" ]; then

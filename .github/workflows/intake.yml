@@ -124,6 +124,7 @@ jobs:
       issues: read
     outputs:
       recorded: ${{ steps.place.outputs.recorded }}
+      answer: ${{ steps.place.outputs.answer }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -206,8 +207,22 @@ jobs:
           took() {
             # A push whose answer was lost may have been taken all the same. Then this commit stands in GitHub's branch,
             # and placing the result again would tell of a change that was this run's own.
-            git -C "$data" -c "http.extraheader=$auth" fetch --quiet "$remote" refs/heads/data 2>/dev/null || return 1
-            git -C "$data" merge-base --is-ancestor HEAD FETCH_HEAD
+            # GitHub may give no answer at that very moment either, so it is asked up to four times.
+            for ask in 1 2 3 4; do
+              if git -C "$data" -c "http.extraheader=$auth" fetch --quiet "$remote" refs/heads/data 2>/dev/null; then
+                git -C "$data" merge-base --is-ancestor HEAD FETCH_HEAD
+                return
+              fi
+              if [ "$ask" != 4 ]; then sleep $(( ask * 5 )); fi
+            done
+            return 1
+          }
+          told() {
+            # The sum of the answer's text goes on as this job's own word. The answer job posts no other text,
+            # whatever a file of that name may hold when it arrives.
+            if [ -e "$RUNNER_TEMP/answer/comment.md" ]; then
+              echo "answer=$(sha256sum "$RUNNER_TEMP/answer/comment.md" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+            fi
           }
           # Runs that start together take turns, each with one push. A batch of labels can start twenty at once.
           for attempt in $(seq 40); do
@@ -223,11 +238,13 @@ jobs:
               echo "Nothing to record."
               # After a push that seemed refused, the record may stand all the same. Publishing once more does no harm.
               if [ "$attempt" -gt 1 ]; then echo "recorded=yes" >> "$GITHUB_OUTPUT"; fi
+              told
               exit 0
             fi
             git -C "$data" commit --quiet --message "Record submission $NUMBER"
             if git -C "$data" -c "http.extraheader=$auth" push "$remote" HEAD:refs/heads/data || took; then
               echo "recorded=yes" >> "$GITHUB_OUTPUT"
+              told
               exit 0
             fi
             echo "Another run wrote first. The result is placed again on the new state."
@@ -271,20 +288,26 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           RECORDED: ${{ needs.record.outputs.recorded }}
+          EXPECT: ${{ needs.record.outputs.answer }}
           PUBLISHED: ${{ needs.publish.result }}
         run: |
           say() {
             # A comment that GitHub did not take is tried again. Without it the submitter would be told nothing.
+            # If only GitHub's reply was lost, the comment stands twice, which is better than not at all.
             for try in 1 2 3; do
               if gh issue comment "$NUMBER" --repo "$GITHUB_REPOSITORY" "$@"; then return 0; fi
               sleep $(( try * 5 ))
             done
             return 1
           }
-          if [ -s "$RUNNER_TEMP/answer/comment.md" ]; then
-            say --body-file "$RUNNER_TEMP/answer/comment.md"
-          elif [ ! -e "$RUNNER_TEMP/answer/comment.md" ]; then
-            # The answer's text did not arrive.
+          file="$RUNNER_TEMP/answer/comment.md"
+          sum=""
+          if [ -e "$file" ]; then sum="$(sha256sum "$file" | cut -d' ' -f1)"; fi
+          # Only the text whose sum the recording job named is the answer. An empty one says on purpose that there is nothing to tell.
+          if [ -n "$EXPECT" ] && [ "$sum" = "$EXPECT" ]; then
+            if [ -s "$file" ]; then say --body-file "$file"; fi
+          else
+            # The answer's text did not arrive, or it is not the text that was recorded.
             if [ "$RECORDED" = "yes" ]; then
               say --body "The catalog recorded the check of this submission. The submission's page on the catalog shows the result after the next publication."
             else
@@ -301,6 +324,8 @@ jobs:
                 ;;
             esac
           fi
+          # How much of the hour's allowance of requests is left to the runs, for whoever paces many submissions.
+          gh api rate_limit --jq '.resources.core | "Requests left this hour: \(.remaining) of \(.limit)"' || true
 
   fault:
     needs: [read, record, publish, answer]
@@ -327,11 +352,16 @@ jobs:
             # Only a page that the catalog itself opened counts: anybody can open an issue with the same title.
             number="$( { gh api --method GET "repos/$GITHUB_REPOSITORY/issues" -f state=open -f creator='github-actions[bot]' -f per_page=100 \
               | jq --raw-output --arg title "$1" '[.[] | select((.pull_request | not) and .title == $title) | .number] | first // empty'; } || true)"
-            if [ -n "$number" ]; then
-              gh issue comment "$number" --repo "$GITHUB_REPOSITORY" --body "$2"
-            else
-              gh issue create --repo "$GITHUB_REPOSITORY" --title "$1" --body "$2"
-            fi
+            # A request that GitHub did not take is tried again, as the answers are.
+            for try in 1 2 3; do
+              if [ -n "$number" ]; then
+                gh issue comment "$number" --repo "$GITHUB_REPOSITORY" --body "$2" && return 0
+              else
+                gh issue create --repo "$GITHUB_REPOSITORY" --title "$1" --body "$2" && return 0
+              fi
+              sleep $(( try * 5 ))
+            done
+            return 1
           }
           told=0
           if [ "$RECORDED" != "success" ]; then

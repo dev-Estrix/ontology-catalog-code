@@ -149,8 +149,15 @@ jobs:
           took() {
             # A push whose answer was lost may have been taken all the same. Then this commit stands in GitHub's branch,
             # and placing the result again would tell of a change that was this run's own.
-            git -C "$data" -c "http.extraheader=$auth" fetch --quiet "$remote" refs/heads/data 2>/dev/null || return 1
-            git -C "$data" merge-base --is-ancestor HEAD FETCH_HEAD
+            # GitHub may give no answer at that very moment either, so it is asked up to four times.
+            for ask in 1 2 3 4; do
+              if git -C "$data" -c "http.extraheader=$auth" fetch --quiet "$remote" refs/heads/data 2>/dev/null; then
+                git -C "$data" merge-base --is-ancestor HEAD FETCH_HEAD
+                return
+              fi
+              if [ "$ask" != 4 ]; then sleep $(( ask * 5 )); fi
+            done
+            return 1
           }
           # Runs that start together take turns, each with one push. A batch of labels can start twenty at once.
           for attempt in $(seq 40); do
@@ -211,18 +218,25 @@ jobs:
             # Only a page that the catalog itself opened counts: anybody can open an issue with the same title.
             number="$( { gh api --method GET "repos/$GITHUB_REPOSITORY/issues" -f state=open -f creator='github-actions[bot]' -f per_page=100 \
               | jq --raw-output --arg title "$1" '[.[] | select((.pull_request | not) and .title == $title) | .number] | first // empty'; } || true)"
-            if [ -n "$number" ]; then
-              gh issue comment "$number" --repo "$GITHUB_REPOSITORY" --body "$2"
-            else
-              gh issue create --repo "$GITHUB_REPOSITORY" --title "$1" --body "$2"
-            fi
+            # A request that GitHub did not take is tried again, as the answers are.
+            for try in 1 2 3; do
+              if [ -n "$number" ]; then
+                gh issue comment "$number" --repo "$GITHUB_REPOSITORY" --body "$2" && return 0
+              else
+                gh issue create --repo "$GITHUB_REPOSITORY" --title "$1" --body "$2" && return 0
+              fi
+              sleep $(( try * 5 ))
+            done
+            return 1
           }
           title="The catalog's check needs a maintainer"
           case "$FAULTS" in ''|*[!0-9]*) FAULTS=0 ;; esac
           # A run that stopped early or was not published can hold catalog errors too. The page names them beside the other fault.
           more=""
+          shown="their pages will say so after the next publication"
+          if [ "$PUBLISHED" = "success" ]; then shown="their pages say so for this check"; fi
           if [ "$FAULTS" -gt 0 ]; then
-            more=" Of the results that were recorded, $FAULTS are catalog errors: the catalog's own program failed on those listings, and their pages say so for this check."
+            more=" Of the results that were recorded, $FAULTS are catalog errors: the catalog's own program failed on those listings, and $shown."
           fi
           if [ "$RECORDED" != "success" ]; then
             text="A check of the listed ontologies stopped before it had recorded all its results. The dates on the listings' pages show the last check that finished."
@@ -233,7 +247,7 @@ jobs:
           elif [ "$PUBLISHED" = "failure" ]; then
             text="A check of the listed ontologies recorded its results, and the pages could not be published. The listings' pages show the state of the last publication.$more"
           elif [ "$FAULTS" -gt 0 ]; then
-            text="A check of the listed ontologies ended, and $FAULTS of its results are catalog errors: the catalog's own program failed on those listings, and their pages say so for this check."
+            text="A check of the listed ontologies ended, and $FAULTS of its results are catalog errors: the catalog's own program failed on those listings, and $shown."
           else
             text="A check of the listed ontologies did not end as it should. The run's own record says why."
           fi
