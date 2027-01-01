@@ -9,20 +9,25 @@ from . import evidence
 from .axioms import StructuralReader, check_isolation
 from .evidence import digest, load, require
 from .files import save
-from .jobs import address_stop, secondary
+from .fetch import check_address
+from .jobs import address_stop, binding, secondary
 from .reading import Budget, collect, reading, utc_now
 from .stops import explain
 
 RUN_SECONDS = 100 * 60
 
 
-def _stopped(code):
-    return reading([], stop=explain(code))
+def _stopped(code, rule=None):
+    result = reading([], stop=explain(code, detail={"rule": rule}))
+    if rule:
+        result["address_rule"] = rule
+    return result
 
 
 def _collect(folder, address, transport, budget):
     if code := address_stop(address):
-        return _stopped(code)
+        detail = check_address(address) if code == "address-not-accepted" else None
+        return _stopped(code, detail["rule"] if detail else None)
     folder.mkdir(mode=0o700)
     return collect(address, folder, transport, budget)
 
@@ -33,7 +38,7 @@ def _transfer(folder, item, intake, transport, blocked):
     budget = Budget(blocked)
     alternate = None
     if item["stop"]:
-        first = _stopped(item["stop"])
+        first = _stopped(item["stop"], item.get("rule"))
     else:
         first = _collect(folder / "source", address, transport, budget)
         if intake and (iri := secondary(address, first)):
@@ -47,8 +52,7 @@ def fetch(job, work, transport):
     work.mkdir(parents=True, mode=0o700)
     out = work / "out"
     items = job["items"]
-    summary = {"plan": digest(job), "kind": job["kind"], "started": utc_now(),
-               "open_limit": bool(items and items[0]["stop"] == "open-limit")}
+    summary = {"plan": digest(job), "started": utc_now(), "binding": binding(job)}
     save(out / "summary.json", summary)
     save(work / "job.json", job)
     blocked = {k: v for k, v in job.get("wait", {}).items() if v > summary["started"]}
@@ -59,6 +63,7 @@ def fetch(job, work, transport):
         folder = work / str(i)
         try:
             header = _transfer(folder, item, job["kind"] == "intake", transport, blocked)
+            require(len(evidence.packed(header)) <= 2 * evidence.MAX_RESULT)
         except Exception:
             header = {"submitted": evidence.fault(), "alternate": None}
         save(folder / "headers.json", header)
@@ -86,7 +91,7 @@ def read(work, robot, *, fixture_reader=None):
     job = load(work / "job.json")
     out = work / "out"
     summary = load(out / "summary.json")
-    require(summary["plan"] == digest(job))
+    require(summary["plan"] == digest(job) and summary["binding"] == binding(job))
     items = job["items"]
     completed = 0
     if items:
@@ -98,10 +103,11 @@ def read(work, robot, *, fixture_reader=None):
                 folder = work / str(i)
                 if not (folder / "headers.json").exists():
                     break
-                headers = load(folder / "headers.json", 2 * evidence.MAX_RESULT)
                 try:
+                    headers = load(folder / "headers.json", 2 * evidence.MAX_RESULT)
                     first = _read(folder / "source", headers["submitted"], reader)
                     alternate = _read(folder / "alternate", headers["alternate"], reader)
+                    require(len(evidence.packed([first, alternate])) + 256 <= 2 * evidence.MAX_RESULT)
                 except Exception:
                     first, alternate = evidence.fault(), None
                 finally:

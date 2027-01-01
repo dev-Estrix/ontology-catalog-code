@@ -38,19 +38,37 @@ class HistoryTests(TestCase):
         self.assertNotIn("owl", rows[0])
         self.assertEqual(history.project(self.listed, later, later), "unchanged")
 
-    def test_base_changes_and_stops(self):
-        for index, expected in ((0, "address"), (1, "imports")):
-            other = deepcopy(self.listed)
-            other["documents"][index]["answered"] += "/new"
-            self.assertEqual(history.project(self.listed, None, other), expected)
-            self.assertEqual(history.project(self.listed, other, evidence.fault()), expected)
+    def test_address_and_content_changes_survive_a_later_stop(self):
+        for index, changed in ((0, "root"), (1, "imports")):
+            for field, expected in (("answered", "address"), ("sha256", changed)):
+                with self.subTest(index=index, field=field):
+                    other = deepcopy(self.listed)
+                    document = other["documents"][index]
+                    document[field] = document[field] + "/new" if field == "answered" else "0" * 64
+                    self.assertEqual(history.project(self.listed, None, other), expected)
+                    self.assertEqual(history.project(self.listed, other, evidence.fault()), expected)
         self.assertIsNone(history.project(self.listed, None, evidence.fault()))
+
+    def test_byte_changes_take_precedence_over_moves(self):
+        changed = deepcopy(self.listed)
+        changed["documents"][0]["answered"] += "/new"
+        changed["documents"][1]["sha256"] = "0" * 64
+        self.assertEqual(history.project(self.listed, None, changed), "imports")
+        changed["documents"][0]["sha256"] = "1" * 64
+        self.assertEqual(history.project(self.listed, None, changed), "root")
+
+    def test_version_and_base(self):
+        changed = deepcopy(self.listed)
+        changed["version_iri"] = ROOT + "/v2"
+        self.assertEqual(history.project(self.listed, None, changed), "root")
+        changed["documents"][0]["answered"] += "/new"
+        self.assertEqual(history.project(self.listed, None, changed), "address")
 
     def test_identity_alert_applies_even_when_check_stops(self):
         changed = dict(evidence.fault(), ontology_iri=LEAF)
         self.assertEqual(history.project(self.listed, self.listed, changed), "identity")
         unnamed = dict(self.listed, ontology_iri=None)
-        self.assertEqual(history.project(self.listed, self.listed, unnamed), "identity")
+        self.assertEqual(history.project(self.listed, self.listed, unnamed), "identity-missing")
         self.assertEqual(history.project(unnamed, unnamed, unnamed), "unchanged")
         self.assertEqual(history.project(unnamed, unnamed, self.listed), "identity")
 

@@ -55,7 +55,13 @@ def parse(argv):
     approve.add_argument("--records", type=Path, required=True)
     approve.add_argument("--data", type=Path, required=True)
     approve.add_argument("--comment", type=Path, required=True)
+    approve.add_argument("--decided-at")
     approve.add_argument("--listed", type=Path, required=True)
+    withdraw = commands.add_parser("withdraw")
+    withdraw.add_argument("--key", required=True)
+    withdraw.add_argument("--reason", required=True)
+    withdraw.add_argument("--records", type=Path, required=True)
+    withdraw.add_argument("--data", type=Path, required=True)
     check = commands.add_parser("check")
     check.add_argument("--data", type=Path, required=True)
     check.add_argument("--records", type=Path, required=True)
@@ -69,7 +75,8 @@ def parse(argv):
     check = commands.add_parser("selfcheck", help="Screen source files for accidental disclosures")
     check.add_argument("target", choices=("tree",))
     check.add_argument("directory", type=Path)
-    commands.add_parser("selftest", help="Run the offline checks")
+    tests = commands.add_parser("selftest", help="Run the offline checks")
+    tests.add_argument("--robot", type=Path, help="Run only the isolated integration tests on this pinned JAR")
     return parser.parse_args(argv)
 
 
@@ -78,10 +85,16 @@ def run(args, transport):
         from .sourcecheck import check_tree
         return 0, {"files": check_tree(args.directory)}
     if args.command == "selftest":
-        suite = unittest.defaultTestLoader.discover("tests", top_level_dir=".")
+        if args.robot:
+            from tests import test_live_reader
+            test_live_reader.ROBOT = args.robot
+            suite = unittest.defaultTestLoader.loadTestsFromModule(test_live_reader)
+        else:
+            suite = unittest.defaultTestLoader.discover("tests", top_level_dir=".")
         result = unittest.TextTestRunner().run(suite)
-        return (0 if result.wasSuccessful() and result.testsRun else 1), {
-            "tests": result.testsRun, "failures": len(result.failures), "errors": len(result.errors)
+        return (0 if result.wasSuccessful() and result.testsRun and not (args.robot and result.skipped) else 1), {
+            "tests": result.testsRun, "failures": len(result.failures), "errors": len(result.errors),
+            "skipped": [reason for _, reason in result.skipped]
         }
     if args.command == "build":
         return 0, catalog.build(args.data, args.out, records=args.records, base_url=args.base_url)
@@ -94,10 +107,16 @@ def run(args, transport):
         job = plan(args, over=count > 25)
         save(args.out, job)
         return 0, {"kind": job["kind"], "items": len(job["items"])}
+    if args.command == "withdraw":
+        from .register import withdraw
+        return 0, withdraw(args.key, args.reason, args.records, args.data)
     if args.command == "approve":
         from .jobs import form
         from .register import approve
-        return 0, approve(args.number, form(args.body_file), args.records, args.data, args.comment, args.listed)
+        if os.getenv("GITHUB_ACTIONS") == "true" and transport is None and not args.decided_at:
+            return 1, {"error": "approve-decision-time-required"}
+        return 0, approve(args.number, form(args.body_file), args.records, args.data, args.comment, args.listed,
+                          decided_at=args.decided_at)
     if args.command == "accept":
         from .accept import accept
         return 0, accept(args)
@@ -105,6 +124,8 @@ def run(args, transport):
         from .process import read
         return 0, read(args.work, args.robot)
     if args.command == "check":
+        if transport is None:
+            return 1, {"error": "use-plan-fetch-isolated-read-and-accept"}
         from .axioms import check_isolation
         check_isolation()
     if transport is None:
@@ -141,14 +162,18 @@ def run(args, transport):
 
 
 def main(argv=None, *, transport=None):
+    step = "arguments"
     previous = logging.root.manager.disable
     try:
         args = parse(argv)
+        step = args.command
+        if step in ("plan", "accept"):
+            step += "-" + args.kind
         logging.disable(logging.CRITICAL)
         with open(os.devnull, "w") as sink, redirect_stdout(sink), redirect_stderr(sink):
             code, report = run(args, transport)
     except Exception:
-        code, report = 1, {"error": "command-failed"}
+        code, report = 1, {"error": step + "-failed"}
     finally:
         logging.disable(previous)
     print(json.dumps(report, allow_nan=False))

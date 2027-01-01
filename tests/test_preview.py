@@ -1,0 +1,73 @@
+"""Integration checks for the offline practice site."""
+
+from contextlib import redirect_stdout
+from io import StringIO
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest import TestCase
+from unittest.mock import patch
+
+from ontology_catalog import keys
+from tests import preview
+
+
+class PreviewTests(TestCase):
+    def test_practice_site_and_command(self):
+        with TemporaryDirectory() as tmp:
+            out = Path(tmp) / "preview"
+            output = StringIO()
+            with patch("sys.argv", ["tests.preview", "--out", str(out)]), redirect_stdout(output):
+                preview.main()
+            answer = json.loads(output.getvalue())
+            self.assertTrue(answer["practice"] and answer["simulated"])
+            self.assertIn("simulated", answer["reader"].lower())
+            home = (out / answer["start"]).read_text(encoding="utf-8")
+            index = json.loads((out / "api/v1/index.json").read_bytes())
+            self.assertEqual(index["count"], 0)
+            self.assertEqual(index["practice_count"], 4)
+            self.assertEqual(index["unavailable_submissions"], [])
+            self.assertTrue(index["simulated"])
+            rows = answer["examples"]
+            self.assertEqual([row["number"] for row in rows], [1, 2, 3, 4, 5])
+            self.assertEqual(len({row["key"] for row in rows}), 5)
+            records = []
+            for row in rows:
+                number, key = row["number"], row["key"]
+                path = f"submissions/{number}/index.html"
+                self.assertIn(path, home)
+                self.assertIn(row["scenario"], home)
+                page = (out / path).read_text(encoding="utf-8")
+                self.assertIn("simulated", page.lower())
+                record = json.loads((out / f"api/v1/submissions/{number}.json").read_bytes())
+                self.assertTrue(record["practice"] and record["simulated"])
+                self.assertEqual(record["key"], key)
+                if number == 5:
+                    self.assertIsNone(key)
+                    self.assertEqual(record["latest"]["outcome"], "complete")
+                    self.assertIsNone(record["listed"])
+                    continue
+                self.assertTrue(keys.valid(key))
+                self.assertNotIn(key[3:9], keys.reserved())
+                listing = (out / f"ontologies/{key}/index.html").read_text(encoding="utf-8")
+                self.assertIn("simulated", listing.lower())
+                detail = json.loads((out / f"api/v1/ontologies/{key}.json").read_bytes())
+                self.assertTrue(detail["practice"] and detail["simulated"])
+                records.append(detail)
+            matching, changed, stopped, recovered = records
+            self.assertEqual(matching["change"], "unchanged")
+            self.assertEqual(matching["latest"]["fingerprint"], matching["listed"]["fingerprint"])
+            self.assertEqual(changed["change"], "imports")
+            before = changed["listed"]["documents"]
+            after = changed["latest"]["documents"]
+            self.assertEqual(before[0]["sha256"], after[0]["sha256"])
+            self.assertNotEqual(before[1]["sha256"], after[1]["sha256"])
+            self.assertEqual(stopped["latest"]["stop"]["code"], "status-not-200")
+            self.assertEqual(stopped["last_successful"]["outcome"], "complete")
+            self.assertEqual([event["outcome"] for event in recovered["history"]],
+                             ["complete", "refused", "complete"])
+            self.assertEqual(recovered["latest"], recovered["last_successful"])
+            self.assertFalse(list(out.rglob("document")))
+            with self.assertRaises(ValueError):
+                preview.build(out)
+            self.assertEqual(home, (out / answer["start"]).read_text(encoding="utf-8"))

@@ -131,6 +131,9 @@ class ExchangeTests(unittest.TestCase):
         row = dict(entry(), status="withdrawn", withdrawn_reason="The publisher retired this address.")
         result = exchange.index([row], None, "")
         self.assertEqual(result["counts"]["by_listing_status"], {"listed": 0, "withdrawn": 1})
+        self.assertEqual(result["count"], 0)
+        self.assertEqual(result["practice_count"], 0)
+        self.assertEqual(result["counts"]["by_serialization"], {})
         for doc in (exchange.listing(row), result["artifacts"][0]):
             self.assertEqual(doc["status"], "withdrawn")
             self.assertEqual(doc["withdrawn_reason"], row["withdrawn_reason"])

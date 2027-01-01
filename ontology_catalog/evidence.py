@@ -5,10 +5,10 @@ import hashlib
 import json
 import re
 
-from .reading import header_settings, reading, target
+from .reading import MAX_TOTAL, MAX_BYTES, header_settings, reading, target
 from .checks import _iri, validate_documents
 from .stops import explain
-from .fetch import WORDS
+from .fetch import WORDS, RULES
 
 READER_SHA256 = "16a73c074f3df359a7338a84b4e0788785fe06117f931bb9796e9619ea776105"
 MAX_RESULT = 16 * 1024 * 1024
@@ -19,11 +19,13 @@ READER = {
 }
 HEADER = header_settings("7.6.0")
 HEADER_STOPS = {
+    "header-limit", "header-depth", "scope-time",
     "identity-query", "import-query", "xml-entity-limit", "header-time", "header-memory", "web-page", "empty-body", "xml-doctype", "unsupported-syntax", "parse-failed",
     "unnamed-ontology", "missing-header", "multiple-headers", "invalid-version", "remote-context",
     "invalid-import", "invalid-iri",
 }
 FETCH_STOPS = {
+    "retry-later", "address-not-accepted",
     "host-not-found", "host-not-public", "connect-failed", "tls-failed", "timed-out",
     "redirect-limit", "redirect-not-accepted", "status-not-200", "too-many-requests",
     "too-large", "body-cut", "answer-not-read",
@@ -74,6 +76,11 @@ def count(value):
     return type(value) is int and 0 <= value <= 2**31 - 1
 
 
+def _missing_annotation_type(row, doc):
+    # OWL/XML states the property type explicitly, even without a Declaration.
+    return doc["syntax"] != "OWL/XML" and (row["guessed_annotations"] or row["undeclared_annotations"])
+
+
 def _compare(report, docs):
     """Return a fixed explanation when the structural reader cannot support a full claim."""
     require(set(report) == {"code", "owlapi_version", "documents", "root_alone",
@@ -83,7 +90,7 @@ def _compare(report, docs):
     require(count(report["closure_axioms"]) if report["with_imports"] else report["closure_axioms"] is None)
     require(type(report["documents"]) is list and len(report["documents"]) == len(docs))
     reason = report["code"]
-    require(reason in {None, "axiom-parse", "axiom-unparsed", "axiom-guessed", "axiom-scope", "axiom-external-xml"})
+    require(reason in {None, "axiom-parse", "axiom-unparsed", "axiom-guessed", "axiom-scope", "axiom-cycle", "axiom-depth", "axiom-xml-limit", "axiom-external-xml"})
     for i, (row, original) in enumerate(zip(report["documents"], docs, strict=True)):
         require(set(row) == {"ontology_iri", "version_iri", "imports", "axioms", "unparsed", "guessed",
                              "logical_axioms", "guessed_annotations", "unparsed_examples", "guessed_examples",
@@ -109,12 +116,14 @@ def _compare(report, docs):
         else:
             require(count(row["logical_axioms"]) and row["logical_axioms"] <= row["axioms"])
             require(count(row["file_names"]))
+            if original["syntax"] != "OWL/XML":
+                require(count(row["unparsed"]) and count(row["guessed"]) and count(row["guessed_annotations"]))
         if not reason:
             if any(row[k] != original[k] for k in ("ontology_iri", "version_iri", "imports")):
                 reason = "reader-disagreement"
             elif row["unparsed"]:
                 reason = "axiom-unparsed"
-            elif row["guessed_annotations"] or row["undeclared_annotations"]:
+            elif _missing_annotation_type(row, original):
                 reason = "axiom-guessed"
     require(report["root_alone"] == (report["documents"][0]["axioms"] is not None))
     if report["with_imports"]:
@@ -127,15 +136,20 @@ def _compare(report, docs):
         if report["code"] == "axiom-unparsed":
             require(any(r["unparsed"] for r in report["documents"]))
         if report["code"] == "axiom-guessed":
-            require(any(r["guessed_annotations"] or r["undeclared_annotations"] for r in report["documents"]))
+            require(any(_missing_annotation_type(row, doc) for row, doc in zip(report["documents"], docs)))
         require(report["root_alone"] and all(count(r["axioms"]) and count(r["undeclared_annotations"])
                                               for r in report["documents"]))
     else:
-        require(report["code"] in ("axiom-scope", "axiom-parse", "axiom-external-xml"))
+        require(report["code"] in ("axiom-scope", "axiom-parse", "axiom-cycle", "axiom-depth", "axiom-xml-limit", "axiom-external-xml"))
     if not reason:
         require(report["root_alone"] and report["with_imports"])
         if not any(row["axioms"] for row in report["documents"]):
             reason = "empty-ontology"
+    if reason == "axiom-scope" and any(
+        row["axioms"] is not None and any(row[k] != original[k] for k in ("ontology_iri", "version_iri", "imports"))
+        for row, original in zip(report["documents"], docs)
+    ):
+        return "reader-disagreement"
     return reason
 
 
@@ -161,19 +175,41 @@ def combine(headers, report):
                       i for i, doc in enumerate(headers["documents"]) if doc["syntax"]])
     if headers["stop"] or code:
         read_some = any(d["axioms"] for d in report["documents"])
-        root = report["documents"][0]
-        imported = root["axioms"] is not None and len(docs) > 1 and (
-            code in ("axiom-parse", "axiom-external-xml") or
-            (code == "axiom-unparsed" and not root["unparsed"]) or
-            (code == "axiom-guessed" and not (root["guessed_annotations"] or root["undeclared_annotations"])))
         result.update(outcome="incomplete" if read_some else "refused",
-                      stop=headers["stop"] or explain(code, imported=imported))
+                      stop=headers["stop"] or _reader_stop(code, report, docs))
     return result
+
+
+def _reader_stop(code, report, docs):
+    where = []
+    for i, (row, doc) in enumerate(zip(report["documents"], docs)):
+        if ((code == "axiom-unparsed" and row["unparsed"])
+                or (code == "axiom-guessed" and _missing_annotation_type(row, doc))
+                or (code == "reader-disagreement" and row["axioms"] is not None and any(
+                    row[k] != doc[k] for k in ("ontology_iri", "version_iri", "imports")))
+                or (code in ("axiom-parse", "axiom-external-xml", "axiom-xml-limit", "axiom-depth") and row["axioms"] is None)):
+            where.append(i)
+            if code in ("axiom-external-xml", "axiom-xml-limit", "axiom-depth"):
+                break
+    stop = explain(code, imported=bool(where and where[0]))
+    combined = len(docs) > 1 and (not where or (0 in where and len(where) > 1))
+    if (code in ("axiom-unparsed", "axiom-guessed", "reader-disagreement", "empty-ontology")
+            and len(report["documents"]) == len(docs) and all(r["axioms"] is not None for r in report["documents"])):
+        subject = "an imported file" if where and where[0] else "the submitted file"
+        if combined:
+            subject = "the submitted file and its imports"
+        stop["where"] = f"The check read every file and found this in {subject}."
+    elif combined:
+        stop["where"] = "The check stopped while examining the submitted file and its imports."
+    return stop
 
 
 def reader_limit(headers, code):
     require(code in ("axiom-time", "axiom-memory"))
-    return dict(headers, readers=[HEADER, READER], outcome="refused", stop=explain(code),
+    reason = explain(code)
+    if len(headers["documents"]) > 1:
+        reason["where"] = "The axiom reader stopped while checking the submitted file and its imports."
+    return dict(headers, readers=[HEADER, READER], outcome="refused", stop=reason,
                 fingerprint=None, previous_stop=headers["stop"])
 
 
@@ -181,12 +217,13 @@ def fault():
     return reading([], stop=explain("catalog-error"), fault=True)
 
 
-def _document_stop(last):
+def _document_stop(last, total_limit=False):
     require(type(last.get("stop")) is dict)
     code = last["stop"]["code"]
     if code in FETCH_STOPS:
         require("stage" in last and last["ontology_iri"] is None)
         stages = {
+            "retry-later": ("lookup",), "address-not-accepted": ("address",),
             "host-not-found": ("lookup",), "host-not-public": ("lookup",),
             "connect-failed": ("connect", "request"), "tls-failed": ("tls",),
             "redirect-limit": ("redirect",), "redirect-not-accepted": ("redirect",),
@@ -211,7 +248,8 @@ def _document_stop(last):
     detail = last.get("detail")
     if code == "too-many-requests":
         detail = {"retry_after_seconds": last.get("retry_after_seconds")}
-    reason = explain(code, imported=last["depth"] > 0, status=last["status"], detail=detail)
+    reason = explain(code, imported=last["depth"] > 0, status=last["status"], detail=detail,
+                     redirected=bool(last["hops"] and not last["answered"]), total_limit=total_limit)
     require(reason == last["stop"])
     return reason
 
@@ -232,7 +270,11 @@ def validate(value, address, *, headers_allowed=False):
     elif not docs:
         code = value["stop"]["code"]
         require(code in ("address-not-accepted", "address-query", "open-limit", "retry-later", "scope-time", "scope-bytes"))
-        result = reading([], stop=explain(code), reader=HEADER if value["readers"] else None)
+        rule = value.get("address_rule")
+        result = reading([], stop=explain(code, detail={"rule": rule}), reader=HEADER if value["readers"] else None)
+        if rule:
+            require(code == "address-not-accepted" and rule in RULES)
+            result["address_rule"] = rule
     elif value["outcome"] == "header-only" or ("owl" in value and value["fingerprint"] is not None):
         require(address is not None)
         validate_documents(docs, target(address))
@@ -244,7 +286,11 @@ def validate(value, address, *, headers_allowed=False):
     else:
         require(address is not None)
         scope = validate_documents(docs, target(address), partial=True)
-        reasons = [_document_stop(doc) for doc in docs if not doc["syntax"]]
+        reasons, remaining = [], MAX_TOTAL
+        for doc in docs:
+            if not doc["syntax"]:
+                reasons.append(_document_stop(doc, remaining < MAX_BYTES))
+            remaining -= doc["bytes"] or 0
         if scope == "complete":
             require(reasons)
             reason = reasons[0]

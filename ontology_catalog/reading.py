@@ -1,7 +1,7 @@
 """Visit a bounded import graph. Only the transport may obtain documents."""
 
 from collections import deque
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from hashlib import file_digest, sha256
 import json
 import os
@@ -22,6 +22,8 @@ MAX_REDIRECTS = 5
 TIMEOUT = 60
 MAX_TOTAL = 1024 * 1024 * 1024
 MAX_SECONDS = 300
+
+
 def repository():
     value = os.getenv("GITHUB_REPOSITORY", "")
     if re.fullmatch(r"[A-Za-z0-9-]+/[A-Za-z0-9_.-]+", value):
@@ -46,9 +48,11 @@ class Budget:
 
         self.base = None
 
+    def waiting(self):
+        now = utc_now()
+        return {host for host, until in self.blocked.items() if not isinstance(until, str) or until > now}
+
     def limit(self, address):
-        if urlsplit(address).hostname in self.blocked:
-            return "retry-later"
         if self.remaining <= 0:
             return "scope-bytes"
         if monotonic() >= self.deadline:
@@ -102,7 +106,7 @@ def _receive(address, folder, transport, budget=None):
         address, accept=ACCEPT, user_agent=user_agent(), max_redirects=MAX_REDIRECTS,
         max_bytes=min(MAX_BYTES, budget.remaining),
         timeout_seconds=TIMEOUT, seconds_left=budget.deadline - monotonic(),
-        out_dir=folder,
+        out_dir=folder, blocked_hosts=budget.waiting(),
     )
     if response["asked"] != shown(address):
         raise ValueError("Unexpected transfer")
@@ -117,7 +121,8 @@ def _receive(address, folder, transport, budget=None):
             hop["query_omitted"] = True
     for field in ("etag", "last_modified"):
         value = document[field]
-        if value is not None and (len(value) > 2048 or not value.isprintable()):
+        if value is not None and (len(value) > 2048 or not value.isprintable() or "file:/" in value.lower()
+                                  or (field == "etag" and "/" in value)):
             document[field] = None
     document["accept"] = ACCEPT
     document["plain_http"] = any(
@@ -135,10 +140,14 @@ def _receive(address, folder, transport, budget=None):
             if detail in allowed:
                 document["detail"] = {field: detail}
         delay = stop.get("detail", {}).get("retry_after_seconds")
-        if type(delay) is int and delay >= 0:
+        if type(delay) is int and 0 <= delay <= 999999999:
             document["retry_after_seconds"] = delay
         if document["status"] == 429:
-            budget.blocked[urlsplit(document["answered"] or address).hostname] = document.get("retry_after_seconds", 0)
+            end = None
+            if "retry_after_seconds" in document:
+                end = (datetime.fromisoformat(document["finished"]) + timedelta(
+                    seconds=document["retry_after_seconds"])).strftime("%Y-%m-%dT%H:%M:%SZ")
+            budget.blocked[urlsplit(document["answered"] or address).hostname] = end
         return document, None, stop["code"]
 
     path = Path(response["body_path"])
@@ -173,7 +182,7 @@ def collect(address, folder, transport, budget=None):
     documents = []
     queue = deque([(address, 0, None)])
     seen = {address}
-    omitted = {}
+    omitted = {shown(address): address}
     reason = None
 
     def stopped(code, status=None, detail=None):
@@ -185,7 +194,7 @@ def collect(address, folder, transport, budget=None):
         limit = budget.limit(url)
         if limit:
             return stopped(limit)
-        if transport.check_address(url, submitted=depth == 0) is not None:
+        if not depth and transport.check_address(url) is not None:
             return stopped("address-not-accepted")
         document, path, code = _receive(url, folder / str(len(documents)), transport, budget)
         if path is not None:
@@ -196,28 +205,36 @@ def collect(address, folder, transport, budget=None):
             detail = document.get("detail")
             if code == "too-many-requests":
                 detail = {"retry_after_seconds": document.get("retry_after_seconds")}
-            document["stop"] = explain(code, imported=depth > 0, status=document["status"], detail=detail)
+            document["stop"] = explain(
+                code, imported=depth > 0, status=document["status"], detail=detail,
+                redirected=bool(document["hops"] and not document["answered"]),
+                total_limit=budget.remaining < MAX_BYTES,
+            )
             reason = reason or document["stop"]
             continue
+        seconds = max(1, min(30, int(budget.deadline - monotonic())))
         try:
             header = isolated_header(path, budget.base, asked=url, digest=document["sha256"],
-                                     seconds=max(1, min(30, int(budget.deadline - monotonic()))))
+                                     seconds=seconds)
             names = [header["ontology_iri"], header["version_iri"], *header["other_headers"]]
             if any(iri and iri != shown(iri) for iri in names):
                 raise HeaderError("identity-query")
-            requested = header["imports"]
+            requested = sorted(header["imports"], key=shown)
             aliases = [shown(iri) for iri in requested]
-            if len(set(aliases)) != len(requested) or aliases != sorted(aliases):
+            if len(set(aliases)) != len(requested):
                 raise HeaderError("import-query")
             for name in requested:
                 clean = target(shown(name))
                 if omitted.setdefault(clean, target(name)) != target(name):
                     raise HeaderError("import-query")
             document.update(header, imports=aliases)
+            if requested != aliases:
+                document["imports_query_omitted"] = True
             if document["title"] and (len(document["title"]) > 4096 or "file:/" in document["title"].lower()):
                 document.update(title=None, title_property=None)
         except HeaderError as error:
-            document["stop"] = explain(error.code, imported=depth > 0)
+            code = "scope-time" if error.code == "header-time" and seconds < 30 else error.code
+            document["stop"] = explain(code, imported=depth > 0)
             reason = reason or document["stop"]
             continue
         if depth and shown(url) not in {target(n) for n in (document["ontology_iri"], document["version_iri"]) if n}:

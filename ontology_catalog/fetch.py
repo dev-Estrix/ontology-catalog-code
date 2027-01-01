@@ -17,7 +17,9 @@ whoever writes one into either has to quote it there.
 
 No address in a record holds its query, which can be a secret; `query_omitted` says that there was
 one. Two fields belong to the run alone and not to a published record: `body_path`, and `base`, the
-whole address that answered, against which the names in the file resolve.
+whole address that answered, against which the names in the file resolve. `asked` is the caller's
+own text. After the stop 'address-not-accepted' it is unchecked: it can have any character and any
+length, and even hold a password.
 """
 
 import contextlib
@@ -33,13 +35,12 @@ import socket
 import ssl
 import threading
 import time
-from urllib.parse import urljoin
 
 __all__ = ["CODES", "RULES", "STAGES", "WORDS", "check_address", "fetch", "shown"]
 
 # The fixed words. Whoever explains a stop can hold a table of sentences against them.
 STAGES = ("address", "lookup", "connect", "tls", "request", "redirect", "status", "body")
-CODES = ("address-not-accepted", "host-not-found", "host-not-public", "connect-failed",
+CODES = ("address-not-accepted", "retry-later", "host-not-found", "host-not-public", "connect-failed",
          "tls-failed", "timed-out", "answer-not-read", "redirect-limit", "redirect-not-accepted",
          "status-not-200", "too-many-requests", "too-large", "body-cut")
 RULES = ("too-long", "host-not-ascii", "character", "not-absolute", "scheme", "user-name",
@@ -65,6 +66,8 @@ WORDS = {
 
 _REDIRECTS = (301, 302, 303, 307, 308)
 _PORTS = {"http": 80, "https": 443}
+_LONGEST = 2000               # characters of an address that is typed, named by a file, or recorded
+_LONGEST_REDIRECT = 8000      # characters of a redirect's address, whose query can be a long signature
 _MOST_ADDRESSES = 4           # of one host that are tried in turn
 _FIRST_TRIES = 10             # seconds at most for an IPv6 address, or while another one is left
 _MOST_INTERIM = 5             # answers with a status from 100 to 199 before the one that counts
@@ -88,14 +91,14 @@ class _Refused(Exception):
     """An address that a rule refuses. The one argument is the rule's word."""
 
 
-def _parts(address):
+def _parts(address, longest=_LONGEST):
     """The scheme, the host in small letters, and the request target of an accepted address.
 
     The target has the path and the query. The fragment is for the reader of the address alone.
     """
     if not isinstance(address, str):
         raise _Refused("not-absolute")
-    if len(address) > 2000:
+    if len(address) > longest:
         raise _Refused("too-long")
     if not re.match("(?:[^:/?#]+:)?(?://[^/?#]*)?", address)[0].isascii():
         raise _Refused("host-not-ascii")
@@ -140,6 +143,32 @@ def shown(address):
     """An address as a record gives it: as written, but without its query."""
     rest, mark, fragment = address.partition("#")
     return rest.partition("?")[0] + mark + fragment
+
+
+def _resolve(base, given):
+    """The absolute form of a reference without a scheme, by RFC 3986, sections 5.2.2 to 5.2.4.
+
+    urllib's urljoin leaves out parts that are there but empty, and so names other addresses.
+    """
+    origin, scheme, path, query = re.fullmatch(
+        r"(([^:/?#]+:)//[^/?#]*)([^?#]*)((?:\?[^#]*)?)", base).groups()
+    host, new, new_query, fragment = re.fullmatch(
+        r"(?s)(//[^/?#]*)?([^?#]*)(\?[^#]*)?((?:#.*)?)", given).groups()
+    if host is None and not new:
+        return origin + path + (new_query or query) + fragment
+    if host is not None:
+        origin = scheme + host
+    elif not new.startswith("/"):
+        new = path.rpartition("/")[0] + "/" + new
+    kept, parts = [], new.split("/")[1:]
+    for part in parts:
+        if part == "..":
+            del kept[-1:]
+        elif part != ".":
+            kept.append(part)
+    if parts and parts[-1] in (".", ".."):
+        kept.append("")
+    return origin + "".join("/" + part for part in kept) + (new_query or "") + fragment
 
 
 # Networks in which no publisher of a file stands: those of IANA's two registries of special-purpose
@@ -225,10 +254,10 @@ class _Net:
 
 
 class _Run:
-    """One fetch: the stage it is in, its one deadline, and its way out."""
+    """One fetch: the stage it is in, its one deadline, the hosts it leaves alone, and its way out."""
 
-    def __init__(self, timeout_seconds, seconds_left, net):
-        self.net, self.stage = net, "address"
+    def __init__(self, timeout_seconds, seconds_left, blocked_hosts, net):
+        self.blocked_hosts, self.net, self.stage = blocked_hosts, net, "address"
         self.seconds, self.limited_by = timeout_seconds, "one-document"
         if seconds_left is not None and seconds_left < timeout_seconds:
             self.seconds, self.limited_by = max(0, seconds_left), "whole-listing"
@@ -261,6 +290,8 @@ _NO_ADDRESS = {getattr(socket, name) for name in ("EAI_NONAME", "EAI_NODATA")
 def _look_up(run, host, port):
     """The network addresses of a host, asked for once. Every one of them has to be public."""
     run.stage, box = "lookup", []
+    if host in run.blocked_hosts:
+        raise run.stop("retry-later")
     run.left()                                  # with no time left, nothing is asked
 
     def ask():
@@ -484,11 +515,14 @@ def _head(run, reader):
 
 
 def _ask(run, sock, host, target, accept, user_agent):
-    """Sends the one request of a hop, with these five headers and no other."""
+    """Sends the one request of a hop, with these four headers and no other.
+
+    It does not ask for the connection to be closed: a server that may keep it open has to say where
+    the body ends. We close it ourselves.
+    """
     run.stage = "request"
     request = "\r\n".join((f"GET {target} HTTP/1.1", f"Host: {host}", f"User-Agent: {user_agent}",
-                           f"Accept: {accept}", "Accept-Encoding: identity", "Connection: close",
-                           "", "")).encode("ascii")
+                           f"Accept: {accept}", "Accept-Encoding: identity", "", "")).encode("ascii")
     try:
         sock.settimeout(run.left())
         sock.sendall(request)
@@ -503,7 +537,11 @@ def _ask(run, sock, host, target, accept, user_agent):
 
 
 def _next(run, asked, hops, headers, max_redirects):
-    """The address that a redirect from `asked` leads to, if the same rules accept it."""
+    """The address that a redirect from `asked` leads to, with its parts, if the rules accept it.
+
+    A chain that began over https never leaves it. One that began over http could be altered from
+    its first step, so a later step back to http exposes nothing new.
+    """
     run.stage, hop = "redirect", hops[-1]
     values = headers.get("location", [])
     if len(values) != 1 or not values[0]:
@@ -511,19 +549,19 @@ def _next(run, asked, hops, headers, max_redirects):
     given = values[0]
     try:
         if not _SCHEME.match(given):
-            if not _ADDRESS.fullmatch(given):       # urljoin would drop some other characters
-                raise _Refused("character")
-            given = urljoin(asked, given)
-        scheme = _parts(given)[0]
+            given = _resolve(asked, given)
+        parts = _parts(given, _LONGEST_REDIRECT)
+        if len(shown(given)) > _LONGEST:
+            raise _Refused("too-long")
     except _Refused as refusal:
         raise run.stop("redirect-not-accepted", rule=refusal.args[0]) from None
-    if hop["scheme"] == "https" and scheme == "http":
+    if hops[0]["scheme"] == "https" and parts[0] == "http":
         raise run.stop("redirect-not-accepted", rule="https-to-http")
     hop["location"] = shown(given)
     hop["query_omitted"] |= hop["location"] != given
     if len(hops) > max_redirects:
         raise run.stop("redirect-limit", limit=max_redirects)
-    return given
+    return given, parts
 
 
 # --- What the headers of an answer say -------------------------------------------------------
@@ -547,7 +585,10 @@ def _usual(pattern, value):
 
 
 def _retry_after(headers):
-    """The seconds that the server asks the catalog to wait, or None. It can give a date."""
+    """The seconds that the server asks the catalog to wait, or None. It can give a date.
+
+    More than nine digits are no usable wait, in whichever form they come.
+    """
     value = _one(headers, "retry-after")
     if re.fullmatch("[0-9]{1,9}", value):
         return int(value)
@@ -561,7 +602,8 @@ def _retry_after(headers):
     except ValueError:
         return None
     now = datetime.datetime.now(datetime.timezone.utc)
-    return max(0, math.ceil((then - now).total_seconds()))
+    seconds = max(0, math.ceil((then - now).total_seconds()))
+    return seconds if seconds < 10**9 else None
 
 
 def _tokens(headers, name):
@@ -683,12 +725,11 @@ def _now():
 def _walk(run, record, address, accept, user_agent, max_bytes, max_redirects, out_dir):
     """Goes from address to address until one answers without a redirect. Fills in the record."""
     try:
-        _parts(address)
+        scheme, host, target = _parts(address)
     except _Refused as refusal:
         raise run.stop("address-not-accepted", rule=refusal.args[0]) from None
     while True:
         address = address.partition("#")[0]
-        scheme, host, target = _parts(address)
         with _open(run, scheme, host) as sock:
             reader = _ask(run, sock, host, target, accept, user_agent)
             version, status, headers = _head(run, reader)
@@ -697,7 +738,8 @@ def _walk(run, record, address, accept, user_agent, max_bytes, max_redirects, ou
             record["hops"].append(hop)
             record["answered"], record["status"] = hop["address"], status
             if status in _REDIRECTS:
-                address = _next(run, address, record["hops"], headers, max_redirects)
+                address, (scheme, host, target) = _next(run, address, record["hops"], headers,
+                                                        max_redirects)
                 record["answered"] = record["status"] = None       # until the next one answers
                 continue
             run.stage = "status"
@@ -717,7 +759,7 @@ def _walk(run, record, address, accept, user_agent, max_bytes, max_redirects, ou
 
 
 def _fetch(address, *, accept, user_agent, max_bytes, timeout_seconds, max_redirects, out_dir,
-           seconds_left=None, net):
+           seconds_left=None, blocked_hosts=(), net):
     for name, text in (("accept", accept), ("user_agent", user_agent)):
         if not isinstance(text, str) or not re.fullmatch("[!-~](?:[ -~]{0,998}[!-~])?", text):
             raise ValueError(f"{name} has to be 1 to 1,000 printable ASCII characters, "
@@ -725,6 +767,8 @@ def _fetch(address, *, accept, user_agent, max_bytes, timeout_seconds, max_redir
     if not (max_bytes > 0 and 0 < timeout_seconds < math.inf and max_redirects >= 0
             and (seconds_left is None or seconds_left < math.inf)):
         raise ValueError("a limit is out of range")
+    if isinstance(blocked_hosts, str):
+        raise ValueError("blocked_hosts has to be a collection of names")
     if not os.path.isdir(out_dir):
         raise NotADirectoryError(errno.ENOTDIR, "out_dir is not a folder")
     asked = shown(address) if isinstance(address, str) else address
@@ -732,7 +776,7 @@ def _fetch(address, *, accept, user_agent, max_bytes, timeout_seconds, max_redir
               "finished": None, "hops": [], "answered": None, "status": None, "media_type": None,
               "etag": None, "last_modified": None, "bytes": None, "sha256": None,
               "body_path": None, "base": None, "outcome": None, "stop": None}
-    run = _Run(timeout_seconds, seconds_left, net)
+    run = _Run(timeout_seconds, seconds_left, blocked_hosts, net)
     try:
         _walk(run, record, address, accept, user_agent, max_bytes, max_redirects, out_dir)
         record["outcome"] = "received"
@@ -743,13 +787,16 @@ def _fetch(address, *, accept, user_agent, max_bytes, timeout_seconds, max_redir
 
 
 def fetch(address, *, accept, user_agent, max_bytes, timeout_seconds, max_redirects, out_dir,
-          seconds_left=None):
+          seconds_left=None, blocked_hosts=()):
     """Asks one address once and gives the record of the exchange.
 
     `timeout_seconds` is the limit for this document. `seconds_left` is what remains of a longer
     limit that the caller keeps, such as the one for a listing with all its imports. The shorter one
     counts. A stop with 'timed-out' says which it was, and in `seconds` how many this document had.
     With nothing left, nothing is asked.
+
+    `blocked_hosts` holds the names, in small letters, of hosts that have asked for fewer requests.
+    None of them is asked, also where a redirect leads to one: the stop is then 'retry-later'.
 
     `asked` is the address as written, without its query. `hops` has one entry for each address that
     answered, in order, the last one included, without its fragment, since none is ever sent. A
@@ -761,4 +808,4 @@ def fetch(address, *, accept, user_agent, max_bytes, timeout_seconds, max_redire
     """
     return _fetch(address, accept=accept, user_agent=user_agent, max_bytes=max_bytes,
                   timeout_seconds=timeout_seconds, max_redirects=max_redirects, out_dir=out_dir,
-                  seconds_left=seconds_left, net=_Net())
+                  seconds_left=seconds_left, blocked_hosts=blocked_hosts, net=_Net())

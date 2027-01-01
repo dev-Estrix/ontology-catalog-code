@@ -164,12 +164,26 @@ class Jobs(TestCase):
         self.assertEqual(catalog.submissions(self.data), {})
         self.submit(count=26)
         self.assertFalse(self.source.asked)
-        self.assertIn("25 open", self.reply.read_text())
+        self.assertIn("25 submissions in the last 24 hours", self.reply.read_text())
+        self.assertIsNone(catalog.submissions(self.data)[1]["address"])
         self.submit()
         self.submit(2, ROOT + "#more")
         self.assertIn("#1", self.reply.read_text())
-        self.assertEqual(self.source.asked, [ROOT, LEAF])
-        self.assertEqual(len(catalog.submissions(self.data)), 1)
+        self.assertEqual(self.source.asked, [ROOT, LEAF, ROOT, LEAF])
+        self.assertEqual(len(catalog.submissions(self.data)), 2)
+
+    def test_unread_submission_never_claims_a_new_reference(self):
+        self.source.routes[ROOT] = 404, b""
+        self.submit()
+        self.source.routes[ROOT] = 200, turtle(ROOT)
+        self.submit(2)
+        self.assertNotIn("#1", self.reply.read_text())
+        self.assertIn("#2", self.reply.read_text())
+        self.assertEqual(self.source.asked, [ROOT, ROOT])
+        self.assertTrue(self.approve(2))
+        self.submit(3)
+        self.assertIn("#2", self.reply.read_text())
+        self.assertEqual(self.source.asked, [ROOT, ROOT])
 
     def test_rejects_misdirected_or_changed_evidence(self):
         self.prepare()
@@ -191,8 +205,9 @@ class Jobs(TestCase):
         result.write_bytes(original)
         self.assertEqual(catalog.submissions(self.data), {})
         self.command(*self.accept)
-        with self.assertRaises(ValueError):
-            self.command(*self.accept)
+        saved = catalog.submissions(self.data)
+        self.assertEqual(self.command(*self.accept)["skipped"], {"1": "submission-changed"})
+        self.assertEqual(catalog.submissions(self.data), saved)
 
     def test_reader_time_limit_is_named(self):
         def timeout(*args):
@@ -233,7 +248,7 @@ class Jobs(TestCase):
         with self.assertRaises(ValueError):
             self.approve()
 
-    def test_stale_job_or_changed_open_count_stops(self):
+    def test_attempt_can_change_but_not_the_run_or_limit_decision(self):
         with patch.dict(os.environ, GITHUB_RUN_ID="899", GITHUB_RUN_ATTEMPT="1"):
             self.prepare(count=26)
             self.accept[self.accept.index(26)] = 0
@@ -241,8 +256,111 @@ class Jobs(TestCase):
                 self.command(*self.accept)
             self.accept[self.accept.index(0)] = 26
             os.environ["GITHUB_RUN_ATTEMPT"] = "2"
-            with self.assertRaises(ValueError):
+            with patch.dict(os.environ, GITHUB_RUN_ID="900"), self.assertRaises(ValueError):
                 self.command(*self.accept)
+            self.assertEqual(self.command(*self.accept)["checked"], 1)
+            self.assertIsNone(catalog.submissions(self.data)[1]["address"])
+
+    def test_unrelated_listings_and_shared_waits_do_not_invalidate_a_check(self):
+        self.submit()
+        first = self.approve()
+        self.prepare(None)
+        batch = self.accept
+        self.submit(2, LEAF)
+        added = self.approve(2, LEAF)
+        save(self.data / "runs/wait.json", {"other.example.org": "2099-01-01T00:00:00Z"})
+        self.assertEqual(self.command(*batch), {"checked": 1, "not_checked": 1})
+        rows = register.active(self.records, self.data)
+        self.assertEqual([len(rows[k]["history"]) for k in (first, added)], [2, 1])
+        self.assertEqual(load(self.data / "runs/latest.json")["not_checked"], [added])
+
+    def test_parallel_wait_and_schedule_do_not_invalidate_an_intake(self):
+        self.submit()
+        self.approve()
+        self.prepare(2, LEAF)
+        submission = self.accept
+        self.submit(None)
+        save(self.data / "runs/wait.json", {"other.example.org": "2099-01-01T00:00:00Z"})
+        self.assertEqual(self.command(*submission)["checked"], 1)
+        self.assertEqual(catalog.submissions(self.data)[2]["address"], LEAF)
+
+    def test_new_curated_reading_supersedes_only_its_own_pending_check(self):
+        self.submit()
+        changed = self.approve()
+        self.submit(2, LEAF)
+        other = self.approve(2, LEAF)
+        self.prepare(None)
+        batch = self.accept
+        self.source.routes[ROOT] = 200, turtle(ROOT, version=ROOT + "/v2")
+        self.submit(None, only=changed)
+        self.assertEqual(self.approve(), changed)
+        result = self.command(*batch)
+        self.assertEqual(result["skipped"], {changed: "listing-changed"})
+        self.assertEqual(result["checked"], 1)
+        rows = register.active(self.records, self.data)
+        self.assertEqual(rows[changed]["latest"]["version_iri"], ROOT + "/v2")
+        self.assertEqual([len(rows[k]["history"]) for k in (changed, other)], [2, 2])
+
+    def test_same_check_cannot_be_applied_a_second_time(self):
+        self.submit()
+        key = self.approve()
+        self.submit(None)
+        before = register.active(self.records, self.data)
+        result = self.command(*self.accept)
+        self.assertEqual(result["skipped"], {key: "same-or-newer-check"})
+        self.assertEqual(register.active(self.records, self.data), before)
+
+    def test_withdrawal_during_a_check_keeps_the_other_listing_in_the_batch(self):
+        self.submit()
+        retired = self.approve()
+        self.submit(2, LEAF)
+        other = self.approve(2, LEAF)
+        self.prepare(None)
+        result = self.command("withdraw", "--key", retired, "--reason", "retired", *self.common)
+        self.assertEqual(result["status"], "withdrawn")
+        self.assertEqual(self.command(*self.accept)["skipped"], {retired: "no-longer-current"})
+        self.source.asked.clear()
+        self.submit(None)
+        self.assertEqual(self.source.asked, [LEAF])
+        rows = register.active(self.records, self.data)
+        self.assertEqual([len(rows[k]["history"]) for k in (retired, other)], [1, 3])
+        site = self.site("withdrawal")
+        self.assertIn("Withdrawn", (site / f"ontologies/{retired}/index.html").read_text())
+        self.assertEqual(load(site / f"api/v1/ontologies/{retired}.json")["status"], "withdrawn")
+        self.submit(3)
+        self.assertIn("withdrawn", self.reply.read_text())
+        self.assertIn("submission #1", self.reply.read_text())
+        self.assertEqual(self.source.asked, [LEAF])
+
+    def test_bad_result_has_no_effect_on_its_neighbor(self):
+        self.submit()
+        left = self.approve()
+        self.submit(2, LEAF)
+        right = self.approve(2, LEAF)
+        self.prepare(None)
+        item = self.out / "result-0.json"
+        original = load(item)
+        damaged = original["ref"]
+        neighbor, = {left, right} - {damaged}
+        original["submitted"]["documents"][0]["sha256"] = "bad digest"
+        save(item, original)
+        self.assertEqual(self.command(*self.accept), {"checked": 2, "not_checked": 0})
+        rows = register.active(self.records, self.data)
+        self.assertEqual(rows[damaged]["latest"]["outcome"], "error")
+        self.assertEqual(rows[damaged]["last_successful"], rows[damaged]["listed"])
+        self.assertEqual(rows[neighbor]["latest"]["outcome"], "complete")
+        self.assertEqual([len(rows[key]["history"]) for key in (left, right)], [2, 2])
+        site = self.site("independent")
+        self.assertNotIn("bad digest", (site / f"api/v1/ontologies/{damaged}.json").read_text())
+
+    def test_address_rule_reaches_the_submitter_without_the_input(self):
+        address = "https://files.example:8443/forest"
+        self.submit(address=address)
+        latest = catalog.submissions(self.data)[1]["latest"]
+        self.assertEqual(latest["address_rule"], "port")
+        self.assertIn("port", self.reply.read_text())
+        self.assertNotIn(address, self.reply.read_text())
+        self.assertFalse(self.source.asked)
 
     def test_interrupted_batch_only_moves_completed_checks(self):
         self.submit()
@@ -266,6 +384,26 @@ class Jobs(TestCase):
         self.assertEqual(observed["outcome"], "incomplete")
         self.assertEqual(observed["documents"][1]["stop"]["code"], "status-not-200")
         self.assertIsNone(self.approve())
+
+    def test_a_whole_reading_with_a_caveat_can_be_listed(self):
+        """Every file arrived and was read. One annotation property has no declaration."""
+        def reader(folder, documents):
+            report = simulated_reader(folder, documents)
+            report["documents"][0].update(undeclared_annotations=1, undeclared_examples=["urn:test:note"])
+            return dict(report, code="axiom-guessed")
+        self.submit(reader=reader)
+        self.assertEqual(catalog.submissions(self.data)[1]["latest"]["outcome"], "incomplete")
+        self.assertIn("The check read every file and found this in the submitted file.", self.reply.read_text())
+        self.assertNotIn("stopped", self.reply.read_text())
+        page = (self.site("awaiting") / "submissions/1/index.html").read_text()
+        self.assertIn("The check read every file and found this in the submitted file.", page)
+        self.assertIn("A curator can now review", page)
+        key = self.approve()
+        self.assertTrue(key)
+        self.submit(None, reader=reader)
+        row = register.active(self.records, self.data)[key]
+        self.assertEqual((row["latest"]["outcome"], row["change"]), ("incomplete", "unchanged"))
+        self.assertIn("Incomplete as read", (self.site("site") / f"ontologies/{key}/index.html").read_text())
 
     def test_record_with_issue_title_is_not_a_form(self):
         self.prepare()

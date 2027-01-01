@@ -54,7 +54,9 @@ def intake(n, address, data, transport):
     from .pages import NOTICE
     n = number(n)
     existing = submissions(data)
-    safe = "?" not in target(address) and transport.check_address(target(address)) is None
+    from .fetch import check_address
+    refusal = check_address(address)
+    safe = refusal is None and transport.check_address(target(address)) is None
     public_address = address if safe else None
     if n in existing:
         if existing[n]["address"] != public_address:
@@ -67,7 +69,10 @@ def intake(n, address, data, transport):
                 return row
         latest = inspect(address, transport)
     else:
-        latest = reading([], stop=explain("address-query" if "?" in target(address) else "address-not-accepted"))
+        code = "address-query" if "?" in target(address) else "address-not-accepted"
+        latest = reading([], stop=explain(code, detail=refusal))
+        if refusal and code == "address-not-accepted":
+            latest["address_rule"] = refusal["rule"]
     row = {
         "number": n, "address": public_address, "key": None,
         "practice": getattr(transport, "practice", False) is True,
@@ -99,7 +104,7 @@ def _visible(row):
     return public
 
 
-def _render(rows, site, run, base_url):
+def _render(rows, site, run, base_url, preview):
     from . import exchange, pages
 
     def emit(route, html, record):
@@ -112,6 +117,9 @@ def _render(rows, site, run, base_url):
 
     (site / "static").mkdir()
     copyfile(ROOT / "static/catalog.css", site / "static/catalog.css")
+    (site / "practice").mkdir()
+    for name in ("grove.ttl", "leaf.ttl"):
+        copyfile(ROOT / "practice" / name, site / "practice" / name)
     listed, unavailable = [], []
     for raw in rows:
         row = _visible(raw)
@@ -146,13 +154,38 @@ def _render(rows, site, run, base_url):
     if unavailable:
         warning = f'<p class="notice">The catalog could not display {len(unavailable)} records. Counts exclude them.</p>'
         home = home.replace('<main class="wrap" id="main">', '<main class="wrap" id="main">' + warning)
+    if preview:
+        links = []
+        for row in sorted(rows, key=lambda r: r["number"]):
+            n = row["number"]
+            timeline = row.get("history", [])
+            if not row["key"]:
+                label = "Waiting for review"
+            elif row["latest"]["stop"]:
+                label = "Latest check stopped"
+            elif len(timeline) > 1 and timeline[-2]["outcome"] != "complete":
+                label = "Recovered after a stop"
+            elif row["change"] == "imports":
+                label = "Only the imported file changed"
+            elif row["change"] == "unchanged":
+                label = "Matches the listed reading"
+            else:
+                label = "Review the latest check"
+            links.append(f'<li><a href="submissions/{n}/index.html">{label} · submission #{n}</a></li>')
+        hub = ('<section class="notice"><h2>Try the five examples</h2>'
+               '<p>These files are invented. The axiom reports are simulated.</p>'
+               f'<ul>{"".join(links)}</ul></section>')
+        home = home.replace('<section class="flow">', hub + '<section class="flow">', 1)
     emit("", home, index)
     emit("about", pages.about(), exchange.about())
     return unavailable
 
 
-def build(data, out, *, records=None, base_url=""):
+def build(data, out, *, records=None, base_url="", preview=False):
     """Render into a new directory so a failed build leaves no partial site."""
+    if not base_url and not preview:
+        from .register import site_url
+        base_url = site_url()
     rows = list(submissions(data).values())
     if records is not None:
         from .register import active
@@ -160,6 +193,8 @@ def build(data, out, *, records=None, base_url=""):
         rows = [by_key[row["key"]] if row["key"] else row for row in rows]
     elif any(row["key"] for row in rows):
         raise ValueError("Listing records are required")
+    if any(bool(row.get("simulated")) != preview or (preview and not row["practice"]) for row in rows):
+        raise ValueError("Simulated records belong in the practice preview only")
     path = data / "runs" / "latest.json"
     run = load(path) if path.exists() else None
     if out.is_symlink() or out.exists():
@@ -168,7 +203,7 @@ def build(data, out, *, records=None, base_url=""):
     with TemporaryDirectory(dir=out.parent) as staging:
         site = Path(staging) / "site"
         site.mkdir()
-        unavailable = _render(rows, site, run, base_url)
+        unavailable = _render(rows, site, run, base_url, preview)
         site.rename(out)
     return {"submissions": len(rows), "listings": sum(bool(r["key"]) for r in rows),
             "unavailable_submissions": unavailable}

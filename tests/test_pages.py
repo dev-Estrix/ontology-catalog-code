@@ -1,7 +1,9 @@
 """Exercise pages with generated records. Never contact a publisher."""
 
 from html.parser import HTMLParser
+import os
 import unittest
+from unittest.mock import patch
 from urllib.parse import urljoin, urlsplit
 
 from ontology_catalog import pages
@@ -77,6 +79,7 @@ def failure():
 
 
 class PageTests(unittest.TestCase):
+    @patch.dict(os.environ, GITHUB_REPOSITORY="")
     def test_links_resolve_under_a_subdirectory_and_no_external_code(self):
         item = row()
         files = {
@@ -344,12 +347,82 @@ class PageTests(unittest.TestCase):
 
     def test_about_covers_what_remains_outside_the_checks(self):
         text = Markup(pages.about()).text
-        for phrase in ("family information", "classification", "reasoning", "no claim of conformance",
+        for phrase in ("family information", "classification", "reasoning", "Request a correction or removal",
+                       "National Center for Ontological Research (NCOR)",
                        "one ontology header", "Guessed declarations", "term search", "comparisons",
                        "The catalog ties each claim to the files it read", "It never edits a file",
                        "“As read” means", "HTTP response code", "SHA-256 digest",
-                       "Complete as read", "Incomplete as read", "Stopped", "Header only"):
+                       "Complete as read", "Incomplete as read", "Reading refused", "Catalog error", "Header only"):
             self.assertIn(phrase, text)
+        self.assertNotIn("claim of conformance", text)
+
+    def test_corrections_use_only_the_current_project(self):
+        with patch.dict(os.environ, GITHUB_REPOSITORY="example-org/collection"):
+            self.assertIn("https://github.com/example-org/collection/issues/new", Markup(pages.about()).links)
+        for value in ("", "example-org/..", "example-org/collection#secret"):
+            with patch.dict(os.environ, GITHUB_REPOSITORY=value):
+                self.assertFalse(any(urlsplit(url).scheme for url in Markup(pages.about()).links))
+
+    def test_withdrawn_listings_keep_evidence_and_are_counted_separately(self):
+        item = dict(row(), status="withdrawn", withdrawn_reason="The publisher withdrew the file.",
+                    listed_address="https://example.org/trees.ttl", change="root")
+        practice = dict(item, key="oc-qw234568", number=13, practice=True)
+        current = dict(row(), key="oc-qw234569", number=14)
+        home = Markup(pages.home([current, item, practice]))
+        self.assertIn("1 listing", home.text)
+        self.assertIn("Withdrawn listings (1)", home.text)
+        self.assertIn("Practice entries", home.text)
+        self.assertEqual(home.text.count("Last recorded check"), 2)
+        self.assertNotIn("A curator needs", home.text)
+        self.assertIn("ontologies/oc-qw234567/index.html", home.links)
+        for render in (pages.submission, pages.listing):
+            page = Markup(render(item))
+            self.assertLess(page.text.index("Withdrawn listing"), page.text.index("Reading history"))
+            self.assertIn(item["withdrawn_reason"], page.text)
+            self.assertIn("no longer checks this listing", page.text)
+            self.assertIn("Address checked before withdrawal", page.text)
+            self.assertIn("2026-01-01", page.text)
+            self.assertIn("#evidence", page.links)
+            for phrase in ("The catalog checks this listing", "reading stays in place", "A curator needs"):
+                self.assertNotIn(phrase, page.text)
+        item["withdrawn_reason"] = "<script>example</script>"
+        self.assertNotIn("script", Markup(pages.listing(item)).tags)
+
+    def test_change_after_a_catalog_error_is_explicitly_historical(self):
+        item = row()
+        latest = reading(3, None, "error")
+        latest.update(stop=dict(failure(), code="catalog-error"), documents=[], syntax=None)
+        item.update(latest=latest)
+        for html in (pages.home([item]), pages.listing(item)):
+            page = Markup(html)
+            self.assertIn("Latest attempt · Catalog error", page.text)
+            self.assertIn("comparison uses the last successful reading on 2026-01-01", page.text)
+            self.assertIn("At that check, the files matched the listed reading.", page.text)
+            self.assertNotIn("The checked files match", page.text)
+        detail = Markup(pages.listing(item))
+        self.assertIn("no reliable result about the file", detail.text)
+        for anchor in ("evidence-listed-reading", "evidence-last-successful-reading", "evidence-latest-attempt"):
+            self.assertIn("#" + anchor, detail.links)
+            self.assertIn(anchor, detail.ids)
+        self.assertIn("ontologies/oc-qw234567/index.html#evidence", Markup(pages.home([item])).links)
+
+    def test_a_complete_check_can_follow_a_recorded_limitation(self):
+        item = row()
+        for code in ("axiom-guessed", "axiom-unparsed"):
+            second = reading(2, item["listed"]["version_iri"], "incomplete")
+            second.update(owl={"root_alone": True, "with_imports": True, "documents": []},
+                          stop=dict(failure(), code=code, cause="There is a reading limit."))
+            item.update(latest=second, last_successful=second)
+            text = Markup(pages.listing(item)).text
+            self.assertIn("Both readers finished, with a limitation.", text)
+            self.assertIn("Limitation code " + code, text)
+            self.assertNotIn("check stopped", text)
+            last = reading(3, item["listed"]["version_iri"])
+            item.update(latest=last, last_successful=last, history=[item["listed"], second, last])
+            text = Markup(pages.listing(item)).text
+            self.assertIn("Recorded listing checks, newest first (3)", text)
+            self.assertIn("Previous attempt · Incomplete as read · 2026-01-02", text)
+            self.assertNotIn("previous attempt stopped", text)
 
     def test_identical_bytes_at_a_new_final_address_keep_the_listed_reading(self):
         item = row()
@@ -365,6 +438,11 @@ class PageTests(unittest.TestCase):
         self.assertIn("The listed reading stays in place.", text)
         self.assertIn("https://example.org/new/trees.ttl", text)
         self.assertIn("https://example.org/trees.ttl", text)
+        item["change"] = "imports"
+        text = Markup(pages.listing(item)).text
+        self.assertIn("The imports changed", text)
+        self.assertIn("the same bytes but came from a different final address", text)
+        self.assertNotIn("Only the imports changed", text)
 
     def test_each_import_stop_stays_with_its_own_document(self):
         item = row()
@@ -387,18 +465,113 @@ class PageTests(unittest.TestCase):
         item["latest"] = reading(2, None)
         item["latest"]["documents"][0].update(
             hops=[
-                {"address": "https://example.org/a?secret", "query_omitted": True, "status": 301},
-                {"address": "https://example.org/b", "query_omitted": False, "status": 302},
+                {"address": "https://example.org/a", "query_omitted": True, "status": 301,
+                 "location": "https://example.org/b?secret"},
+                {"address": "https://example.org/b?secret", "query_omitted": True, "status": 200},
             ],
-            answered="https://example.org/c?secret", query_omitted=True,
+            asked="https://example.org/a", answered="https://example.org/b?secret", query_omitted=False,
         )
         text = Markup(pages.listing(item)).text
         note = "A query was omitted from the recorded address."
-        self.assertEqual(text.count(note), 2)
-        self.assertIn(f"Response https://example.org/a · {note} · HTTP 301", text)
-        self.assertIn("Response https://example.org/b · HTTP 302", text)
-        self.assertIn(f"Answered https://example.org/c · {note}", text)
+        self.assertEqual(text.count(note), 1)
+        self.assertIn("Response https://example.org/a · HTTP 301 Redirected to https://example.org/b", text)
+        self.assertEqual(text.count("A query was left out of an address in this step."), 2)
+        self.assertIn(f"Answered https://example.org/b · {note}", text)
         self.assertNotIn("secret", text)
+        doc = item["latest"]["documents"][0]
+        doc.update(query_omitted=True, asked="https://example.org/a?secret", answered="https://example.org/b")
+        doc["hops"][-1].update(address=doc["answered"], query_omitted=False)
+        text = Markup(pages.listing(item)).text
+        self.assertEqual(text.count(note), 1)
+        self.assertIn(f"Requested https://example.org/a · {note}", text)
+        self.assertNotIn("secret", text)
+
+    def test_redirect_target_remains_visible_when_the_host_cannot_be_reached(self):
+        item = row()
+        item["latest"] = reading(2, None, "refused")
+        doc = item["latest"]["documents"][0]
+        doc.update(asked="http://example.org/trees", answered=None, status=None)
+        for stage in ("address", "lookup", "connect"):
+            doc["stage"] = stage
+            self.assertNotIn("A request used plain HTTP", Markup(pages.listing(item)).text)
+        doc["hops"] = [{"address": doc["asked"], "scheme": "http", "status": 301,
+                        "location": "https://example.org/remote"}]
+        text = Markup(pages.listing(item)).text
+        self.assertIn("A request used plain HTTP", text)
+        self.assertIn("Redirected to https://example.org/remote", text)
+
+    def test_import_query_warning_follows_the_declaring_file(self):
+        item = row()
+        item["latest"] = reading(2, None)
+        check = item["latest"]
+        doc = check["documents"][0]
+        doc.update(imports=["https://example.org/soil?secret"], syntax="Turtle", imports_query_omitted=True)
+        check.update(imports=doc["imports"], owl={"documents": [{"imports": doc["imports"], "axioms": 1}]})
+        text = Markup(pages.listing(item)).text
+        self.assertEqual(text.count("A query was omitted from one or more import addresses."), 3)
+        self.assertNotIn("secret", text)
+
+    def test_top_summary_names_first_of_two_import_stops(self):
+        item = row()
+        check = reading(2, None, "incomplete")
+        check["documents"].extend([
+            {"asked": "https://example.org/seeds", "depth": 1, "stop": failure()},
+            {"asked": "https://example.org/rain", "depth": 1, "stop": failure()},
+        ])
+        check.update(stop=failure(), not_requested=["https://example.org/other"])
+        item.update(latest=check)
+        page = Markup(pages.listing(item)).text
+        first = page.split("Evidence as read", 1)[0]
+        self.assertIn("Imported file 1 · https://example.org/seeds", first)
+        self.assertIn("The check stopped for 2 files", first)
+        self.assertIn("Imports not requested in this check https://example.org/other", page)
+
+    def test_report_from_the_combined_readers_locates_the_import(self):
+        from ontology_catalog import evidence, reading as reader
+        from tests.practice import Practice, ROOT, LEAF
+        from tests.test_evidence import answer
+        headers = reader.inspect(ROOT, Practice())
+        report = answer(headers["documents"])
+        report["documents"][1]["unparsed"] = 2
+        report["code"] = "axiom-unparsed"
+        check = evidence.combine(headers, report)
+        text = Markup(pages.submission(dict(row(), latest=check))).text
+        self.assertIn("Imported file 1 · " + LEAF, text.split("Evidence as read", 1)[0])
+        self.assertIn("The check read every file and found this in an imported file.", text)
+        self.assertIn("0 properties, as read", text)
+        self.assertNotIn("propertys", text)
+        for value in ("RDFLib version 7.6.0", "Distribution ROBOT", "Release 1.9.10",
+                      "Request started " + check["documents"][0]["started"],
+                      "Request finished " + check["documents"][0]["finished"]):
+            self.assertIn(value, text)
+
+    def test_owl_xml_does_not_treat_a_missing_declaration_as_a_guess(self):
+        item = row()
+        item["latest"] = reading(2, None)
+        check = item["latest"]
+        check["documents"][0].update(syntax="OWL/XML")
+        check.update(owl={"documents": [{"axioms": 1, "undeclared_annotations": 1, "unparsed": None}]})
+        text = Markup(pages.listing(item)).text
+        self.assertIn("1 property, as read", text)
+        self.assertIn("OWL/XML names the type", text)
+        self.assertIn("For OWL/XML the reader reports no count", text)
+
+    def test_lost_identity_is_distinct_from_a_different_identifier(self):
+        item = row()
+        item.update(change="identity-missing", latest=dict(reading(2, None), ontology_iri=None))
+        for html in (pages.home([item]), pages.listing(item)):
+            text = Markup(html).text
+            self.assertIn("now declares no ontology identifier, as read", text)
+            self.assertNotIn("declares a different ontology identifier", text)
+        self.assertIn("The listed reading stays in place.", Markup(pages.listing(item)).text)
+
+    def test_invisible_iri_characters_are_made_visible(self):
+        item = row()
+        for invisible in "\u061c\u200b\u200c\u200d\u200e\u200f\u2060\ufeff":
+            item["listed"]["ontology_iri"] = "https://example.org/tree" + invisible + "s"
+            text = Markup(pages.home([item])).text
+            self.assertNotIn(invisible, text)
+            self.assertIn("tree\ufffds", text)
 
     def test_import_notes_distinguish_absence_from_another_identifier(self):
         item = row()

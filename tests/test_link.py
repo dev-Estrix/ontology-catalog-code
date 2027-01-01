@@ -4,6 +4,7 @@ from functools import partial
 from hashlib import sha256
 import gzip
 import json
+from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
@@ -81,6 +82,57 @@ class TransferEvidence(unittest.TestCase):
         self.assertEqual(doc["detail"], {"reason": "end-not-shown"})
         self.assertTrue(doc["plain_http"])
         self.assertIsNone(doc["sha256"])
+
+    def test_import_query_would_hide_a_distinct_address(self):
+        imported = ("<tree> owl:imports <" + ADDRESS + "?key=" + wire.MARK + "> .").encode()
+        self.inspect(wire.whole(TURTLE + imported), stop="import-query")
+        self.assertEqual(self.requests, [b"/start"])
+
+    def test_redirect_respects_a_wait_from_a_previous_transfer(self):
+        turn = wire.Turn([wire.moved(b"https://store.example/again")])
+        way = wire.Way(self.publisher, turn, {}, {})
+        source = SimpleNamespace(check_address=wire.fetch.check_address,
+                                 fetch=partial(wire.fetch._fetch, net=way))
+        with TemporaryDirectory() as folder:
+            result = reading.collect(ADDRESS, Path(folder), source, reading.Budget({"store.example": 60}))
+        self.assertEqual(result["stop"]["code"], "retry-later")
+        self.assertEqual(len(turn.requests), 1)
+        self.assertEqual(evidence.validate(result, ADDRESS, headers_allowed=True), result)
+
+    def test_path_like_etag_is_omitted(self):
+        doc = self.inspect(wire.whole(TURTLE, b'ETag: "/folder/term-1"'))
+        self.assertIsNone(doc["etag"])
+
+    def test_bad_import_does_not_hide_a_later_file(self):
+        for invalid in ("ftp://store.example/data", "http://store.example:8888/data"):
+            imports = f"<tree> owl:imports <{invalid}>, <https://files.example/leaf> .".encode()
+            turn = wire.Turn([wire.whole(TURTLE + imports), GOOD])
+            way = wire.Way(self.publisher, turn, {}, {})
+            source = SimpleNamespace(check_address=wire.fetch.check_address,
+                                     fetch=partial(wire.fetch._fetch, net=way))
+            result = reading.inspect(ADDRESS, source)
+            first, refused, later = result["documents"]
+            self.assertEqual(refused["stage"], "address")
+            self.assertIn(refused["detail"]["rule"], ("scheme", "port"))
+            self.assertEqual(later["status"], 200)
+            self.assertEqual(len(turn.requests), 2)
+            self.assertEqual(evidence.validate(result, ADDRESS, headers_allowed=True), result)
+
+    def test_query_order_is_the_display_order(self):
+        content = TURTLE + b"<tree> owl:imports </x/core>, </x?m=base> ."
+        turn = wire.Turn([wire.whole(content), GOOD, GOOD])
+        way = wire.Way(self.publisher, turn, {}, {})
+        source = SimpleNamespace(check_address=wire.fetch.check_address,
+                                 fetch=partial(wire.fetch._fetch, net=way))
+        result = reading.inspect(ADDRESS, source)
+        self.assertEqual(result["imports"], ["https://files.example/x", "https://files.example/x/core"])
+        self.assertNotIn("?m=base", json.dumps(result))
+        self.assertTrue(result["documents"][0]["imports_query_omitted"])
+        self.assertEqual(evidence.validate(result, ADDRESS, headers_allowed=True), result)
+
+    def test_wait_expires_without_restarting_the_job(self):
+        budget = reading.Budget({"a.example": "2001-01-01T00:00:00Z", "b.example": "2099-01-01T00:00:00Z"})
+        self.assertEqual(budget.waiting(), {"b.example"})
 
     def test_retry_after(self):
         doc = self.inspect(b"HTTP/1.1 429 Wait\r\nRetry-After: 90\r\nContent-Length: 0\r\n\r\n",

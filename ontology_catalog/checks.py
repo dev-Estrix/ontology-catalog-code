@@ -76,7 +76,11 @@ def _transfer(doc, failed):
         value = doc[field]
         _check(value is None or (type(value) is str and len(value) <= 2048 and value.isprintable()))
     url = doc["asked"]
-    plain = _address(url)
+    if stage == "address":
+        _check(doc["depth"] > 0 and not doc["hops"])
+        plain = _iri(url).scheme == "http"
+    else:
+        plain = _address(url)
     hops = doc["hops"]
     _check(type(hops) is list and len(hops) <= MAX_REDIRECTS + 1)
     for i, hop in enumerate(hops):
@@ -94,7 +98,7 @@ def _transfer(doc, failed):
             _iri(location, 8000)
             location = location.partition("#")[0]
             next_plain = _address(location, 8000)
-            _check(not next_plain or hop["scheme"] == "http")
+            _check(not next_plain or plain)
             url = location
     _check(doc["plain_http"] is plain)
     if stage in ("address", "lookup", "connect", "tls", "request"):
@@ -112,7 +116,7 @@ def _transfer(doc, failed):
         _check(stage in _STAGES and doc["bytes"] is None and doc["sha256"] is None)
         if "retry_after_seconds" in doc:
             delay = doc["retry_after_seconds"]
-            _check(doc["status"] == 429 and type(delay) is int and delay >= 0)
+            _check(doc["status"] == 429 and type(delay) is int and 0 <= delay <= 999999999)
     else:
         _check(type(doc["bytes"]) is int and 0 <= doc["bytes"] <= MAX_BYTES)
         _check(type(doc["sha256"]) is str and re.fullmatch(r"[0-9a-f]{64}", doc["sha256"]))
@@ -146,7 +150,7 @@ def validate_documents(documents: list, address: str, *, partial=False):
             _check((stopped or final) and doc.keys() - {"detail", "stop"} in (
                 _FIELDS | {"stage"}, _FIELDS | {"stage", "retry_after_seconds"}))
         else:
-            _check(doc.keys() - {"stop", "import_note"} == _FIELDS)
+            _check(doc.keys() - {"stop", "import_note", "imports_query_omitted"} == _FIELDS)
         _check(type(doc["depth"]) is int and doc["depth"] == depth)
         _check(doc["asked"] == target and doc["imported_by"] == parent)
         _transfer(doc, failed)
@@ -169,7 +173,10 @@ def validate_documents(documents: list, address: str, *, partial=False):
                 "http://www.w3.org/2000/01/rdf-schema#label",
             ))
         names = doc["imports"]
-        _check(type(names) is list)
+        if "imports_query_omitted" in doc:
+            _check(doc["imports_query_omitted"] is True and names)
+        _check(type(names) is list and all(type(name) is str for name in names))
+        _check(len(names) <= 1024 and len(others) <= 1024 and sum(map(len, names + others)) <= 65536)
         if failed or doc["syntax"] is None:
             _check(not others and title is None)
             _check((stopped or final) and doc["ontology_iri"] is doc["version_iri"] is doc["syntax"] is None and not names)

@@ -1,0 +1,69 @@
+# Ontology Catalog
+
+The Ontology Catalog is a public list of ontologies, kept for the National Center for Ontological Research (NCOR). For each ontology it says where the ontology's file was found, what the file states about itself, and whether the file and the files that it imports could be retrieved and read on a given day. A daily run checks each listed ontology again, without anyone asking, and each listing's page shows the latest result that was recorded.
+
+A listing is not an endorsement. The catalog does not score, rank, or recommend ontologies. It lists an ontology when the file could be retrieved and read and the catalog's curator decides to list it, and it judges nothing else about the ontology.
+
+## Add an ontology
+
+Open the form [Add an ontology](../../issues/new?template=add-an-ontology.yml) and enter one thing: the web address at which the ontology can be retrieved. Most often this is the ontology's own IRI.
+
+The number of the page that the form opens is your reference; keep it. The catalog answers on that page, usually within minutes, though no time is promised. The answer says what it found and gives a link to the result, and the same link shows every later check. If the address is listed already, the answer gives the link to that listing. If the catalog could read the ontology, its curator can list it from what is already there: nobody enters the address a second time.
+
+## What the catalog does with an address
+
+1. It asks the address, follows the redirects that the server gives, and records what was asked, what answered, when, and the SHA-256 of the bytes that arrived.
+2. It decides from the bytes, not from the server's label, whether they are an ontology document, and in which syntax.
+3. It reads what the file states about itself: its ontology IRI, its version IRI, and the files that it imports.
+4. It retrieves each imported file at the address that the importing file writes, and the imports of those files, to five levels and one hundred files.
+5. It reads the axioms of the file and of its imports with the OWL API, in a step that has no network.
+
+The catalog keeps no copy of a file that it retrieves. It keeps the record of the request, the sum of the bytes, and what it read.
+
+## How to read a result
+
+Every result carries one of four labels.
+
+- **Complete as read.** Both readers finished the ontology's file and its imports. The evidence says what limits remain on what they understood.
+- **Incomplete as read.** The axiom reader reported some axioms, and something stayed open: a check stopped, the two readers disagreed, a statement was left unread, or the reader had to guess what an undeclared annotation property is. The result says which.
+- **Reading refused.** The check gave no usable reading of the axioms. The result says why.
+- **Catalog error.** The catalog could not produce a reliable result. This says nothing about the file.
+
+A listing's page keeps three readings apart, each with its date.
+
+- **The listed reading** is the one on which the listing rests. Only the curator changes it.
+- **The last successful reading** is the most recent reading in which every file arrived and was read, and in which the ontology's file states the listed ontology IRI, or states none where the listing has none. It can be newer than the listed reading, since the file may have changed, and it can carry a limit that its page names.
+- **The latest attempt** is the most recent check, whatever came of it.
+
+When a check stops, the page says where it stopped, what is known of the cause, what would resolve it, and who can act: the ontology's publisher, the person who submitted it, the curator, or the catalog's maintainers. A fault of the catalog itself is reported as the catalog's, not as the file's.
+
+The words 'as read' mean that a statement holds of the file as the named tools read it. The evidence on each page names the tools and their versions and says what they could not establish.
+
+## Corrections and removal
+
+If a page states something false about an ontology, or if you publish an ontology and want its listing removed, open an issue in this repository. Say which listing and what is wrong.
+
+## Run it yourself
+
+The program needs Python 3.12 and the packages pinned in `requirements.txt`. Reading axioms also needs Java 21 and the ROBOT release that the workflows name and hold to its sum.
+
+```
+python -m pip install --require-hashes --no-deps -r requirements.txt
+python -m ontology_catalog selftest
+```
+
+The tests use invented files and make no request to any other computer. They skip the tests of the axiom reader. Those run in the workflow `test.yml`, with Java 21 and the pinned ROBOT jar, in a step that has no network; their command stops on a machine that is connected.
+
+To look at five example pages, run `python -m tests.preview --out build/preview` from the project's root, with a folder that does not yet exist, and open `build/preview/index.html`. The axiom reports in that preview are simulated. Real retrieval runs on Linux, in GitHub Actions.
+
+## How the repository is laid out
+
+- `ontology_catalog/` is the program.
+- `catalog/ontologies/` holds one record for each listed ontology. A record is written when the curator lists a submission.
+- The branch `data` holds what the runs write: the submissions, the readings, and each listing's history. Nobody edits it by hand.
+- `.github/workflows/` holds the runs: one when a form arrives, one when the curator lists an ontology, one each day, and one that builds and publishes the pages.
+- `practice/` holds two invented files, `grove.ttl` and `leaf.ttl`, which the site serves. Grove imports Leaf. Submit either at this site's own address to try the form. The catalog marks such submissions as practice and leaves their listings out of the count.
+
+## License
+
+The program and its documentation are under the MIT License; see `LICENSE`. Each listed ontology remains under the terms of its own publisher.

@@ -23,6 +23,18 @@ _STOPS = {
     "axiom-external-xml": (
         "The axiom reader stopped at an external XML declaration.",
         "Supply a document that needs no external entities.", _PUBLISHER),
+    "header-limit": (
+        "The header reader cannot record a name, title or list within its text limits.",
+        "Check for very long names, invalid Unicode characters or an unusually large header.", _MAINTAINER),
+    "header-depth": (
+        "The header reader reached its nesting limit.",
+        "Review the depth of nested expressions and the reader’s limit.", _MAINTAINER),
+    "axiom-xml-limit": (
+        "The header reader read the file, but an XML safeguard stopped the axiom reader.",
+        "Check the XML expansion and nesting limits before asking for a file change.", _MAINTAINER),
+    "axiom-depth": (
+        "The axiom reader reached its nesting limit.",
+        "Review the depth of nested expressions and the reader’s limit.", _MAINTAINER),
     "header-time": (
         "The header reader reached its time limit.",
         "Review the reading time and the size of the file.", _MAINTAINER),
@@ -85,10 +97,10 @@ _STOPS = {
         "The JSON-LD file refers to a context outside the file. The reader did not request it.",
         "Provide a Turtle, RDF/XML or OWL/XML edition.", _PUBLISHER),
     "open-limit": (
-        "This account has more than 25 open submissions.",
-        "Wait until fewer submissions are open and submit again.", _SUBMITTER),
+        "This account opened more than 25 submissions in the last 24 hours.",
+        "Wait until fewer than 25 fall within the last 24 hours, then reopen the issue.", _SUBMITTER),
     "scope-time": (
-        "The main file and imports exceeded the time budget.",
+        "The time allowed for all the files in this check ran out.",
         "Review the response times and schedule another check.", _MAINTAINER),
     "scope-bytes": (
         "The files reached the total transfer limit for one check.",
@@ -105,7 +117,8 @@ _STOPS = {
         "The reader found more than one ontology declaration.",
         "Provide a file that identifies a single ontology.", _PUBLISHER),
     "unnamed-ontology": (
-        "The ontology has no identifying IRI.", "Supply an ontology IRI in the header.", _PUBLISHER),
+        "At least one ontology header has no IRI. This catalog cannot yet read that kind of header.",
+        "Review support for anonymous ontology headers.", _MAINTAINER),
     "invalid-version": (
         "The reader could not establish one version identifier.",
         "Use at most one version IRI in the header.", _PUBLISHER),
@@ -125,8 +138,11 @@ _STOPS = {
         "A catalog check could not finish.",
         "Check the service and repeat this inspection before drawing a conclusion about the file.", _MAINTAINER),
     "axiom-parse": (
-        "The axiom reader could not load the document.",
-        "Check the file format and its declarations against the version the catalog read.", _PUBLISHER),
+        "The header reader read the file, but the axiom reader could not load it.",
+        "Check the reader’s format support and XML limits before asking for a change to the file.", _MAINTAINER),
+    "axiom-cycle": (
+        "The imports form a cycle. The catalog read the files separately but cannot check their declarations together.",
+        "Review support for cyclic imports before drawing a conclusion about this set of files.", _MAINTAINER),
     "axiom-scope": (
         "The axiom reader could not load the expected set of imports.",
         "Compare the import declarations with the identities of the files received.", _MAINTAINER),
@@ -134,8 +150,9 @@ _STOPS = {
         "The axiom reader left some statements unread.",
         "Review the unread statements and check the declarations they depend on.", _PUBLISHER),
     "axiom-guessed": (
-        "The axiom reader inferred some entity types.",
-        "Check whether the file or its imports explicitly declare those types.", _PUBLISHER),
+        "The file uses annotation properties that neither it nor its imports declare, "
+        "so the axiom reader had to guess what they are.",
+        "Declare these annotation properties, or import a file that declares them.", _PUBLISHER),
     "reader-disagreement": (
         "The two readers disagree on an ontology name, a version or an import.",
         "Compare both headers and the bases used to resolve relative names.", _MAINTAINER),
@@ -143,7 +160,7 @@ _STOPS = {
         "The current document names a different ontology.",
         "Check whether this address still belongs to the listed ontology.", "A curator can review the identity."),
     "empty-ontology": (
-        "The reader found no axioms in the main document.",
+        "The reader found no axioms in the files it read.",
         "Check whether the document was intended to contain only a header.", "A curator can review the file."),
 }
 
@@ -156,14 +173,14 @@ _ADDRESS = {
         "uses characters outside ASCII in the host name or address prefix.",
         "Write the host name in its ASCII form and use HTTP or HTTPS."),
     "character": (
-        "contains an unsupported character, an invalid escape or more than one # sign.",
-        "Check the punctuation and encode special characters, such as spaces, in percent form."),
+        "contains a character in the wrong place or an invalid escape.",
+        "Use a host name without brackets. Encode special characters, such as %20 for a space."),
     "not-absolute": ("is incomplete.", "Give the full address, starting with https:// or http://."),
     "scheme": ("uses a protocol the catalog cannot request.", "Use HTTPS or HTTP."),
     "user-name": ("includes a field for user credentials.", "Use an address without a user name or password."),
     "host-name": (
-        "lacks a public host name in a form the catalog accepts.",
-        "Give the host’s full public name rather than a number or a local name."),
+        "has a host the catalog cannot use.",
+        "Give a full public host name, such as www.example.org, with no dot at the end."),
     "port": ("specifies an unsupported port.", "Use the standard port for HTTP or HTTPS."),
     "query": ("includes a query.", "Give the direct address of the file without a query."),
 }
@@ -196,8 +213,8 @@ _DETAILS = {
         "The catalog received no answer to its connection attempt in time.",
         "Repeat the check later and check whether the host is reachable.", _MAINTAINER),
     ("connect-failed", "only-ipv6"): (
-        "The host offered only IPv6 addresses, and the catalog could not reach any of them.",
-        "Check whether the catalog has IPv6 access or use a copy available over IPv4.", _MAINTAINER),
+        "This host has only IPv6 addresses. The catalog can reach only IPv4 addresses.",
+        "Review IPv6 support or use a copy available over IPv4.", _MAINTAINER),
     ("connect-failed", "unreachable"): (
         "The catalog found no route to the server. The problem could be on either side.",
         "Repeat the check later.", _MAINTAINER),
@@ -205,10 +222,11 @@ _DETAILS = {
         "A network error prevented the connection. The catalog could not identify the cause.",
         "Repeat the check and investigate the connection if it happens again.", _MAINTAINER),
     ("tls-failed", "expired"): (
-        "The server presented an expired certificate.", "Renew the expired certificate.", _PUBLISHER),
+        "A certificate for the server or an issuer has expired.",
+        "Renew the expired certificate or send current issuer certificates.", _PUBLISHER),
     ("tls-failed", "not-yet-valid"): (
-        "The server presented a certificate whose validity period has yet to begin.",
-        "Check the dates on the certificate.", _PUBLISHER),
+        "A certificate for the server or an issuer is not yet valid.",
+        "Check the dates on every certificate the server sends.", _PUBLISHER),
     ("tls-failed", "other-name"): (
         "The server’s certificate does not cover this host name.",
         "Install a certificate that names this host.", _PUBLISHER),
@@ -220,7 +238,7 @@ _DETAILS = {
         "Check the certificate and the chain of authorities that issued it.", _PUBLISHER),
     ("tls-failed", "no-agreement"): (
         "The server and the catalog could not agree on a secure connection.",
-        "Check that the server supports current TLS settings.", _PUBLISHER),
+        "Check that the server supports TLS 1.2 or later for this host on port 443.", _PUBLISHER),
     ("tls-failed", "connection-lost"): (
         "The connection ended while the catalog was securing it.",
         "Repeat the check and inspect the server if it happens again.", _PUBLISHER),
@@ -249,7 +267,7 @@ _DETAILS = {
         "The server requested a protocol change or sent too many preliminary responses.",
         "Send a final HTTP response without switching protocols.", _PUBLISHER),
     ("answer-not-read", "content-coding"): (
-        "The server specified an encoding the catalog cannot read for an uncompressed request.",
+        "The server sent a Content-Encoding header even though the catalog asked for no encoding.",
         "Serve the file uncompressed without a Content-Encoding header.", _PUBLISHER),
     ("answer-not-read", "transfer-coding"): (
         "The server specified an unsupported or ambiguous way to transfer the file.",
@@ -273,12 +291,12 @@ _DETAILS = {
         "The transfer ended before the catalog received the final block marker.",
         "Check that the server sends every block and the final zero-length block.", _PUBLISHER),
     ("body-cut", "end-not-shown"): (
-        "The catalog could not tell whether the connection closed at the end of the file.",
-        "Send a Content-Length header or use HTTPS with a confirmed end to the transfer.", _PUBLISHER),
+        "The server gave no length. The catalog could not tell whether the file arrived in full.",
+        "Send the file with a Content-Length header.", _PUBLISHER),
 }
 
 
-def explain(code, *, imported=False, status=None, detail=None):
+def explain(code, *, imported=False, status=None, detail=None, redirected=False, total_limit=False):
     """Explain a known stop without copying server text or private diagnostics."""
     cause, remedy, actor = _STOPS[code]
     what = "an imported file" if imported else "the submitted file"
@@ -289,11 +307,27 @@ def explain(code, *, imported=False, status=None, detail=None):
             if code in ("address-not-accepted", "redirect-not-accepted") and word in _ADDRESS:
                 prefix = "The redirect destination" if code == "redirect-not-accepted" else "The address"
                 problem, remedy = _ADDRESS[word]
+                if word == "too-long" and code == "redirect-not-accepted":
+                    problem = "exceeds the catalog’s length limit for a redirect."
                 cause = f"{prefix} {problem}"
             elif code == "host-not-public":
                 cause = f"The host name lookup returned {_NETWORK[word]}."
             else:
                 cause, remedy, actor = _DETAILS[code, word]
+    if redirected:
+        what = "the redirect destination for " + what
+        if code == "host-not-public":
+            cause = "The redirect led to a host that did not resolve exclusively to public addresses."
+            remedy, actor = "Redirect to a public copy of the file.", _PUBLISHER
+        elif code == "host-not-found" and actor == _SUBMITTER:
+            cause = "The redirect led to a host name for which no network address is known."
+            remedy, actor = "Correct the destination of the redirect.", _PUBLISHER
+        elif code == "connect-failed" and type(detail) is dict and detail.get("reason") == "only-ipv6":
+            cause = "The redirect led to an IPv6-only host. The catalog can reach only IPv4 addresses."
+            remedy = "Review IPv6 support or redirect to a host that also offers IPv4."
+    if code == "too-large" and total_limit:
+        cause = "This file would take the listing over the size limit for all its files together."
+        remedy = "Review the number and size of the imported files and the total limit."
     if code == "status-not-200" and type(status) is int and 200 < status <= 599 and status != 429:
         cause = f"The server returned HTTP {status} for this file."
     if code == "too-many-requests" and type(detail) is dict and "retry_after_seconds" in detail:

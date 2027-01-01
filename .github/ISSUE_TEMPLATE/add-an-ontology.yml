@@ -1,0 +1,19 @@
+name: Add an ontology
+description: Give the address of an ontology. The catalog checks it once and answers on this page.
+title: "Add an ontology"
+labels: ["submission"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Enter the web address at which the ontology can be retrieved. Most often this is the ontology's own IRI.
+        You enter nothing else: the catalog reads every fact from the file. The number of this page is your reference.
+        This page and the address are public. Leave out passwords and tokens. An address with a question mark is not accepted.
+  - type: input
+    id: address
+    attributes:
+      label: Address
+      description: One address that begins with http or https.
+      placeholder: https://example.org/ontology.owl
+    validations:
+      required: true

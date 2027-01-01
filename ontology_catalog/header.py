@@ -12,6 +12,8 @@ from rdflib.exceptions import ParserError
 from rdflib.namespace import DC, DCTERMS
 from rdflib.plugins.parsers.notation3 import RDFSink, SinkParser
 
+from .fetch import _resolve as resolve_web, shown
+
 
 class HeaderError(Exception):
     """A fixed refusal code. Parser messages are never public evidence."""
@@ -29,6 +31,8 @@ _TITLES = (DCTERMS.title, DC.title, RDFS.label)
 
 
 def _iri(value: str) -> str:
+    if len(shown(value)) > 2000 or len(value) > 8000:
+        raise HeaderError("header-limit")
     if not _SCHEME.match(value) or _BAD.search(value) or value.count("#") > 1:
         raise HeaderError("invalid-iri")
     try:
@@ -48,6 +52,8 @@ def _resolve(base: str, value: str) -> str:
     if _BAD.search(value):
         raise HeaderError("invalid-iri")
     # A base's fragment is never inherited, even for an empty reference.
+    if re.match(r"^[a-zA-Z][a-zA-Z0-9+.-]*://", base):
+        return resolve_web(base.partition("#")[0], value)
     result = urljoin(base.partition("#")[0], value)
     if value.endswith("#") and not result.endswith("#"):
         result += "#"
@@ -84,12 +90,17 @@ def _result(syntax, ontology=None, version=None, imports=(), others=(), titles=(
         if title is not None:
             source = str(prop)
             break
+    if title and (len(title) > 4096 or re.search(r"[\ud800-\udfff]", title)):
+        raise HeaderError("header-limit")
+    imports, others = sorted(set(imports)), sorted(others)
+    if len(imports) > 1024 or len(others) > 1024 or sum(map(len, imports + others)) > 65536:
+        raise HeaderError("header-limit")
     return {
         "syntax": syntax,
         "ontology_iri": ontology,
         "version_iri": version,
-        "imports": sorted(set(imports)),
-        "other_headers": sorted(others),
+        "imports": imports,
+        "other_headers": others,
         "title": title,
         "title_property": source,
     }
@@ -398,5 +409,7 @@ def read_header(path: Path, base: str, asked: str | None = None) -> dict:
         if lead.startswith((b"<", b"\xff\xfe", b"\xfe\xff", b"\x00<")):
             return _xml(raw, base, asked)
         return _rdf(raw, base, "Turtle", asked)
+    except RecursionError:
+        raise HeaderError("header-depth") from None
     except (ParserError, SyntaxError, ValueError, SAXException, expat.ExpatError):
         raise HeaderError("parse-failed") from None

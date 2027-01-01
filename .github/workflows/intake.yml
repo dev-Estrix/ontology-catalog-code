@@ -1,0 +1,234 @@
+name: Intake
+
+on:
+  issues:
+    types: [opened, reopened]
+  workflow_dispatch:
+    inputs:
+      number:
+        description: "The number of a submission to take up again"
+        required: true
+        type: string
+
+permissions: {}
+
+env:
+  NUMBER: ${{ github.event.issue.number || inputs.number }}
+  ROBOT_URL: https://github.com/ontodev/robot/releases/download/v1.9.10/robot.jar
+  ROBOT_SHA256: 16a73c074f3df359a7338a84b4e0788785fe06117f931bb9796e9619ea776105
+
+jobs:
+  read:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      issues: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: data
+          path: data
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Install the pinned packages
+        run: python -m pip install --require-hashes --no-deps -r requirements.txt
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "21"
+      - name: Get the axiom reader and hold it to its sum
+        run: |
+          curl --fail --location --silent --show-error --output "$RUNNER_TEMP/robot.jar" "$ROBOT_URL"
+          echo "$ROBOT_SHA256  $RUNNER_TEMP/robot.jar" | sha256sum --check --strict
+      - name: Take the submission from its page
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          case "$NUMBER" in ''|*[!0-9]*) echo "This run has no submission number."; exit 1 ;; esac
+          gh api "repos/$GITHUB_REPOSITORY/issues/$NUMBER" --jq '.body // ""' > "$RUNNER_TEMP/body.txt"
+          account="$(gh api "repos/$GITHUB_REPOSITORY/issues/$NUMBER" --jq '.user.login')"
+          level="$(gh api "repos/$GITHUB_REPOSITORY/collaborators/$account/permission" --jq .permission 2>/dev/null || echo none)"
+          case "$level" in
+            admin|write)
+              # The limit does not apply to accounts with write access.
+              echo 0 > "$RUNNER_TEMP/open.txt"
+              ;;
+            *)
+              since="$(date --utc --date='24 hours ago' +%Y-%m-%dT%H:%M:%SZ)"
+              gh api --method GET "repos/$GITHUB_REPOSITORY/issues" -f state=all -f creator="$account" -f since="$since" -f per_page=100 \
+                --jq "map(select((.pull_request | not) and (.created_at >= \"$since\"))) | length" > "$RUNNER_TEMP/open.txt"
+              ;;
+          esac
+      - name: Decide what this run checks
+        run: |
+          python -m ontology_catalog plan intake --number "$NUMBER" --body-file "$RUNNER_TEMP/body.txt" \
+            --open-by-account "$(cat "$RUNNER_TEMP/open.txt")" --records catalog --data data --out "$RUNNER_TEMP/job.json"
+      - name: Fetch the documents and read their headers
+        timeout-minutes: 20
+        run: python -m ontology_catalog fetch --job "$RUNNER_TEMP/job.json" --work "$RUNNER_TEMP/work"
+      - name: Read the axioms, in a step that has no network and can gain no privilege
+        timeout-minutes: 20
+        run: |
+          sudo unshare --net -- setpriv --reuid="$(id -u)" --regid="$(id -g)" --clear-groups --no-new-privs \
+            env "PATH=$PATH" "HOME=$HOME" "LANG=C.UTF-8" "JAVA_HOME=$JAVA_HOME" "LD_LIBRARY_PATH=${LD_LIBRARY_PATH:-}" \
+            python -m ontology_catalog read --work "$RUNNER_TEMP/work" --robot "$RUNNER_TEMP/robot.jar"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: out
+          path: ${{ runner.temp }}/work/out
+          if-no-files-found: warn
+          retention-days: 7
+
+  record:
+    needs: read
+    if: always() && needs.read.result != 'cancelled'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      issues: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: data
+          path: data
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Install the pinned packages
+        run: python -m pip install --require-hashes --no-deps -r requirements.txt
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: out
+          path: ${{ runner.temp }}/out
+      - name: Take the submission from its page again, since nothing from the reading job is trusted
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          case "$NUMBER" in ''|*[!0-9]*) echo "This run has no submission number."; exit 1 ;; esac
+          gh api "repos/$GITHUB_REPOSITORY/issues/$NUMBER" --jq '.body // ""' > "$RUNNER_TEMP/body.txt"
+          account="$(gh api "repos/$GITHUB_REPOSITORY/issues/$NUMBER" --jq '.user.login')"
+          level="$(gh api "repos/$GITHUB_REPOSITORY/collaborators/$account/permission" --jq .permission 2>/dev/null || echo none)"
+          case "$level" in
+            admin|write)
+              echo 0 > "$RUNNER_TEMP/open.txt"
+              ;;
+            *)
+              since="$(date --utc --date='24 hours ago' +%Y-%m-%dT%H:%M:%SZ)"
+              gh api --method GET "repos/$GITHUB_REPOSITORY/issues" -f state=all -f creator="$account" -f since="$since" -f per_page=100 \
+                --jq "map(select((.pull_request | not) and (.created_at >= \"$since\"))) | length" > "$RUNNER_TEMP/open.txt"
+              ;;
+          esac
+      - name: Place the result and record it; if another run wrote first, place it again on the new state
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          CATALOG_BASE_URL: ${{ vars.CATALOG_BASE_URL }}
+        run: |
+          auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GITHUB_TOKEN" | base64 --wrap=0)"
+          remote="https://github.com/${GITHUB_REPOSITORY}.git"
+          main="$GITHUB_WORKSPACE"
+          data="$GITHUB_WORKSPACE/data"
+          for tree in "$main" "$data"; do
+            git -C "$tree" config user.name "github-actions[bot]"
+            git -C "$tree" config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          done
+          fresh() {
+            # Both branches at their tips, read in one fetch so that they belong together, with nothing left of an earlier try.
+            git -C "$main" -c "http.extraheader=$auth" fetch --quiet --depth=1 --update-shallow "$remote" \
+              "+refs/heads/main:refs/remotes/tip/main" "+refs/heads/data:refs/remotes/tip/data"
+            git -C "$main" reset --quiet --hard refs/remotes/tip/main
+            git -C "$main" clean --quiet -fd -- catalog
+            git -C "$data" fetch --quiet --update-shallow "$main" "+refs/remotes/tip/data:refs/remotes/tip/data"
+            git -C "$data" reset --quiet --hard refs/remotes/tip/data
+            git -C "$data" clean --quiet -fd
+          }
+          for attempt in 1 2 3 4 5 6 7 8 9 10 11 12; do
+            fresh
+            rm -rf "$RUNNER_TEMP/answer"
+            mkdir -p "$RUNNER_TEMP/answer"
+            # The program places the result on these trees. It never sees the token.
+            env --unset=GITHUB_TOKEN python -m ontology_catalog accept intake --number "$NUMBER" \
+              --body-file "$RUNNER_TEMP/body.txt" --open-by-account "$(cat "$RUNNER_TEMP/open.txt")" \
+              --from "$RUNNER_TEMP/out" --records catalog --data data --comment "$RUNNER_TEMP/answer/comment.md"
+            git -C "$data" add --all
+            if git -C "$data" diff --cached --quiet; then
+              echo "Nothing to record."
+              exit 0
+            fi
+            git -C "$data" commit --quiet --message "Record submission $NUMBER"
+            if git -C "$data" -c "http.extraheader=$auth" push "$remote" HEAD:refs/heads/data; then
+              exit 0
+            fi
+            echo "Another run wrote first. The result is placed again on the new state."
+            sleep $(( (RANDOM % 8) + attempt ))
+          done
+          echo "The data branch could not be written after twelve tries."
+          exit 1
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: answer
+          path: ${{ runner.temp }}/answer
+          if-no-files-found: ignore
+          retention-days: 7
+
+  publish:
+    needs: record
+    if: always() && needs.record.result == 'success'
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    uses: ./.github/workflows/publish.yml
+
+  answer:
+    needs: [record, publish]
+    if: always() && needs.record.result == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        continue-on-error: true
+        with:
+          name: answer
+          path: ${{ runner.temp }}/answer
+      - name: Answer on the submission's page
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PUBLISHED: ${{ needs.publish.result }}
+        run: |
+          if [ -s "$RUNNER_TEMP/answer/comment.md" ]; then
+            gh issue comment "$NUMBER" --repo "$GITHUB_REPOSITORY" --body-file "$RUNNER_TEMP/answer/comment.md"
+            if [ "$PUBLISHED" != "success" ]; then
+              gh issue comment "$NUMBER" --repo "$GITHUB_REPOSITORY" --body "The result is recorded, and the pages could not be published just now. They follow with the next publication. The fault is the catalog's."
+            fi
+          fi
+
+  fault:
+    needs: [read, record]
+    if: failure()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    steps:
+      - name: Say on the submission's page that the catalog failed
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          case "$NUMBER" in ''|*[!0-9]*) exit 0 ;; esac
+          gh issue comment "$NUMBER" --repo "$GITHUB_REPOSITORY" --body "The catalog could not finish the check of this submission. The fault is the catalog's, not the submission's. The catalog's maintainers can start the check again; nothing needs to be entered a second time."

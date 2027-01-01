@@ -40,6 +40,29 @@ class EvidenceTests(TestCase):
         self.headers = inspect(ROOT, Practice())
         self.report = answer(self.headers["documents"])
 
+    def test_scope_stop_keeps_the_observed_identity_disagreement(self):
+        self.report.update(with_imports=False, closure_axioms=None, code="axiom-scope")
+        for doc in self.report["documents"]:
+            doc.update(undeclared_annotations=None, ontology_iri="https://files.example/")
+        result = evidence.combine(self.headers, self.report)
+        self.assertEqual(result["outcome"], "incomplete")
+        self.assertEqual(result["stop"]["code"], "reader-disagreement")
+        self.assertFalse(evidence.successful(result, result["ontology_iri"]))
+        self.assertEqual(evidence.validate(result, ROOT), result)
+
+    def test_rdf_reading_requires_the_statement_diagnostics(self):
+        for key in ("unparsed", "guessed", "guessed_annotations"):
+            self.report["documents"][1][key] = None
+        with self.assertRaises(ValueError):
+            evidence.combine(self.headers, self.report)
+
+    def test_differences_in_an_import_do_not_implicate_the_main_file(self):
+        self.report["documents"][1]["version_iri"] = ROOT + "/different"
+        result = evidence.combine(self.headers, self.report)
+        self.assertEqual(result["stop"]["code"], "reader-disagreement")
+        self.assertIn("imported file", result["stop"]["where"])
+        self.assertEqual(evidence.validate(result, ROOT), result)
+
     def test_same_files_and_readings(self):
         result = evidence.combine(self.headers, self.report)
         self.assertEqual(evidence.validate(result, ROOT)["outcome"], "complete")
@@ -129,15 +152,35 @@ class EvidenceTests(TestCase):
             with patch("ontology_catalog.axioms.subprocess.run") as runner:
                 with patch("ontology_catalog.axioms.sys.platform", "linux"), patch(
                     "ontology_catalog.axioms.socket.if_nameindex", return_value=[(1, "eth0")]
-                ):
+                ), patch.object(axioms, "_check_jar") as pin:
                     with self.assertRaises(ValueError):
                         with axioms.StructuralReader(jar):
                             self.fail()
+                pin.assert_not_called()
                 with patch("ontology_catalog.axioms.check_isolation"):
                     with self.assertRaises(ValueError):
                         with axioms.StructuralReader(jar):
                             self.fail()
                 runner.assert_not_called()
+
+    def test_isolation_checked_again_at_each_read(self):
+        with TemporaryDirectory() as temp, patch.object(axioms.subprocess, "run") as call:
+            reader = axioms.StructuralReader(Path(temp) / "example.jar")
+            with patch.object(axioms, "check_isolation", side_effect=PermissionError) as guard:
+                with self.assertRaises(PermissionError):
+                    reader(Path(temp), [])
+                guard.assert_called_once()
+            call.assert_not_called()
+
+    def test_loopback_alone_does_not_prove_the_runner_has_no_route(self):
+        with patch.object(axioms.sys, "platform", "linux"), patch.object(
+            axioms.socket, "if_nameindex", return_value=[(1, "lo")]
+        ), patch.object(axioms.socket, "socket") as sock:
+            probe = sock.return_value.__enter__.return_value
+            probe.connect_ex.return_value = 0
+            with self.assertRaises(ValueError):
+                axioms.check_isolation()
+            probe.connect_ex.assert_called_once()
 
     def test_duplicate_keys_and_numeric_forms(self):
         for raw in [b'{"a":1,"a":2}', b'{"a":1.0}', b'{"a":NaN}', b'{"a":Infinity}']:

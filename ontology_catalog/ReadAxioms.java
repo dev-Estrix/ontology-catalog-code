@@ -55,9 +55,44 @@ public final class ReadAxioms {
         return manager;
     }
 
+    /** Imports are resolved exclusively by their requested document addresses.
+     * No loading, including a second load with syntax autodetection, is permitted. */
+    private static final class SuppliedManager extends uk.ac.manchester.cs.owl.owlapi.OWLOntologyManagerImpl {
+        private final Map<String,OWLOntology> copies = new HashMap<>();
+
+        SuppliedManager() {
+            super(OWLManager.getOWLDataFactory(), new java.util.concurrent.locks.ReentrantReadWriteLock());
+            OWLManager.createOWLOntologyManager().getOntologyFactories().forEach(getOntologyFactories()::add);
+            setIRIMappers(Set.of(iri -> { throw new IllegalStateException(); }));
+            setOntologyLoaderConfiguration(new OWLOntologyLoaderConfiguration() {
+                @Override public boolean isIgnoredImport(IRI iri) {
+                    OWLOntology dependency = copies.get(request(iri.toString()));
+                    return dependency == null;
+                }
+                @Override public MissingOntologyHeaderStrategy getMissingOntologyHeaderStrategy() {
+                    return MissingOntologyHeaderStrategy.IMPORT_GRAPH;
+                }
+            });
+        }
+
+        @Override public void makeLoadImportRequest(OWLImportsDeclaration edge) {}
+        @Override public void makeLoadImportRequest(OWLImportsDeclaration edge, OWLOntologyLoaderConfiguration cfg) {}
+        @Override public OWLOntology getImportedOntology(OWLImportsDeclaration edge) {
+            return copies.get(request(edge.getIRI().toString()));
+        }
+        void addCopy(String address, OWLOntology value) {
+            if (copies.put(address, value) != null) throw new IllegalArgumentException();
+            resetImportsClosureCache();
+        }
+    }
+
     private static String request(String iri) {
         int hash = iri.indexOf('#');
         return hash < 0 ? iri : iri.substring(0, hash);
+    }
+
+    private static final class XmlLimit extends SAXException {
+        private static final long serialVersionUID = 1L;
     }
 
     private static final class ExternalXml extends SAXException {
@@ -79,7 +114,7 @@ public final class ReadAxioms {
             throw new ExternalXml();
         }
         @Override public void internalEntityDecl(String name, String value) throws SAXException {
-            if (name.startsWith("%") || value.indexOf('<') >= 0) throw new SAXException();
+            if (name.startsWith("%") || value.indexOf('<') >= 0) throw new XmlLimit();
         }
         @Override public org.xml.sax.InputSource resolveEntity(String pub, String sys) throws SAXException {
             throw new ExternalXml();
@@ -104,7 +139,13 @@ public final class ReadAxioms {
         parser.setProperty(XMLConstants.ACCESS_EXTERNAL_SCHEMA, "");
         parser.setProperty("http://xml.org/sax/properties/declaration-handler", guard);
         parser.setProperty("http://xml.org/sax/properties/lexical-handler", guard);
-        parser.parse(new ByteArrayInputStream(bytes), guard);
+        try {
+            parser.parse(new ByteArrayInputStream(bytes), guard);
+        } catch (SAXException e) {
+            String line = e.getMessage();
+            if (line != null && line.startsWith("JAXP000100")) throw new XmlLimit();
+            throw e;
+        }
     }
 
     private static final class Names extends OWLObjectVisitorAdapter {
@@ -188,7 +229,7 @@ public final class ReadAxioms {
         doc.put("imports", imports);
         doc.put("axioms", ontology == null ? null : ontology.getAxiomCount(Imports.EXCLUDED));
         doc.put("logical_axioms", ontology == null ? null : ontology.getLogicalAxiomCount(Imports.EXCLUDED));
-        RDFParserMetaData metadata = format != null && format.getOntologyLoaderMetaData()
+        RDFParserMetaData metadata = format != null && !file.syntax.equals("OWL/XML") && format.getOntologyLoaderMetaData()
                 instanceof RDFParserMetaData rdf ? rdf : null;
         List<String> unparsed = new ArrayList<>();
         List<String> guessed = new ArrayList<>();
@@ -217,15 +258,20 @@ public final class ReadAxioms {
 
     /** Check actual axiom signatures only after every import has been linked.
      * Keep this separate from the guesses reported by the RDF reader. */
-    private static void checkAnnotations(OWLOntology root, OWLOntology ontology,
+    private static void checkAnnotations(OWLOntology ontology,
                                          OWLDocumentFormat format, Map<String,Object> doc) {
         Set<IRI> used = new HashSet<>();
-        for (OWLAxiom axiom : ontology.getAxioms(Imports.EXCLUDED)) {
-            for (OWLAnnotationProperty property : axiom.getAnnotationPropertiesInSignature()) {
-                IRI iri = property.getIRI();
-                if (!property.isBuiltIn() && !OWLRDFVocabulary.BUILT_IN_ANNOTATION_PROPERTY_IRIS.contains(iri)
-                        && !root.isDeclared(property, Imports.INCLUDED)) used.add(iri);
-            }
+        Set<OWLAnnotationProperty> properties = new HashSet<>();
+        for (OWLAxiom axiom : ontology.getAxioms(Imports.EXCLUDED))
+            properties.addAll(axiom.getAnnotationPropertiesInSignature());
+        for (OWLAnnotation annotation : ontology.getAnnotations()) {
+            properties.add(annotation.getProperty());
+            properties.addAll(annotation.getAnnotationPropertiesInSignature());
+        }
+        for (OWLAnnotationProperty property : properties) {
+            IRI iri = property.getIRI();
+            if (!property.isBuiltIn() && !OWLRDFVocabulary.BUILT_IN_ANNOTATION_PROPERTY_IRIS.contains(iri)
+                    && !ontology.isDeclared(property, Imports.INCLUDED)) used.add(iri);
         }
         if (format.getOntologyLoaderMetaData() instanceof RDFParserMetaData metadata) {
             for (var guess : metadata.getGuessedDeclarations().entries()) {
@@ -254,7 +300,7 @@ public final class ReadAxioms {
         OWLOntology ontology = manager.createOntology();
         manager.setOntologyDocumentIRI(ontology, base);
         StreamDocumentSource source = new StreamDocumentSource(new ByteArrayInputStream(bytes), base);
-        OWLDocumentFormat format = parser.parse(source, ontology, LOCAL);
+        OWLDocumentFormat format = parser.parse(source, ontology, manager.getOntologyLoaderConfiguration());
         manager.setOntologyFormat(ontology, format);
         return new Parsed(ontology, report(ontology, format, file));
     }
@@ -264,6 +310,19 @@ public final class ReadAxioms {
     private boolean rootAlone;
     private boolean withImports;
     private Integer closureAxioms;
+    private boolean cycle;
+
+    private void order(int i, Map<String,Integer> positions, Set<Integer> seen, List<Integer> result) {
+        if (!seen.add(i)) {
+            if (!result.contains(i)) cycle = true;
+            return;
+        }
+        for (Object edge : (Collection<?>) documents.get(i).get("imports")) {
+            Integer file = positions.get(request((String) edge));
+            if (file != null) order(file, positions, seen, result);
+        }
+        result.add(i);
+    }
 
     private String inspect() throws Exception {
         // The first pass uses one fresh manager per document.
@@ -277,20 +336,37 @@ public final class ReadAxioms {
                 if (i == 0) rootAlone = true;
             } catch (ExternalXml e) {
                 return "axiom-external-xml";
+            } catch (XmlLimit e) {
+                return "axiom-xml-limit";
             } catch (OWLParserException | SAXException e) {
                 failed = true;
             }
         }
         if (failed) return "axiom-parse";
+        // Two files can resolve their relative names to the same identity.
+        // Keep both isolated observations even when one manager cannot hold both.
+        Set<List<Object>> identities = new HashSet<>();
+        for (var doc : documents) {
+            Object name = doc.get("ontology_iri");
+            if (name != null && !identities.add(Arrays.asList(name, doc.get("version_iri"))))
+                return "axiom-scope";
+        }
 
         // Load the supplied dependencies before the main document. Every declared
         // edge must reach its own supplied ontology in the shared manager.
-        OWLOntologyManager shared = manager();
+        SuppliedManager shared = new SuppliedManager();
         Map<String,OWLOntology> supplied = new HashMap<>();
         List<Map<String,Object>> combined = new ArrayList<>(documents);
-        for (int i = files.size() - 1; i >= 0; --i) {
+        Map<String,Integer> positions = new HashMap<>();
+        for (int i = 0; i < files.size(); ++i) positions.put(files.get(i).asked, i);
+        List<Integer> sequence = new ArrayList<>();
+        order(0, positions, new HashSet<>(), sequence);
+        if (sequence.size() != files.size()) return "axiom-scope";
+        if (cycle) return "axiom-cycle";
+        for (int i : sequence) {
             FileInfo file = files.get(i);
             Parsed result = read(file, shared);
+            shared.addCopy(file.asked, result.ontology);
             if (supplied.put(file.asked, result.ontology) != null) return "axiom-scope";
             for (String field : List.of("ontology_iri", "version_iri", "imports")) {
                 if (!Objects.equals(result.doc.get(field), documents.get(i).get(field))) return "axiom-scope";
@@ -308,7 +384,7 @@ public final class ReadAxioms {
         }
         for (int i = 0; i < files.size(); ++i) {
             OWLOntology ontology = supplied.get(files.get(i).asked);
-            checkAnnotations(root, ontology, shared.getOntologyFormat(ontology), combined.get(i));
+            checkAnnotations(ontology, shared.getOntologyFormat(ontology), combined.get(i));
         }
         documents.clear();
         documents.addAll(combined);
@@ -319,7 +395,8 @@ public final class ReadAxioms {
         }
         for (Map<String,Object> doc : documents) {
             if (doc.get("guessed_annotations") instanceof Integer count && count > 0) return "axiom-guessed";
-            if (doc.get("undeclared_annotations") instanceof Integer count && count > 0) return "axiom-guessed";
+            if (doc.get("unparsed") != null && doc.get("undeclared_annotations") instanceof Integer count
+                    && count > 0) return "axiom-guessed";
         }
         return null;
     }
@@ -340,8 +417,12 @@ public final class ReadAxioms {
             code = "axiom-scope";
         } catch (ExternalXml e) {
             code = "axiom-external-xml";
+        } catch (XmlLimit e) {
+            code = "axiom-xml-limit";
         } catch (OWLParserException | SAXException e) {
             code = "axiom-parse";
+        } catch (StackOverflowError e) {
+            code = "axiom-depth";
         } catch (Exception e) {
             // The caller treats input and reader failures as faults of the service.
         }
@@ -352,7 +433,8 @@ public final class ReadAxioms {
         answer.put("root_alone", rootAlone);
         answer.put("with_imports", withImports);
         answer.put("closure_axioms", closureAxioms);
-        output.println(new ObjectMapper().writeValueAsString(answer));
+        output.write(new ObjectMapper().writeValueAsBytes(answer));
+        output.flush();
     }
 
     public static void main(String[] args) throws IOException {

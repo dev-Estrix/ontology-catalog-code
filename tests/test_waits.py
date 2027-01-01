@@ -1,0 +1,135 @@
+"""Parallel transfers may record independent waits for the same host."""
+
+from concurrent.futures import ThreadPoolExecutor
+import json
+from pathlib import Path
+from shutil import copytree
+from tempfile import TemporaryDirectory
+from unittest import TestCase
+from unittest.mock import patch
+
+from ontology_catalog import waits
+from ontology_catalog.evidence import digest
+
+
+_FINISHED = "2026-01-01T00:00:00Z"
+_HOST = "files.example.org"
+
+
+def _response(seconds, host=_HOST, finished=_FINISHED):
+    return {"status": 429, "asked": "https://source.example.org/ontology",
+            "answered": "https://" + host + "/item", "finished": finished,
+            "retry_after_seconds": seconds}
+
+
+def _readings(*docs):
+    yield {"documents": list(docs)}
+
+
+class Waits(TestCase):
+    def setUp(self):
+        self.home = Path(self.enterContext(TemporaryDirectory()))
+        self.data = self.home / "data"
+        self.runs = self.data / "runs"
+        self.root = self.runs / "waits"
+        self.now = self.enterContext(patch.object(waits, "utc_now", return_value=_FINISHED))
+
+    def test_independent_trees_merge_without_a_shared_tip(self):
+        first, other = self.home / "first", self.home / "other"
+        waits.record(first, _readings(_response(120), _response(30, "second.example.org")))
+        waits.record(other, _readings(_response(60)))
+        left = {p.relative_to(first) for p in first.rglob("*.json")}
+        right = {p.relative_to(other) for p in other.rglob("*.json")}
+        self.assertEqual((len(left), len(right)), (2, 1))
+        self.assertFalse(left & right)
+        for tree in (first, other):
+            copytree(tree, self.data, dirs_exist_ok=True)
+        self.assertEqual(waits.current(self.data), {
+            _HOST: "2026-01-01T00:02:00Z", "second.example.org": "2026-01-01T00:00:30Z"})
+        self.now.return_value = "2026-01-01T00:00:30Z"
+        self.assertEqual(waits.current(self.data), {_HOST: "2026-01-01T00:02:00Z"})
+        self.now.return_value = "2026-01-01T00:02:00Z"
+        self.assertEqual(waits.current(self.data), {})
+        self.assertEqual(len(list(self.root.rglob("*.json"))), 3)
+
+    def test_simultaneous_writers_and_repeated_results(self):
+        def add(seconds):
+            waits.record(self.data, _readings(_response(seconds)))
+        with ThreadPoolExecutor(max_workers=4) as executor:
+            list(executor.map(add, (90, 10, 10, 90, 25, 25)))
+        folder = self.root / digest(_HOST)
+        files = {p: p.stat().st_ino for p in folder.iterdir()}
+        self.assertEqual(len(files), 3)
+        add(90)
+        self.assertEqual({p: p.stat().st_ino for p in folder.iterdir()}, files)
+        self.assertEqual(waits.current(self.data), {_HOST: "2026-01-01T00:01:30Z"})
+
+    def test_longest_deadline_is_measured_from_each_response(self):
+        waits.record(self.data, iter([
+            {"documents": [{"status": 200}, _response(65)]},
+            {"documents": [_response(20, "FILES.example.org:443", "2026-01-01T00:01:00Z")]},
+        ]))
+        self.assertEqual(waits.current(self.data), {_HOST: "2026-01-01T00:01:20Z"})
+        self.assertEqual(len(list(self.root.iterdir())), 1)
+        for path in self.root.rglob("*.json"):
+            self.assertNotIn("/item", path.read_text())
+
+    def test_no_explicit_pause_needs_no_file(self):
+        self.assertEqual(waits.current(self.data), {})
+        waits.record(self.data, _readings({"status": 200}, {"status": 429},
+                                          _response(None), _response(0)))
+        self.assertFalse(self.data.exists())
+
+    def test_old_deadlines_are_respected_without_rewriting(self):
+        self.runs.mkdir(parents=True)
+        path = self.runs / "wait.json"
+        original = json.dumps({_HOST: "2026-01-01T00:10:00Z"})
+        path.write_text(original)
+        waits.record(self.data, _readings(_response(5)))
+        self.assertEqual(waits.current(self.data), {_HOST: "2026-01-01T00:10:00Z"})
+        self.assertEqual(path.read_text(), original)
+
+    def test_host_and_observation_names_are_checked(self):
+        waits.record(self.data, _readings(_response(45)))
+        path, = self.root.rglob("*.json")
+        other = self.root / digest("other.example.org")
+        other.mkdir()
+        moved = path.rename(other / path.name)
+        with self.assertRaises(ValueError):
+            waits.current(self.data)
+        moved.rename(path)
+        row = json.loads(path.read_text())
+        path.write_text(json.dumps(dict(row, seconds=3)))
+        with self.assertRaises(ValueError):
+            waits.current(self.data)
+        with self.assertRaises(ValueError):
+            waits.record(self.data, _readings(_response(45)))
+
+    def test_unusable_inputs_are_rejected(self):
+        for doc in (_response(True), _response(-1), _response(10**9),
+                    _response(30, ".."), _response(30, "name@example.org"),
+                    _response(30, finished="later")):
+            with self.subTest(doc=doc), self.assertRaises(ValueError):
+                waits.record(self.data, _readings(doc))
+        self.assertFalse(self.root.exists())
+
+    def test_directory_and_record_links_are_refused(self):
+        self.root.mkdir(parents=True)
+        outside = self.home / "elsewhere"
+        outside.mkdir()
+        host = self.root / digest(_HOST)
+        host.symlink_to(outside, target_is_directory=True)
+        with self.assertRaises(ValueError):
+            waits.record(self.data, _readings(_response(35)))
+        with self.assertRaises(ValueError):
+            waits.current(self.data)
+        self.assertEqual(list(outside.iterdir()), [])
+        host.unlink()
+        waits.record(self.data, _readings(_response(35)))
+        path, = host.iterdir()
+        target = path.rename(outside / path.name)
+        path.symlink_to(target)
+        with self.assertRaises(ValueError):
+            waits.record(self.data, _readings(_response(35)))
+        with self.assertRaises(ValueError):
+            waits.current(self.data)

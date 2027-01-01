@@ -122,6 +122,9 @@ def listing(row):
         "statistics": _statistics(listed), "reading_scope": "listed",
         "not_stated": ["ontology_iri"] if ontology is None and listed.get("syntax") else [],
     }
+    if row.get("simulated"):
+        result["simulated"] = True
+        result["simulation_notice"] = "This invented example uses a simulated axiom report."
     for field in (*_READINGS, "history"):
         if field in row:
             result[field] = row[field]
@@ -168,6 +171,7 @@ def index(rows, run, base_url):
         raise ValueError("Duplicate listing key")
     actual = [entry for entry in artifacts if not entry["practice"]]
     statuses = Counter(entry["status"] for entry in actual)
+    actual = [entry for entry in actual if entry["status"] == "listed"]
     formats = Counter(fmt for entry in actual for fmt in (entry["formats"] or ["not-stated"]))
     return {
         "catalog": {"name": NAME, "base_url": base, "api_base": base + "api/v1/"},
@@ -177,7 +181,8 @@ def index(rows, run, base_url):
             "by_listing_status": {"listed": statuses["listed"], "withdrawn": statuses["withdrawn"]},
             "by_serialization": dict(formats),
         },
-        "practice_count": len(artifacts) - len(actual),
+        "practice_count": sum(entry["practice"] for entry in artifacts),
+        "simulated": any(row.get("simulated") for row in rows),
         "run": deepcopy(run), "artifacts": artifacts, "scope": dict(_SCOPE),
     }
 

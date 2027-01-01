@@ -40,7 +40,7 @@ KEYS = ["asked", "query_omitted", "started", "finished", "hops", "answered", "st
         "stop"]
 # The words that the rest of the program is built on. A change here is a change for all of it.
 STAGES = ("address", "lookup", "connect", "tls", "request", "redirect", "status", "body")
-CODES = ("address-not-accepted", "host-not-found", "host-not-public", "connect-failed",
+CODES = ("address-not-accepted", "retry-later", "host-not-found", "host-not-public", "connect-failed",
          "tls-failed", "timed-out", "answer-not-read", "redirect-limit", "redirect-not-accepted",
          "status-not-200", "too-many-requests", "too-large", "body-cut")
 
@@ -251,7 +251,7 @@ class Way(fetch._Net):
 
     def __init__(self, publisher, turn, hosts, routes):
         self.publisher, self.turn, self.hosts, self.routes = publisher, turn, hosts, routes
-        self.lookups, self.connections = [], []
+        self.lookups, self.connections, self.limits = [], [], []
 
     def lookup(self, host, port):
         self.lookups.append(host)
@@ -262,6 +262,7 @@ class Way(fetch._Net):
 
     def connect(self, address, port, seconds):
         self.connections.append((address, port))
+        self.limits.append(seconds)
         route = self.routes.get(address, {80: self.publisher.plain, 443: self.publisher.tls}[port])
         if isinstance(route, Exception):
             raise route
@@ -275,6 +276,34 @@ class Way(fetch._Net):
     def context(self):
         context = super().context()
         context.load_verify_locations(self.publisher.trust)
+        return context
+
+
+class Stubborn(socket.socket):
+    """A connection that does not keep its limit of time."""
+
+    def settimeout(self, seconds):
+        pass
+
+
+class StubbornTls(ssl.SSLSocket):
+    """The same under TLS. A server that floods session tickets makes any connection behave so."""
+
+    def settimeout(self, seconds):
+        pass
+
+
+class Held(Way):
+    """A way out on which only the guard can end a wait."""
+
+    def connect(self, *to):
+        sock = super().connect(*to)
+        sock.setblocking(True)
+        return Stubborn(fileno=sock.detach())
+
+    def context(self):
+        context = super().context()
+        context.sslsocket_class = StubbornTls
         return context
 
 
@@ -357,6 +386,17 @@ class FetchCase(unittest.TestCase):
                 else:
                     self.assertIsInstance(value, (int, float, type(None)))
             self.assertIn(field, [None, *stop["detail"]])
+
+    PLAIN = "http://files.example/a"             # without TLS, so that little time goes by before
+
+    def late(self, stage, *answers, seconds=1.2, **options):
+        """Asks with a limit that runs out, and holds the record and the clock to it."""
+        start = time.monotonic()
+        record = self.ask(*answers, timeout_seconds=seconds, **options)
+        self.assertLess(time.monotonic() - start, seconds + 1.4)
+        self.assertStop(record, stage or record["stop"]["stage"], "timed-out", seconds=seconds,
+                        reason="one-document")
+        return record
 
     def assertStop(self, record, stage, code, **detail):
         self.assertEqual(record["outcome"], "stopped")
@@ -522,6 +562,19 @@ class Lookups(FetchCase):
         self.assertEqual(record["hops"][-1]["location"], "https://store.example/b")
         self.assertEqual([hop["status"] for hop in record["hops"]], [302])
 
+    def test_a_host_that_asked_for_fewer_requests_is_left_alone(self):
+        limited = self.ask(b"HTTP/1.1 429 Slow\r\nRetry-After: 60\r\n\r\n", address="https://store.example/a")
+        self.assertStop(limited, "status", "too-many-requests", retry_after_seconds=60)
+        blocked = {"store.example": 60}                            # as the caller may keep it
+        record = self.ask(whole(), address="https://Store.Example/b", blocked_hosts=blocked)
+        self.assertStop(record, "lookup", "retry-later")
+        self.assertEqual((self.way.lookups, record["hops"]), ([], []))
+        record = self.ask(moved(b"HTTPS://Store.Example/b"), whole(), blocked_hosts=blocked)
+        self.assertStop(record, "lookup", "retry-later")
+        self.assertEqual(self.way.lookups, ["files.example"])
+        self.assertEqual([hop["location"] for hop in record["hops"]], ["HTTPS://Store.Example/b"])
+        self.assertReceived(self.ask(moved(b"/b"), whole(), blocked_hosts=blocked))
+
     def test_a_host_that_is_not_found(self):
         for found, reason in (
                 (socket.gaierror(socket.EAI_NONAME, MARK), "no-address"), ([], "no-address"),
@@ -534,7 +587,7 @@ class Lookups(FetchCase):
 
     def test_every_argument_is_passed_on(self):
         given = {"accept": "a/b", "user_agent": "c", "max_bytes": 1, "timeout_seconds": 2,
-                 "max_redirects": 3, "out_dir": "d", "seconds_left": 4}
+                 "max_redirects": 3, "out_dir": "d", "seconds_left": 4, "blocked_hosts": {"f"}}
         with mock.patch.object(fetch, "_fetch") as inner:
             self.assertIs(fetch.fetch("e", **given), inner.return_value)
         (address,), passed = inner.call_args
@@ -545,7 +598,7 @@ class Lookups(FetchCase):
         """The function that the program calls takes these arguments alone, and checks the addresses."""
         self.assertEqual(list(inspect.signature(fetch.fetch).parameters),
                          ["address", "accept", "user_agent", "max_bytes", "timeout_seconds",
-                          "max_redirects", "out_dir", "seconds_left"])
+                          "max_redirects", "out_dir", "seconds_left", "blocked_hosts"])
         row = (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", 443))
         with mock.patch("socket.getaddrinfo", return_value=[row]) as lookup, \
                 mock.patch("socket.socket", side_effect=AssertionError):
@@ -700,11 +753,11 @@ class Tls(FetchCase):
 
 
 class Requests(FetchCase):
-    """The exact bytes of a request: five headers, and nothing from the environment or an earlier hop."""
+    """The exact bytes of a request: four headers, and nothing from the environment or an earlier hop."""
 
     def request(self, host, target):
         return (f"GET {target} HTTP/1.1\r\nHost: {host}\r\nUser-Agent: {AGENT}\r\nAccept: {ACCEPT}\r\n"
-                "Accept-Encoding: identity\r\nConnection: close\r\n\r\n").encode()
+                "Accept-Encoding: identity\r\n\r\n").encode()
 
     def test_the_bytes(self):
         cookie = moved(b"http://store.example:80").replace(b"\r\n", b"\r\nSet-Cookie: a=1\r\n", 1)
@@ -750,6 +803,29 @@ class Redirects(FetchCase):
                 self.assertEqual(record["hops"][0]["location"], address)
                 self.assertEqual((record["answered"], record["base"]), (address, address))
 
+    # Every example of RFC 3986, section 5.4, that has no scheme of its own.
+    RESOLVED = """
+        g>b/c/g ./g>b/c/g g/>b/c/g/ /g>g ?y>b/c/d;p?y g?y>b/c/g?y #s>b/c/d;p?q#s g#s>b/c/g#s
+        g?y#s>b/c/g?y#s ;x>b/c/;x g;x>b/c/g;x g;x?y#s>b/c/g;x?y#s >b/c/d;p?q .>b/c/ ./>b/c/ ..>b/
+        ../>b/ ../g>b/g ../..> ../../> ../../g>g ../../../g>g ../../../../g>g /./g>g /../g>g
+        g.>b/c/g. .g>b/c/.g g..>b/c/g.. ..g>b/c/..g ./../g>b/g ./g/.>b/c/g/ g/./h>b/c/g/h
+        g/../h>b/c/h g;x=1/./y>b/c/g;x=1/y g;x=1/../y>b/c/y g?y/./x>b/c/g?y/./x
+        g?y/../x>b/c/g?y/../x g#s/./x>b/c/g#s/./x g#s/../x>b/c/g#s/../x"""
+
+    def test_relative_references_as_the_standard_resolves_them(self):
+        for given, target in (pair.split(">") for pair in self.RESOLVED.split()):
+            with self.subTest(given):
+                self.assertEqual(fetch._resolve("http://a/b/c/d;p?q", given), "http://a/" + target)
+        self.assertEqual(fetch._resolve("http://a/b/c/d;p?q", "//g"), "http://g")
+        for base, given, target in (                        # parts that are there but empty
+                ("https://a/b//c/d", "e", "https://a/b//c/e"), ("https://a/b?x", "?", "https://a/b?"),
+                ("https://a/b?x", "#", "https://a/b?x#"), ("https://a/b", "/c?", "https://a/c?"),
+                ("https://a/b", "/c#", "https://a/c#"), ("https://a/b", "/c;", "https://a/c;"),
+                ("https://a?x", "b", "https://a/b"), ("https://a", "..", "https://a/"),
+                ("https://a/b", "///c", "https:///c"), ("https://a/b", "//c/../d", "https://c/d")):
+            with self.subTest(base=base, given=given):
+                self.assertEqual(fetch._resolve(base, given), target)
+
     def test_a_query_is_sent_and_left_out_of_the_record(self):
         record = self.ask(moved(b"?sig=" + MARK.encode()), moved(b"https://store.example/b?" + MARK.encode()),
                           whole(), address="https://files.example/x/a?" + MARK)
@@ -765,6 +841,8 @@ class Redirects(FetchCase):
                          ("https://files.example/b", True))
 
     def test_a_fragment_is_recorded_as_written_and_never_sent(self):
+        record = self.ask(moved(b"/core#"), whole(), address="https://files.example/a")
+        self.assertEqual(record["hops"][0]["location"], "https://files.example/core#")
         record = self.ask(moved(b"/b#c"), whole(), address="https://files.example/core#")
         self.assertReceived(record)
         self.assertEqual([r.split(b" ")[1] for r in self.turn.requests], [b"/core", b"/b"])
@@ -793,6 +871,20 @@ class Redirects(FetchCase):
                 self.assertIsNone(record["hops"][0]["location"])
                 self.assertEqual(len(self.way.connections), 1)
 
+    def test_a_redirect_s_address_may_be_long_if_the_record_s_is_not(self):
+        start = "https://store.example/"
+        for path, query, rule in ((9, 7969, None), (1978, 6000, None), (1979, 0, "too-long"),
+                                  (1979, 9, "too-long"), (9, 7970, "too-long")):
+            with self.subTest(path=path, query=query):
+                given = start + "a" * path + ("?" + "b" * (query - 1) if query else "")
+                record = self.ask(moved(given.encode()), whole())
+                if rule:
+                    self.assertStop(record, "redirect", "redirect-not-accepted", rule=rule)
+                else:
+                    self.assertReceived(record)
+                    self.assertEqual(self.base, given)
+                    self.assertEqual(record["answered"], start + "a" * path)
+
     def test_no_location_or_two(self):
         two = moved(b"/a").replace(b"\r\n", b"\r\nLocation: /b\r\n", 1)
         for answer in (b"HTTP/1.1 302 Found\r\n" + length(0) + b"\r\n", two):
@@ -803,6 +895,18 @@ class Redirects(FetchCase):
         self.assertStop(record, "redirect", "redirect-not-accepted", rule="https-to-http")
         self.assertIsNone(record["hops"][0]["location"])
         self.assertEqual(len(self.way.connections), 1)
+
+    def test_a_chain_that_began_over_https_never_leaves_it(self):
+        record = self.ask(moved(b"https://store.example/b"), moved(b"http://store.example/c"), whole())
+        self.assertStop(record, "redirect", "redirect-not-accepted", rule="https-to-http")
+        self.assertEqual(len(self.way.connections), 2)
+
+    def test_a_chain_that_began_over_http_may_come_back_to_it(self):
+        """Some servers answer so. The first step was never protected."""
+        record = self.ask(moved(b"https://files.example/b"), moved(b"http://files.example/c"),
+                          moved(b"https://files.example/c"), whole(), address="http://files.example/b")
+        self.assertReceived(record)
+        self.assertEqual([hop["scheme"] for hop in record["hops"]], ["http", "https", "http", "https"])
 
     def test_from_http_to_https(self):
         record = self.ask(moved(b"https://files.example/b"), whole(), address="http://files.example/b")
@@ -859,6 +963,7 @@ class Statuses(FetchCase):
                                   (b"Retry-After: Mon, 01 Jan 2001 00:00:00 GMT\r\n", 0, 0),
                                   (b"", None, None), (b"Retry-After: -5\r\n", None, None),
                                   (b"Retry-After: 99999999999\r\n", None, None),
+                                  (b"Retry-After: Fri, 31 Dec 9999 23:59:59 GMT\r\n", None, None),
                                   (b"Retry-After: Mon, 99 Jan 2001 00:00:00 GMT\r\n", None, None),
                                   (b"Retry-After: " + MARK.encode() + b"\r\n", None, None)):
             with self.subTest(header):
@@ -1037,30 +1142,6 @@ class Bodies(FetchCase):
 class Deadlines(FetchCase):
     """One deadline holds the whole exchange, and not a limit for each read."""
 
-    PLAIN = "http://files.example/a"             # without TLS, so that little time goes by before
-
-    def late(self, stage, *answers, seconds=0.6, **options):
-        start = time.monotonic()
-        record = self.ask(*answers, timeout_seconds=seconds, **options)
-        self.assertLess(time.monotonic() - start, seconds + 1.4)
-        self.assertStop(record, stage or record["stop"]["stage"], "timed-out", seconds=seconds,
-                        reason="one-document")
-        return record
-
-    def test_the_time_that_the_caller_has_left(self):
-        for left, seconds, reason in ((0.3123456, 0.3, "whole-listing"), (9, 0.5, "one-document"),
-                                      (0.5, 0.5, "one-document")):
-            with self.subTest(left):
-                record = self.ask(silent, timeout_seconds=0.5, seconds_left=left, address=self.PLAIN)
-                self.assertStop(record, "request", "timed-out", seconds=seconds, reason=reason)
-        self.assertReceived(self.ask(whole(), seconds_left=5))
-
-    def test_with_no_time_left_nothing_is_asked(self):
-        for left in (0, -3.5):
-            record = self.ask(whole(), seconds_left=left)
-            self.assertStop(record, "lookup", "timed-out", seconds=0, reason="whole-listing")
-            self.assertEqual(self.way.lookups, [])
-
     def test_a_lookup_that_never_ends(self):
         ended = threading.Event()
         self.addCleanup(ended.set)
@@ -1075,22 +1156,6 @@ class Deadlines(FetchCase):
     def test_a_server_that_never_answers(self):
         self.late("request", silent, address=self.PLAIN)
 
-    def test_a_read_that_does_not_keep_its_limit(self):
-        """What a flood of session tickets does under TLS: the read goes on past its limit."""
-        class Stubborn(socket.socket):
-            def settimeout(self, seconds):
-                pass
-
-        class Held(Way):
-            def connect(self, *to):
-                sock = super().connect(*to)
-                sock.setblocking(True)
-                return Stubborn(fileno=sock.detach())
-
-        self.late("request", silent, address=self.PLAIN, way=Held)
-        self.late("body", lambda sock: (sock.sendall(OK + length(9) + b"\r\nabc"), silent(sock)),
-                  address=self.PLAIN, way=Held)
-
     def test_a_head_that_drips(self):
         self.late("request", drip(OK + b"X-A: ", 3), address=self.PLAIN)
 
@@ -1100,12 +1165,69 @@ class Deadlines(FetchCase):
     def test_a_body_that_drips_until_the_close(self):
         self.late("body", drip(OK + b"\r\n", 3), address=self.PLAIN)
 
+
+class DeadlinesOfMore(FetchCase):
+    """The deadline over several hops, over a whole listing, and over a wait that does not keep it."""
+
+    def test_the_real_connection_gets_its_limit(self):
+        for address, family in (("1.2.3.4", socket.AF_INET), ("2a00::1", socket.AF_INET6)):
+            with mock.patch("socket.socket") as made:
+                self.assertIs(fetch._Net().connect(address, 443, 0.7), made.return_value)
+            self.assertEqual(made.call_args.args[0], family)
+            self.assertEqual(made.return_value.mock_calls,
+                             [mock.call.settimeout(0.7), mock.call.connect((address, 443))])
+
+    def test_a_wait_that_does_not_keep_its_limit(self):
+        def begun(sock):
+            sock.sendall(OK + length(9) + b"\r\nabc")
+            silent(sock)
+
+        self.late("request", silent, address=self.PLAIN, way=Held)
+        self.late("body", begun, address=self.PLAIN, way=Held)
+
+    def test_a_wait_under_tls_that_does_not_keep_its_limit(self):
+        self.late("request", silent, way=Held)
+
+    def test_a_handshake_that_does_not_keep_its_limit(self):
+        self.late("tls", before_tls(silent), way=Held)
+
+    def slow(self, seconds):
+        def act(sock):
+            time.sleep(seconds)
+            sock.sendall(moved(b"https://store.example/b"))
+        return act
+
     def test_redirects_share_the_deadline(self):
-        def slow(sock):
-            time.sleep(0.25)
-            sock.sendall(moved(b"/b"))
-        record = self.late(None, *[slow] * 6, seconds=0.8)       # in whichever stage it comes
+        record = self.late(None, *[self.slow(0.4)] * 6, seconds=1.3)        # in whichever stage
         self.assertTrue(1 <= len(record["hops"]) <= 3, record["hops"])
+
+    def test_the_next_connection_gets_only_the_time_that_is_left(self):
+        self.late("connect", self.slow(0.5), hosts={"store.example": ["5.6.7.8"]},
+                  routes={"5.6.7.8": "no answer"})
+        self.assertLessEqual(self.way.limits[1], 0.7)
+
+    def test_the_next_lookup_gets_only_the_time_that_is_left(self):
+        ended = threading.Event()
+        self.addCleanup(ended.set)
+        start = time.monotonic()
+        record = self.ask(self.slow(1.5), hosts={"store.example": lambda: ended.wait(9) and []},
+                          timeout_seconds=2)
+        self.assertStop(record, "lookup", "timed-out")
+        self.assertLess(time.monotonic() - start, 3)
+
+    def test_the_time_that_the_caller_has_left(self):
+        for left, seconds, reason in ((1.0123456, 1.0, "whole-listing"), (9, 1.2, "one-document"),
+                                      (1.2, 1.2, "one-document")):
+            with self.subTest(left):
+                record = self.ask(silent, timeout_seconds=1.2, seconds_left=left, address=self.PLAIN)
+                self.assertStop(record, "request", "timed-out", seconds=seconds, reason=reason)
+        self.assertReceived(self.ask(whole(), seconds_left=5))
+
+    def test_with_no_time_left_nothing_is_asked(self):
+        for left in (0, -3.5):
+            record = self.ask(whole(), seconds_left=left)
+            self.assertStop(record, "lookup", "timed-out", seconds=0, reason="whole-listing")
+            self.assertEqual(self.way.lookups, [])
 
 
 class Disk:
@@ -1154,6 +1276,39 @@ class FaultsOfThisMachine(FetchCase):
             self.assertEqual(self.ask(whole())["bytes"], len(FILE))    # and the sum is the file's own
         self.assertNotEqual(self.body, FILE)
 
+    def test_a_fault_of_ours_at_any_stage(self):
+        """Each of these would otherwise be told as an end at the publisher's."""
+        def failing(base, act):
+            def fail(self, *_):
+                raise OSError(errno.ENOMEM, "ours")
+            return type("Failing", (base,), {act: fail})
+
+        class Failing(Way):
+            plain, tls = socket.socket, ssl.SSLSocket
+
+            def connect(self, *to):
+                sock = super().connect(*to)
+                seconds = sock.gettimeout()
+                sock = self.plain(fileno=sock.detach())
+                sock.settimeout(seconds)
+                return sock
+
+            def context(self):
+                context = super().context()
+                context.sslsocket_class = self.tls
+                return context
+
+        plain = [type("Way", (Failing,), {"plain": failing(socket.socket, act)}) for act in ("sendall", "recv")]
+        tls = [type("Way", (Failing,), {"tls": failing(ssl.SSLSocket, act)}) for act in ("do_handshake", "recv")]
+        for address, ways in (("http://files.example/a", plain), ("https://files.example/a", tls)):
+            for way in ways:
+                with self.subTest(address), self.assertRaises(OSError) as caught:
+                    self.ask(whole(), address=address, way=way)
+                self.assertEqual((caught.exception.errno, os.listdir(self.out)), (errno.ENOMEM, []))
+        with self.assertRaises(OSError) as caught:
+            self.ask(hosts={"files.example": OSError(errno.EMFILE, "ours")})
+        self.assertEqual(caught.exception.errno, errno.EMFILE)
+
     def test_no_descriptors_and_a_local_bar(self):
         for number in (errno.EMFILE, errno.EPERM):
             with self.assertRaises(OSError) as caught:
@@ -1172,7 +1327,8 @@ class FaultsOfThisMachine(FetchCase):
         for options in ({"accept": "a\r\nX-A: b"}, {"user_agent": ""}, {"user_agent": "é"},
                         {"user_agent": None}, {"max_bytes": 0}, {"timeout_seconds": 0},
                         {"timeout_seconds": float("inf")}, {"max_redirects": -1},
-                        {"seconds_left": float("nan")}, {"seconds_left": float("inf")}):
+                        {"seconds_left": float("nan")}, {"seconds_left": float("inf")},
+                        {"blocked_hosts": "files.example"}):
             with self.subTest(options), self.assertRaises(ValueError):
                 self.ask(whole(), **options)
 

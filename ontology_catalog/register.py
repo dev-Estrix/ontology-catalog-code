@@ -1,21 +1,54 @@
 """Join the decisions on the main branch to observations on the data branch."""
 
 import os
-from urllib.parse import urlsplit
+import re
+from urllib.parse import unquote, urlsplit
 
 from . import history, keys
 from .catalog import number, submissions
-from .evidence import digest, load, packed, require, successful, validate
+from .evidence import MAX_RESULT, digest, load, packed, require, successful, utc, validate
 from .files import comment, replace, save
 from .pages import NOTICE
-from .reading import target, utc_now
+from .reading import target, utc_now, repository
 
 READINGS = {"listed": "listed", "last_successful": "last-successful", "latest": "latest"}
 
+WITHDRAWAL_REASONS = {
+    "publisher-request": "The publisher requested removal of the listing.",
+    "retired": "The publisher retired this address.",
+    "rights": "Permission to display the listing needs review.",
+    "identity": "The identity of the listed ontology needs review.",
+}
+
+
+def site_url():
+    custom = os.getenv("CATALOG_BASE_URL", "").rstrip("/")
+    if custom:
+        require(re.fullmatch(r"https://[A-Za-z0-9.-]+(?:/[A-Za-z0-9_.-]+)*", custom))
+        require(not any(p in (".", "..") for p in custom.split("/")))
+        return custom
+    home = repository()
+    if home:
+        owner, project = home.rsplit("/", 2)[1:]
+        domain = owner.lower() + ".github.io"
+        return f"https://{domain}" if project.lower() == domain else f"https://{domain}/{project}"
+    return ""
+
 
 def practice(address):
-    host = urlsplit(address or "").hostname or ""
-    return host in ("example.org", "example.com", "example.net") or host.endswith(".example.org")
+    url = urlsplit(address or "")
+    host = url.hostname or ""
+    if host in ("example.org", "example.com", "example.net") or host.endswith(".example.org"):
+        return True
+    base = site_url()
+    if not base or not address or "?" in target(address):
+        return False
+    site = urlsplit(base)
+    if url.scheme != site.scheme or url.netloc.lower().removesuffix(":443") != site.netloc.lower():
+        return False
+    path = unquote(url.path)
+    return (path.startswith(site.path + "/practice/") and not path.endswith("/")
+            and not any(part in (".", "..") for part in path.split("/")))
 
 
 def candidate(submitted, alternate):
@@ -45,11 +78,21 @@ def _name(row):
 
 def _record(row):
     name, source = _name(row)
+    status = row.get("status", "listed")
+    require(status in ("listed", "withdrawn"))
+    details = {}
+    if status == "withdrawn":
+        code = row.get("withdrawal_code")
+        require(type(code) is str and code in WITHDRAWAL_REASONS)
+        require(row.get("withdrawn_reason") == WITHDRAWAL_REASONS[code])
+        details = {"withdrawal_code": code, "withdrawn_reason": WITHDRAWAL_REASONS[code]}
+    else:
+        require("withdrawal_code" not in row and "withdrawn_reason" not in row)
     return {
         "key": row["key"], "former_ids": row["former_ids"], "name": name, "name_source": source,
         "ontology_iri": row["listed"]["ontology_iri"], "address": row["listed_address"],
         "entered": row["address"], "day_added": row["day_added"], "submission": row["number"],
-        "status": "listed", "reading_sha256": digest(row["listed"]),
+        "status": status, "reading_sha256": digest(row["listed"]), **details,
     }
 
 
@@ -67,7 +110,7 @@ def current(row, data):
     require(packed(observed["listed"]) == packed(row["listed"]))
     require(row["decision"]["reading"] == digest(observed["listed"]))
     identity = observed["listed"]["ontology_iri"]
-    require(observed["listed"]["outcome"] == "complete")
+    require(successful(observed["listed"], identity))
     require(successful(observed["last_successful"], identity))
     events = history.load_history(data / "history" / f"{key}.jsonl")
     require(events and history.matches(events[-1], observed["latest"]))
@@ -78,13 +121,14 @@ def current(row, data):
     if successful(observed["latest"], identity):
         require(observed["latest"] == observed["last_successful"])
     result = dict(row, **observed, history=events)
+    result.setdefault("status", "listed")
     result["change"] = history.project(**observed)
     result["name"], result["name_source"] = _name(result)
     return result
 
 
 def active(records, data, *, repair=None):
-    """Reject missing, duplicated and substituted references across the two branches."""
+    """Verify both trees, including withdrawn entries whose keys stay reserved."""
     folder = records / "ontologies"
     require(not folder.is_symlink())
     saved, identities, result = {}, set(), {}
@@ -100,7 +144,7 @@ def active(records, data, *, repair=None):
         listing = current(row, data)
         ref = _record(listing)
         other = saved.pop(key, None)
-        if row["number"] != repair:
+        if row["number"] != repair or ref["status"] == "withdrawn":
             require(ref == other)
         else:
             require(other == ref or digest(other) == listing["decision"]["before"])
@@ -112,8 +156,38 @@ def active(records, data, *, repair=None):
     return result
 
 
+def withdraw(key, reason, records, data):
+    """Keep evidence in place. The caller commits both trees together."""
+    require(keys.valid(key) and type(reason) is str and reason in WITHDRAWAL_REASONS)
+    row = active(records, data).get(key)
+    require(row is not None)
+    result = {"key": key, "status": "withdrawn", "reason": reason}
+    if row["status"] == "withdrawn":
+        require(row["withdrawal_code"] == reason)
+        return result
+
+    # The submission holds the original decision. Never write the projected
+    # latest readings or history back over the original submission.
+    path = data / "submissions" / f"{row['number']}.json"
+    original = load(path, 6 * MAX_RESULT)
+    require(original["key"] == key and original.get("status", "listed") == "listed")
+    changed = dict(original, status="withdrawn", withdrawal_code=reason,
+                   withdrawn_reason=WITHDRAWAL_REASONS[reason])
+    reference = _record(changed)
+    save(path, changed)
+    try:
+        save(records / "ontologies" / f"{key}.json", reference)
+    except Exception:
+        save(path, original)
+        raise
+    return result
+
+
 def recheck(data, row, reading):
     key = row["key"]
+    saved = load(data / "submissions" / f"{number(row['number'])}.json", 6 * MAX_RESULT)
+    require(saved.get("status", "listed") == row.get("status", "listed") == "listed")
+    require(saved["key"] in (None, key) and keys.valid(key))
     validate(reading, row["listed_address"])
     folder = data / "readings" / key
     history.append(data / "history" / f"{key}.jsonl", reading)
@@ -142,9 +216,14 @@ def _issue(records, active_rows, row):
     return keys.draw(active_rows), [], None
 
 
-def approve(n, address, records, data, answer, marker):
+def approve(n, address, records, data, answer, marker, *, decided_at=None):
     """A label can select a new reading. It cannot change a listing's identity."""
     n = number(n)
+    if decided_at is not None:
+        require(type(decided_at) is str and utc(decided_at) <= utc_now())
+    event = os.getenv("GITHUB_RUN_ID", "")
+    if event:
+        require(event.isascii() and event.isdigit() and len(event) <= 24)
 
     def finish(text, key=None):
         comment(answer, text)
@@ -163,19 +242,25 @@ def approve(n, address, records, data, answer, marker):
         return finish(f"This ontology already has a reference at #{number(row['duplicate_of'])}.")
     known = active(records, data, repair=n)
     key = row["key"]
-    event = os.getenv("GITHUB_RUN_ID", "")
+    # A retry after a refused push must use both trees as they now stand.
+    # For an existing listing, the latest check lives outside the submission.
     before = None
     if key:
         row = known[key]
+        if row["status"] == "withdrawn":
+            return finish(f"The listing for {key} was withdrawn. Its key stays reserved.")
         before = _record(row)
-        # A retry can repair a missing main-branch record after the data push.
         ref = records / "ontologies" / f"{key}.json"
-        if not ref.exists() or load(ref) != _record(row):
-            save(ref, _record(row))
-            return finish(f"The record for {key} is in place. No new key was issued.", key)
-        if event and event in row["decision"]["runs"]:
+        repair = not ref.exists() or load(ref) != before
+        if not repair and event and event in row["decision"]["runs"]:
             return finish(f"This decision was already recorded for {key}. No newer reading was selected.", key)
-    if row["latest"]["outcome"] != "complete":
+    if decided_at is not None and utc(row["latest"]["checked_at"]) > decided_at:
+        return finish("The latest check finished after the curator’s decision. No listing changed. "
+                      "Review the latest reading and set the label again.")
+    if key and repair:
+        save(ref, before)
+        return finish(f"The record for {key} is in place. No new key was issued.", key)
+    if not successful(row["latest"], row["latest"]["ontology_iri"]):
         return finish("The latest check does not support listing. See the reason on the submission page.")
     result = validate(row["latest"], row["listed_address"])
     if key:
@@ -195,10 +280,9 @@ def approve(n, address, records, data, answer, marker):
         recheck(data, dict(row, listed=result), result)
     runs = dict(row.get("decision", {}).get("runs", {}))
     if event:
-        require(event.isascii() and event.isdigit() and len(event) <= 24)
         runs[event] = digest(result)
     row["decision"] = {"before": digest(before), "reading": digest(result), "runs": runs}
-    row.update(listed=result, last_successful=result, change="unchanged")
+    row.update(status="listed", listed=result, last_successful=result, change="unchanged")
     row.pop("history", None)
     row["name"], row["name_source"] = _name(row)
     save(data / "readings" / key / "listed.json", result)

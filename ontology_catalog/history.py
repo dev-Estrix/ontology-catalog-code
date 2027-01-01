@@ -19,23 +19,28 @@ def project(listed, last_successful, latest):
     if latest and latest["ontology_iri"] != identity and (
         latest.get("syntax") or latest["ontology_iri"] or latest["outcome"] == "complete"
     ):
-        return "identity"
+        return "identity-missing" if latest["ontology_iri"] is None else "identity"
     current = latest if latest and latest["outcome"] == "complete" else last_successful
     if not current:
         return None
     if current["ontology_iri"] != identity:
-        return "identity"
+        return "identity-missing" if current["ontology_iri"] is None else "identity"
 
-    def files(reading):
-        return [(doc["asked"], doc["answered"], doc["sha256"]) for doc in reading["documents"]]
+    def imports(documents):
+        return sorted((d["asked"], d["sha256"]) for d in documents[1:])
 
-    root, *imports = files(listed)
-    new_root, *new_imports = files(current)
-    if root[2] != new_root[2] or listed["version_iri"] != current["version_iri"]:
+    def addresses(documents):
+        return sorted((d["asked"], d["answered"]) for d in documents)
+
+    before, after = listed["documents"], current["documents"]
+    if before[0]["sha256"] != after[0]["sha256"]:
         return "root"
-    if root != new_root:
+    if imports(before) != imports(after):
+        return "imports"
+    # Another final address can change the base for a relative version IRI.
+    if addresses(before) != addresses(after):
         return "address"
-    return "imports" if sorted(imports) != sorted(new_imports) else "unchanged"
+    return "root" if listed["version_iri"] != current["version_iri"] else "unchanged"
 
 
 _FIELDS = {

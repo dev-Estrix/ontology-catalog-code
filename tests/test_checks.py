@@ -134,7 +134,18 @@ class Documents(TestCase):
         r["hops"][1].update(location=LEAF, status=302)
         r["hops"].append(dict(address=LEAF, scheme="http", status=200, location=None))
         r["answered"] = LEAF
-        self.reject([r, self.leaf])
+        validate_documents([r, self.leaf], ROOT)       # it began over http, so no step was protected
+        secure, r = "https://example.org/a", self.example(ROOT, [])
+        for scheme in ("https", "http"):
+            to = scheme + "://example.org/b"
+            d = dict(r, asked=secure, answered=to, ontology_iri=secure, plain_http=False, hops=[
+                dict(address=secure, scheme="https", status=301, location=to),
+                dict(address=to, scheme=scheme, status=200, location=None)])
+            if scheme == "https":
+                validate_documents([d], secure)
+            else:                                       # a chain that began over https never leaves it
+                self.reject([d], address=secure)
+                self.reject([dict(d, plain_http=True)], address=secure)
 
     def test_partial_headers_and_failed_transfers(self):
         d = self.leaf

@@ -1,0 +1,225 @@
+"""Exercise the pinned Java reader in isolation with invented documents only."""
+
+from hashlib import sha256
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest import SkipTest, TestCase
+
+from ontology_catalog import axioms, evidence, reading
+from tests.practice import LEAF, ORIGIN, ROOT, Practice, turtle
+
+
+# The test command sets this explicitly. Never search the host for a reader.
+ROBOT: Path | None = None
+
+_OWL = "http://www.w3.org/2002/07/owl#"
+_RDF = "http://www.w3.org/1999/02/22-rdf-syntax-ns#"
+_RDFS = "http://www.w3.org/2000/01/rdf-schema#"
+
+
+def _declarations(address):
+    return f"""@prefix owl: <{_OWL}> .
+<{address}> a owl:Ontology .
+<{address}#touches> a owl:ObjectProperty .
+<{address}#note> a owl:AnnotationProperty .
+""".encode()
+
+
+def _uses(address, source):
+    # Both property declarations are in the imported document alone.
+    return f"""@prefix owl: <{_OWL}> .
+<{address}> a owl:Ontology ; owl:imports <{source}> .
+<{address}#x> a owl:NamedIndividual .
+<{address}#y> a owl:NamedIndividual .
+<{address}#x> <{source}#touches> <{address}#y> .
+<{address}#x> <{source}#note> "At the edge" .
+""".encode()
+
+
+class LiveReader(TestCase):
+    @classmethod
+    def setUpClass(cls):
+        if ROBOT is None:
+            raise SkipTest("no Java reader at hand")
+        cls.reader = cls.enterClassContext(axioms.StructuralReader(ROBOT))
+
+    def inspect(self, files):
+        """Require exact request order and pass the same files to both readers."""
+        transport = Practice()
+        transport.routes = {url: (200, body) for url, body in files.items()}
+        with TemporaryDirectory() as temporary:
+            folder = Path(temporary)
+            headers = reading.collect(ROOT, folder, transport)
+            self.assertEqual(transport.asked, list(files))
+            self.assertIsNone(headers["stop"])
+            docs = headers["documents"]
+            self.assertEqual([doc["sha256"] for doc in docs],
+                             [sha256(body).hexdigest() for body in files.values()])
+            report = type(self).reader(folder, docs)
+        result = evidence.combine(headers, report)
+        result["checked_at"] = reading.utc_now()
+        self.assertEqual(evidence.validate(result, ROOT), result)
+        return result
+
+    def complete(self, files, expected, total):
+        result = self.inspect(files)
+        report = result["owl"]
+        self.assertEqual(result["outcome"], "complete", (result["stop"], report))
+        self.assertIsNone(result["stop"])
+        self.assertIsNone(report["code"])
+        self.assertTrue(report["root_alone"])
+        self.assertTrue(report["with_imports"])
+        self.assertEqual(report["closure_axioms"], total)
+        self.assertEqual([(r["axioms"], r["logical_axioms"]) for r in report["documents"]], expected)
+        self.assertTrue(evidence.successful(result, result["ontology_iri"]))
+        for first, second in zip(result["documents"], report["documents"], strict=True):
+            self.assertEqual(second["file_names"], 0)
+            for key in ("ontology_iri", "version_iri", "imports"):
+                self.assertEqual(second[key], first[key])
+            if first["syntax"] == "OWL/XML":
+                for key in ("unparsed", "guessed", "guessed_annotations"):
+                    self.assertIsNone(second[key])
+            else:
+                self.assertEqual(second["unparsed"], 0)
+                self.assertEqual(second["guessed_annotations"], 0)
+        return result
+
+    def test_same_axioms_in_three_syntaxes(self):
+        # Root declares two classes and one subclass axiom. The leaf adds
+        # one distinct class. Neither imports nor headers count as axioms.
+        root_turtle = turtle(ROOT, [LEAF]) + f"""
+<{ROOT}#Sapling> a owl:Class ; <{_RDFS}subClassOf> <{ROOT}#Tree> .
+""".encode()
+        root_rdf = f"""<rdf:RDF xmlns:rdf="{_RDF}" xmlns:owl="{_OWL}" xmlns:rdfs="{_RDFS}"
+    xml:base="{ROOT}#">
+  <owl:Ontology rdf:about="{ROOT}"><owl:imports rdf:resource="{LEAF}"/></owl:Ontology>
+  <owl:Class rdf:about="#Tree"/>
+  <owl:Class rdf:about="#Sapling"><rdfs:subClassOf rdf:resource="#Tree"/></owl:Class>
+</rdf:RDF>""".encode()
+        root_owl = f"""<Ontology xmlns="{_OWL}" ontologyIRI="{ROOT}">
+  <Import>{LEAF}</Import>
+  <Declaration><Class IRI="{ROOT}#Tree"/></Declaration>
+  <Declaration><Class IRI="{ROOT}#Sapling"/></Declaration>
+  <SubClassOf><Class IRI="{ROOT}#Sapling"/><Class IRI="{ROOT}#Tree"/></SubClassOf>
+</Ontology>""".encode()
+        leaf_owl = f"""<Ontology xmlns="{_OWL}" ontologyIRI="{LEAF}">
+  <Declaration><Class IRI="{LEAF}#Tree"/></Declaration>
+</Ontology>""".encode()
+        for syntax, root, leaf in (
+            ("Turtle", root_turtle, turtle(LEAF)),
+            ("RDF/XML", root_rdf, leaf_owl),
+            ("OWL/XML", root_owl, turtle(LEAF)),
+        ):
+            with self.subTest(syntax=syntax):
+                result = self.complete({ROOT: root, LEAF: leaf}, [(3, 1), (1, 0)], 4)
+                self.assertEqual(result["syntax"], syntax)
+                self.assertEqual(result["ontology_iri"], ROOT)
+                self.assertEqual(result["imports"], [LEAF])
+                self.assertEqual(result["owl"]["documents"][1]["ontology_iri"], LEAF)
+
+    def test_utf8_ontology_and_version(self):
+        name, version = ORIGIN + "/Bäume", ORIGIN + "/été"
+        result = self.complete({ROOT: turtle(name, version=version)}, [(1, 0)], 1)
+        row = result["owl"]["documents"][0]
+        self.assertEqual((row["ontology_iri"], row["version_iri"]), (name, version))
+
+    def assert_imported_types(self, row):
+        # Two individuals, one object property assertion (logical), one annotation.
+        self.assertEqual((row["axioms"], row["logical_axioms"]), (4, 1))
+        for key in ("unparsed", "guessed", "guessed_annotations", "undeclared_annotations"):
+            self.assertEqual(row[key], 0, (key, row))
+
+    def test_direct_import_supplies_both_property_types(self):
+        result = self.complete({ROOT: _uses(ROOT, LEAF), LEAF: _declarations(LEAF)},
+                               [(4, 1), (2, 0)], 6)
+        self.assert_imported_types(result["owl"]["documents"][0])
+
+    def test_shared_import_before_and_after_its_user(self):
+        a, b = ORIGIN + "/a", ORIGIN + "/b"
+        for source, user in ((a, b), (b, a)):
+            with self.subTest(declarations=source):
+                # The root imports both. Only the user imports the declarations.
+                bodies = {source: _declarations(source), user: _uses(user, source)}
+                files = {ROOT: turtle(ROOT, [a, b]), a: bodies[a], b: bodies[b]}
+                counts = {source: (2, 0), user: (4, 1)}
+                result = self.complete(files, [(1, 0), counts[a], counts[b]], 7)
+                rows = result["owl"]["documents"]
+                self.assertEqual(rows[0]["imports"], [a, b])
+                row = rows[list(files).index(user)]
+                self.assertEqual(row["imports"], [source])
+                self.assert_imported_types(row)
+
+    def test_owl_xml_explicit_annotation_type_without_declaration(self):
+        body = f"""<Ontology xmlns="{_OWL}" ontologyIRI="{ROOT}">
+  <Declaration><Class IRI="{ROOT}#Tree"/></Declaration>
+  <AnnotationAssertion>
+    <AnnotationProperty IRI="{ROOT}#note"/><IRI>{ROOT}#Tree</IRI><Literal>Green</Literal>
+  </AnnotationAssertion>
+</Ontology>""".encode()
+        result = self.complete({ROOT: body}, [(2, 0)], 2)
+        self.assertEqual(result["owl"]["documents"][0]["undeclared_annotations"], 1)
+
+    def test_implicit_annotation_in_an_import(self):
+        body = turtle(LEAF) + f'<{LEAF}#Tree> <{LEAF}#note> "Green" .\n'.encode()
+        result = self.inspect({ROOT: turtle(ROOT, [LEAF]), LEAF: body})
+        self.assertEqual(result["outcome"], "incomplete")
+        self.assertEqual(result["stop"]["code"], "axiom-guessed")
+        self.assertIn("imported file", result["stop"]["where"])
+        root, imported = result["owl"]["documents"]
+        self.assertEqual(root["guessed_annotations"] + root["undeclared_annotations"], 0)
+        self.assertEqual(imported["guessed_annotations"] + imported["undeclared_annotations"], 1)
+
+    def test_import_fragments_do_not_require_another_download(self):
+        for imports, declared in (([LEAF], LEAF + "#"), ([LEAF + "#", LEAF + "#Tree"], LEAF)):
+            with self.subTest(imports=imports):
+                leaf = f"<{declared}> a <{_OWL}Ontology> .\n<{LEAF}#Tree> a <{_OWL}Class> .\n".encode()
+                files = {ROOT: turtle(ROOT, imports), LEAF: leaf}
+                result = self.complete(files, [(1, 0), (1, 0)], 2)
+                self.assertEqual(result["owl"]["documents"][0]["imports"], imports)
+                self.assertEqual(result["owl"]["documents"][1]["ontology_iri"], declared)
+
+    def test_import_without_a_header(self):
+        body = f"<{LEAF}#Tree> a <{_OWL}Class> .\n".encode()
+        result = self.complete({ROOT: turtle(ROOT, [LEAF]), LEAF: body}, [(1, 0), (1, 0)], 2)
+        self.assertEqual(result["documents"][1]["import_note"], "no-header")
+        self.assertIsNone(result["owl"]["documents"][1]["ontology_iri"])
+
+    def test_cycle_does_not_consume_incomplete_property_information(self):
+        root = _declarations(ROOT) + f"<{ROOT}> owl:imports <{LEAF}> .".encode()
+        result = self.inspect({ROOT: root, LEAF: _uses(LEAF, ROOT)})
+        self.assertEqual(result["outcome"], "incomplete")
+        self.assertEqual(result["stop"]["code"], "axiom-cycle")
+        self.assertFalse(result["owl"]["with_imports"])
+        self.assertIsNone(result["owl"]["closure_axioms"])
+
+    def test_anonymous_dependency_supplies_declarations(self):
+        without_header = _declarations(LEAF).replace(f"<{LEAF}> a owl:Ontology .".encode(), b"")
+        result = self.complete({ROOT: _uses(ROOT, LEAF), LEAF: without_header}, [(4, 1), (2, 0)], 6)
+        self.assert_imported_types(result["owl"]["documents"][0])
+
+    def test_owl_xml_ontology_annotation_is_explicit(self):
+        file = f"""<Ontology xmlns="{_OWL}" ontologyIRI="{ROOT}">
+  <Annotation><AnnotationProperty IRI="{ROOT}#note"/><Literal>Forest</Literal></Annotation>
+  <Declaration><Class IRI="{ROOT}#Tree"/></Declaration>
+</Ontology>""".encode()
+        result = self.complete({ROOT: file}, [(1, 0)], 1)
+        self.assertEqual(result["owl"]["documents"][0]["undeclared_annotations"], 1)
+
+    def test_java_independently_refuses_external_declarations(self):
+        # Collection would stop this XML at the first reader. Give the Java
+        # guard its own direct check with an unused, non-retrievable identifier.
+        body = f"""<!DOCTYPE rdf:RDF [<!ENTITY unused SYSTEM "urn:example:unused">]>
+<rdf:RDF xmlns:rdf="{_RDF}" xmlns:owl="{_OWL}">
+  <owl:Ontology rdf:about="{ROOT}"/>
+</rdf:RDF>""".encode()
+        with TemporaryDirectory() as temporary:
+            folder = Path(temporary)
+            (folder / "0").mkdir()
+            (folder / "0" / "document").write_bytes(body)
+            doc = {"asked": ROOT, "answered": ROOT, "syntax": "RDF/XML",
+                   "sha256": sha256(body).hexdigest()}
+            report = type(self).reader(folder, [doc])
+        self.assertEqual(report["code"], "axiom-external-xml")
+        self.assertFalse(report["root_alone"])
+        self.assertFalse(report["with_imports"])
+        self.assertIsNone(report["documents"][0]["axioms"])

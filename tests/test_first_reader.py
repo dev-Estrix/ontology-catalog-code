@@ -2,6 +2,8 @@
 
 from hashlib import sha256
 from pathlib import Path
+import json
+import sys
 import resource
 import subprocess
 from tempfile import TemporaryDirectory
@@ -58,6 +60,41 @@ class FirstReaderTests(TestCase):
             with self.assertRaises(HeaderError) as caught:
                 self.read()
             self.assertEqual(caught.exception.code, "header-memory")
+
+    def test_worker_installs_a_network_guard_before_parsing(self):
+        # Ask the child to create a socket only. Never attempt a connection.
+        code = """
+import runpy, sys, types, socket
+fake = types.ModuleType("ontology_catalog.header")
+class HeaderError(Exception):
+    pass
+fake.HeaderError = HeaderError
+def parse(*args, **kwargs):
+    try:
+        with socket.socket():
+            return {"blocked": False}
+    except PermissionError:
+        return {"blocked": True}
+fake.read_header = parse
+sys.modules[fake.__name__] = fake
+runpy.run_path(sys.argv[1], run_name="__main__")
+"""
+        call = subprocess.run([sys.executable, "-ISB", "-c", code, str(first_reader.__file__)],
+                              input=json.dumps([str(self.path), self.base, self.asked, self.digest, []]).encode(),
+                              timeout=10, check=True, capture_output=True)
+        self.assertEqual(json.loads(call.stdout), {"header": {"blocked": True}})
+
+    def test_memory_exhaustion_has_its_own_worker_exit(self):
+        code = """
+import json, runpy, sys
+def unavailable(stream):
+    raise MemoryError()
+json.load = unavailable
+runpy.run_path(sys.argv[1], run_name="__main__")
+"""
+        call = subprocess.run([sys.executable, "-ISB", "-c", code, str(first_reader.__file__)],
+                              stdin=subprocess.DEVNULL, capture_output=True, timeout=10)
+        self.assertEqual(call.returncode, first_reader._NO_MEMORY)
 
     def test_abnormal_exit_is_not_a_memory_finding(self):
         ended = subprocess.CompletedProcess([], -9, stdout=b"unexpected detail")

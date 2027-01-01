@@ -55,6 +55,14 @@ class Explanations(TestCase):
         self.assertIn("redirect destination", redirect["cause"])
         self.assertIn("publisher", redirect["actor"])
 
+    def test_redirect_responsibility_and_total_limit(self):
+        for code, why in (("host-not-found", "no-address"), ("host-not-public", None),
+                          ("connect-failed", "only-ipv6")):
+            result = explain(code, detail={"reason": why}, redirected=True)
+            self.assertIn("redirect", result["cause"].lower())
+            self.assertNotIn("submitter", result["actor"])
+        self.assertIn("all its files", explain("too-large", total_limit=True)["cause"])
+
     def test_cause_tracks_exact_stage(self):
         connect = explain("connect-failed", detail={"reason": "no-answer"})
         request = explain("answer-not-read", detail={"rule": "no-answer"})

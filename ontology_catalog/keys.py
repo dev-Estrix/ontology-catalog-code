@@ -24,11 +24,12 @@ def valid(key: str) -> bool:
     match = _SPELLING.fullmatch(key) if isinstance(key, str) else None
     if not match or key != _key(match[1]):
         return False
+    # BFO keeps its reserved key even though its final seven characters are hexadecimal.
     return key == BFO or re.fullmatch("[0-9a-f]{7}", key[-7:]) is None
 
 
 def reserved():
-    """These bodies are taken. They are never drawn for a new listing."""
+    """The November edition issued or set aside these bodies. Never draw one again."""
     rows = Path(__file__).with_name("reserved.txt").read_text(encoding="ascii").splitlines()
     if (len(set(rows)) != 193 or "bf0000" not in rows or
             any(len(row) != 6 or not set(row) <= set(_ALPHABET) for row in rows)):
@@ -59,4 +60,4 @@ def normalized(iri: str) -> str:
     match = _WEB.fullmatch(iri) if isinstance(iri, str) else None
     if not match or iri.count("#") > 1 or any(c.isspace() for c in iri):
         raise ValueError("Cannot compare this ontology IRI")
-    return match[1].lower() + (match[2] or "").rstrip("/#")
+    return match[1].lower().removesuffix(".") + (match[2] or "").rstrip("/#")

@@ -5,7 +5,8 @@ import re
 
 from .catalog import number, submissions
 from .checks import _address, _iri
-from .evidence import digest, load, require
+from .evidence import digest, require
+from . import waits
 from .fetch import check_address
 from .reading import target
 from .register import active
@@ -13,9 +14,9 @@ from .register import active
 
 def execution():
     """GitHub keeps the run number and increments the attempt on a retry."""
-    values = [os.getenv(name, "") for name in ("GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT")]
-    require(all(re.fullmatch(r"[0-9]{1,24}", value) for value in values) or values == ["", ""])
-    return values
+    value = os.getenv("GITHUB_RUN_ID", "")
+    require(not value or re.fullmatch(r"[0-9]{1,24}", value))
+    return value
 
 
 def form(path):
@@ -44,28 +45,37 @@ def secondary(first, submitted):
     return None
 
 
-def _wait(data):
-    path = data / "runs" / "wait.json"
-    return load(path) if path.exists() else {}
+def binding(job):
+    """Store only the part of the plan needed to identify its owner and its readings."""
+    base = {"execution": job["execution"], "kind": job["kind"]}
+    if job["kind"] == "check":
+        return dict(base, only=job["only"], checks=[
+            [item["ref"], item["listed"], item["before"]] for item in job["items"]
+        ])
+    if job["kind"] == "none":
+        return dict(base, number=job["number"])
+    return dict(base, number=job["number"], form=job["form"],
+                before=job["before"], requested=bool(job["items"]))
 
 
 def intake_plan(data, n, address, over=False):
     n = number(n)
     if address is None:
-        return {"execution": execution(), "kind": "none", "items": []}
+        return {"execution": execution(), "kind": "none", "number": n, "items": []}
     code = address_stop(address)
+    detail = check_address(address) if code == "address-not-accepted" else None
     if code:
         address = None
     old = submissions(data)
     row = old.get(n)
     reason = None
-    if row and row["address"] != address:
+    if row and row["address"] and row["address"] != address:
         reason = "edited"
     elif row and row["key"]:
         reason = "listed"
     elif address:
         for prior in old.values():
-            if prior["number"] == n or prior.get("duplicate_of"):
+            if not prior["key"] or prior["number"] == n or prior.get("duplicate_of"):
                 continue
             if any(v and target(v) == target(address)
                    for v in (prior["address"], prior.get("listed_address"))):
@@ -75,20 +85,23 @@ def intake_plan(data, n, address, over=False):
         reason = row["duplicate_of"]
     return {
         "execution": execution(), "kind": "intake", "number": n, "skip": reason,
-        "before": digest(row), "wait": _wait(data),
-        "items": [] if reason else [{"ref": n, "address": address,
-                                     "stop": code or ("open-limit" if over else None)}],
+        "before": digest(row), "wait": waits.current(data),
+        "form": digest([address, code, detail, over]),
+        "items": [] if reason else [{"ref": n, "address": None if over else address,
+                                     "stop": code or ("open-limit" if over else None),
+                                     "rule": detail["rule"] if detail else None}],
     }
 
 
-def check_plan(records, data, only=""):
+def check_plan(records, data, only="", *, allow_missing=False):
     current = active(records, data)
-    require(not only or only in current)
+    require(allow_missing or not only or only in current)
     rows = sorted(current.values(), key=lambda row: (row["latest"]["checked_at"], row["key"]))
-    return {"execution": execution(), "kind": "check", "wait": _wait(data), "items": [
+    return {"execution": execution(), "kind": "check", "only": only, "wait": waits.current(data), "items": [
         {"ref": row["key"], "address": row["listed_address"], "stop": None,
-         "before": row["history"][-1]["event_sha256"]}
-        for row in rows if not only or row["key"] == only
+         "before": row["history"][-1]["event_sha256"], "latest": row["latest"]["checked_at"],
+         "listed": digest([row["number"], row["listed_address"], row["listed"]])}
+        for row in rows if row.get("status") != "withdrawn" and (not only or row["key"] == only)
     ]}
 
 
