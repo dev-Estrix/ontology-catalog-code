@@ -28,7 +28,7 @@ def valid(key: str) -> bool:
 
 
 def reserved():
-    """Reservations include family and view keys in the same numbering space."""
+    """These bodies are taken. They are never drawn for a new listing."""
     rows = Path(__file__).with_name("reserved.txt").read_text(encoding="ascii").splitlines()
     if (len(set(rows)) != 193 or "bf0000" not in rows or
             any(len(row) != 6 or not set(row) <= set(_ALPHABET) for row in rows)):

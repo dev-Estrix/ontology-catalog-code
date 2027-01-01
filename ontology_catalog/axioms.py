@@ -10,7 +10,8 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 
-from .evidence import MAX_RESULT, READER, READER_SHA256, decode, require
+from .evidence import MAX_RESULT, READER, READER_SHA256, decode, require, load
+from .fetch import shown
 
 SOURCE = Path(__file__).with_name("ReadAxioms.java")
 
@@ -37,6 +38,8 @@ def _field(value):
 def payload(directory, documents):
     lines = []
     for index, doc in enumerate(documents):
+        if not doc["syntax"]:
+            continue
         path = directory / str(index) / "document"
         require(path.is_file() and not path.is_symlink() and not path.parent.is_symlink())
         require(path.resolve().parent.parent == directory.resolve())
@@ -44,7 +47,12 @@ def payload(directory, documents):
         require(doc["syntax"] in ("Turtle", "RDF/XML", "OWL/XML"))
         with path.open("rb") as stream:
             require(file_digest(stream, "sha256").hexdigest() == doc["sha256"])
-        lines.append("\t".join([str(path.resolve()), _field(doc["asked"]), _field(doc["answered"]),
+        asked, answered = doc["asked"], doc["answered"]
+        extra = path.parent / "origins.json"
+        if extra.exists():
+            asked, answered = load(extra, 32768)
+            require(shown(asked) == doc["asked"] and shown(answered) == doc["answered"])
+        lines.append("\t".join([str(path.resolve()), _field(asked), _field(answered),
                                  doc["syntax"], doc["sha256"]]))
     return ("\n".join(lines) + "\n").encode()
 
@@ -78,11 +86,20 @@ class StructuralReader:
     def __call__(self, directory, documents):
         check_isolation()
         result = subprocess.run(
-            ["java", "-Xmx1500m", "-XX:-UsePerfData", "-Djava.awt.headless=true",
+            ["java", "-Xmx1500m", "-XX:+ExitOnOutOfMemoryError", "-XX:-UsePerfData", "-Djava.awt.headless=true",
              "-cp", self.classpath, "ReadAxioms"],
             input=payload(directory, documents), cwd=self.workspace.name,
             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=self.environment,
-            timeout=READER["timeout_seconds"], check=True,
+            timeout=READER["timeout_seconds"], check=False,
         )
+        if result.returncode == 3:
+            raise MemoryError
+        require(result.returncode == 0)
         require(0 < len(result.stdout) <= MAX_RESULT)
-        return decode(result.stdout)
+        report = decode(result.stdout)
+        for row in report["documents"]:
+            row["imports"] = sorted(shown(name) for name in row["imports"])
+            for name in ("ontology_iri", "version_iri"):
+                if row[name]:
+                    require(row[name] == shown(row[name]))
+        return report

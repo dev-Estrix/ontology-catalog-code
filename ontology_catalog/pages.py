@@ -1,4 +1,4 @@
-"""Static catalog pages. Only catalog routes become links."""
+"""Static pages with internal links and an optional GitHub submission form."""
 
 from datetime import datetime
 from html import escape
@@ -16,6 +16,10 @@ OUTCOMES = {
 }
 CHANGES = {
     "unchanged": "The checked files match the listed reading.",
+    "address": (
+        "The same bytes came from a different final address. "
+        "Relative identifiers may now point elsewhere. A curator needs to review the change."
+    ),
     "root": "The main file has changed since listing. A curator needs to review the change.",
     "imports": (
         "Only the imports changed. The main file is unchanged. "
@@ -30,7 +34,7 @@ CHANGES = {
 
 def _text(value):
     # Keep untrusted directional controls from changing the order of surrounding text.
-    if re.search(r"\bfile:", str(value), re.I):
+    if re.search(r"\bfile:/", str(value), re.I):
         return "Local reference withheld"
     text = re.sub(r"[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]", "\ufffd", str(value))
     return escape(text)
@@ -115,7 +119,7 @@ def _change(row):
     if code is None:
         return ""
     text = CHANGES[code]
-    if code in ("root", "imports", "unchanged") and row.get("last_successful"):
+    if code in ("root", "imports", "address", "unchanged") and row.get("last_successful"):
         text = f'Last successful check · {_date(row["last_successful"])}<br>{text}'
     return f"<p>{text}</p>"
 
@@ -144,6 +148,8 @@ def _stop_text(stop):
 
 
 def _header_note(data):
+    if data.get("import_note") == "no-header":
+        return "The imported file has no ontology header, as read."
     if data.get("other_headers"):
         return "The file has several ontology headers. The evidence identifies the header used and the others, as read."
     if data.get("syntax") and not data.get("ontology_iri"):
@@ -176,7 +182,7 @@ def _latest(row):
         parts.append("<p>The catalog has no result for this address yet.</p>")
     if row.get("key"):
         parts.append(_change(row))
-        if latest and (latest.get("stop") or row.get("change") in ("root", "imports", "identity")):
+        if latest and (latest.get("stop") or row.get("change") in ("root", "imports", "identity", "address")):
             parts.append("<p>The listed reading stays in place.</p>")
     return "".join(parts) + "</aside>"
 
@@ -206,7 +212,7 @@ def _owl_count(report, count, unit):
     return f"{_value(count)} {unit if count == 1 else unit + 's'}, as read by the {reader}"
 
 
-def _owl_evidence(report, show_examples):
+def _owl_evidence(report, show_examples, document_indices=None):
     overview = [
         _fact("Main file alone", _load(report.get("root_alone"))),
         _fact("With imports", _load(report.get("with_imports"))),
@@ -220,7 +226,12 @@ def _owl_evidence(report, show_examples):
         'Unparsed triples count the RDF statements it left unread.</p>',
         f'<dl>{"".join(overview)}</dl>',
     ]
-    for i, doc in enumerate(report.get("documents", [])):
+    docs = report.get("documents", [])
+    if document_indices is None:
+        document_indices = range(len(docs))
+    for i, doc in zip(document_indices, docs, strict=True):
+        if type(i) is not int or i < 0:
+            raise ValueError("Invalid document index")
         heading = "Main file" if i == 0 else f"Imported file {i}"
         parsed = doc.get("axioms") is not None
         version = doc.get("version_iri")
@@ -253,6 +264,9 @@ def _header_facts(data, show_title):
     note = _header_note(data)
     if note:
         facts.append(_fact("Header", note))
+    if data.get("import_note") == "different-iri":
+        facts.append(_fact("Import", "As read, the imported file declares a different ontology IRI "
+                           "from the IRI in the import statement."))
     if data.get("ontology_iri"):
         facts.append(_fact("Ontology IRI as read", _value(data["ontology_iri"])))
         version = _value(data["version_iri"]) if data.get("version_iri") else "None declared"
@@ -268,6 +282,23 @@ def _header_facts(data, show_title):
     return facts
 
 
+def _response_address(response, field):
+    address = response.get(field)
+    if response.get("query_omitted"):
+        address = address.partition("?")[0] if address else None
+        return f'{_value(address)} · A query was omitted from the recorded address.'
+    return _value(address)
+
+
+def _document_stop(stop):
+    if isinstance(stop, str):
+        return _text(stop)
+    message = _stop_text(stop)
+    if stop.get("code"):
+        message += f'<p>Stop code · <code>{_text(stop["code"])}</code></p>'
+    return message
+
+
 def _evidence(reading, listed):
     facts = []
     if reading.get("documents") or reading.get("ontology_iri"):
@@ -278,7 +309,7 @@ def _evidence(reading, listed):
         facts.append(_fact("Stop code", f'<code>{_text(reading["stop"]["code"])}</code>'))
     body = f'<dl>{"".join(facts)}</dl>' if facts else ""
     if reading.get("owl"):
-        body += _owl_evidence(reading["owl"], listed)
+        body += _owl_evidence(reading["owl"], listed, reading.get("document_indices"))
     for i, doc in enumerate(reading.get("documents", [])):
         heading = f"Document {i + 1}"
         if doc.get("depth") is not None:
@@ -286,12 +317,13 @@ def _evidence(reading, listed):
         items = [_fact("Requested", _value(doc.get("asked")))]
         if doc.get("imported_by"):
             items.append(_fact("Imported by", _value(doc["imported_by"])))
+        if doc.get("stop"):
+            items.append(_fact("Import stopped" if i else "Check stopped", _document_stop(doc["stop"])))
         items.extend(_header_facts(doc, listed))
         for hop in doc.get("hops", []):
-            items.append(_fact("Response", f'{_value(hop.get("address"))} · HTTP {_value(hop.get("status"))}'))
-        if any(hop.get("query_omitted") for hop in doc.get("hops", [])):
-            items.append(_fact("Redirect", "A query was omitted from the recorded address."))
-        items.append(_fact("Answered", _value(doc.get("answered"))))
+            address = _response_address(hop, "address")
+            items.append(_fact("Response", f'{address} · HTTP {_value(hop.get("status"))}'))
+        items.append(_fact("Answered", _response_address(doc, "answered")))
         for label, name in (("HTTP status", "status"), ("Media type", "media_type"),
                             ("Accept header", "accept"), ("Bytes", "bytes"), ("SHA-256", "sha256")):
             if doc.get(name) is not None:
@@ -491,7 +523,20 @@ def _run_summary(run):
     return f'<p class="muted">Latest catalog run · {" · ".join([_date(run), *values])}</p>'
 
 
-def home(rows, run=None):
+def _submission_form(url):
+    if url is None:
+        return "<p>Open a submission issue in the catalog’s GitHub repository.</p>"
+    pattern = (
+        r"https://github\.com/([a-zA-Z0-9]+(?:-[a-zA-Z0-9]+)*)/"
+        r"([a-zA-Z0-9._-]{1,100})/issues/new\?template=add-an-ontology\.yml"
+    )
+    match = re.fullmatch(pattern, url) if isinstance(url, str) else None
+    if not match or len(match[1]) > 39 or match[2] in (".", ".."):
+        raise ValueError("Invalid submission form URL")
+    return f'<p><a href="{escape(url)}">Open the submission form on GitHub</a></p>'
+
+
+def home(rows, run=None, submit_url=None):
     listings, practice = [], []
     for row in rows:
         if row.get("key") and row.get("duplicate_of") is None:
@@ -524,8 +569,9 @@ def home(rows, run=None):
 {examples}
 <section class="notice" id="submit">
   <h2>Submit an ontology</h2>
-  <p>Open a submission issue in the catalog’s GitHub repository. Enter the address of the ontology file once.
-  Keep the issue number as your reference. If the ontology is listed, this link still leads to it.</p>
+  {_submission_form(submit_url)}
+  <p>Enter the public address of the ontology file once. Leave out passwords and access tokens.
+  Keep the GitHub issue number to follow the check.</p>
 </section>"""
     return _frame("Browse", "", body, "Catalog")
 
@@ -549,8 +595,20 @@ def about():
 </section>
 <section class="flow">
   <h2>How far the checks go</h2>
-  <p>Under the draft standard <cite>The File Decides</cite>, a claim needs to be traceable to the files read.
-  The catalog gives the source address, the identifiers stated in the file and the limits of the check where available.</p>
+  <p>The catalog ties each claim to the files it read. It never edits a file.
+  “As read” means the claim describes what the reader found in those particular files at that time.</p>
+  <p>For each request, the evidence shows the address requested, any recorded redirects,
+  the address that answered and the HTTP response code where available. For a file it received,
+  the catalog records the byte count and SHA-256 digest. It marks any query it omitted from a recorded address.</p>
+  <dl>
+    <dt>Complete as read</dt>
+    <dd>Both readers read the main file and its imports. See the evidence for limits on what each reader understood.</dd>
+    <dt>Incomplete as read</dt>
+    <dd>The catalog has some evidence but could not finish all the checks. The record explains what is missing.</dd>
+    <dt>Stopped</dt>
+    <dd>A reading was refused or the catalog encountered an error. The record gives the reason and a next step.</dd>
+  </dl>
+  <p>“Header only” means the catalog checked the header and has yet to check the axioms.</p>
   <p>OWL 2 expects one ontology header in an RDF document. When a file has none or has several,
   the catalog reports what it found as read. Where several remain after excluding imports,
   the reader chooses by address, then version identifier, then number of statements, then identifier order.</p>
@@ -558,7 +616,7 @@ def about():
   can limit that reading. The evidence shows available counts and up to twenty examples per group
   from the listed reading. A missing count leaves that question open.</p>
   <p>A header alone cannot establish that every import was read, that every axiom was understood
-  or that the ontology is consistent. The catalog makes no claim of conformance to the standard.</p>
+  or that the ontology is consistent. The catalog makes no claim of conformance.</p>
 </section>
 <section class="flow">
   <h2>What is still missing</h2>

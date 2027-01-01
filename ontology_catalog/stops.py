@@ -1,5 +1,7 @@
 """Public explanations. Keep untrusted error messages out of the output."""
 
+from .fetch import WORDS
+
 # Each entry contains the observed cause, the next action and the responsible role.
 _PUBLISHER = "The publisher can make this change."
 _SUBMITTER = "The submitter can correct the address."
@@ -34,7 +36,7 @@ _STOPS = {
         "The axiom reader reached its memory limit.",
         "Review the reader’s memory limit.", _MAINTAINER),
     "host-not-found": (
-        "The host name did not resolve.", "Check the spelling or try again later.", _SUBMITTER),
+        "The catalog could not obtain a network address for this host name.", "Check the host name and try again later.", _MAINTAINER),
     "host-not-public": (
         "The host did not resolve exclusively to public addresses.",
         "Give the address of a publicly accessible copy.", _SUBMITTER),
@@ -45,9 +47,9 @@ _STOPS = {
         "The secure connection could not be established.",
         "Check the server certificate and secure connection settings.", _PUBLISHER),
     "timed-out": (
-        "The request exceeded the time limit.", "Try the check again when the server responds.", _MAINTAINER),
+        "The catalog ran out of time before it received the file.", "Repeat the check later or review the time limit.", _MAINTAINER),
     "redirect-limit": (
-        "The server redirected the request more than five times.",
+        "The server sent more redirects than the catalog allows.",
         "Shorten the redirect chain or correct a redirect loop.", _PUBLISHER),
     "redirect-not-accepted": (
         "A redirect led to an address that this service cannot use.",
@@ -61,18 +63,24 @@ _STOPS = {
     "too-large": (
         "The document exceeded the size limit.", "Review the file size and the catalog limit.", _MAINTAINER),
     "answer-not-read": (
-        "The server’s answer was missing, malformed or compressed.",
+        "The server’s answer was missing, incomplete or in a form the catalog cannot read.",
         "Return a complete HTTP response with an uncompressed document.", _PUBLISHER),
     "body-cut": (
-        "The transfer ended before the full file arrived.",
+        "The catalog could not confirm that the entire file arrived.",
         "Check that the server sends the entire file and retry.", _PUBLISHER),
     "empty-body": (
         "The server sent an empty document.", "Serve an ontology file at this address.", _PUBLISHER),
     "web-page": (
         "The server returned a web page.", "Submit the direct address of the ontology file.", _SUBMITTER),
+    "identity-query": (
+        "Resolving an identifier would put a URL query in the public record.",
+        "Use a stable ontology identifier without a query.", _PUBLISHER),
+    "import-query": (
+        "The catalog cannot distinguish these imports without exposing their URL queries.",
+        "Provide distinct import addresses that do not need a query.", _PUBLISHER),
     "unsupported-syntax": (
         "The catalog could not identify a supported format.",
-        "Check whether a Turtle, RDF/XML or OWL/XML edition is available.", _SUBMITTER),
+        "The catalog can check Turtle, RDF/XML and OWL/XML. Review support for this format.", _MAINTAINER),
     "remote-context": (
         "The JSON-LD file refers to a context outside the file. The reader did not request it.",
         "Provide a Turtle, RDF/XML or OWL/XML edition.", _PUBLISHER),
@@ -140,13 +148,167 @@ _STOPS = {
 }
 
 
-def explain(code, *, imported=False, status=None):
+# The same rules apply to submitted addresses and redirect destinations, except
+# that redirects may include a query. Only the fixed words select public text.
+_ADDRESS = {
+    "too-long": ("is longer than 2,000 characters.", "Give a shorter address."),
+    "host-not-ascii": (
+        "uses characters outside ASCII in the host name or address prefix.",
+        "Write the host name in its ASCII form and use HTTP or HTTPS."),
+    "character": (
+        "contains an unsupported character, an invalid escape or more than one # sign.",
+        "Check the punctuation and encode special characters, such as spaces, in percent form."),
+    "not-absolute": ("is incomplete.", "Give the full address, starting with https:// or http://."),
+    "scheme": ("uses a protocol the catalog cannot request.", "Use HTTPS or HTTP."),
+    "user-name": ("includes a field for user credentials.", "Use an address without a user name or password."),
+    "host-name": (
+        "lacks a public host name in a form the catalog accepts.",
+        "Give the host’s full public name rather than a number or a local name."),
+    "port": ("specifies an unsupported port.", "Use the standard port for HTTP or HTTPS."),
+    "query": ("includes a query.", "Give the direct address of the file without a query."),
+}
+
+_NETWORK = {
+    "unspecified": "an address in a range for unspecified hosts",
+    "loopback": "a loopback address that points back to the requesting computer",
+    "private": "a private network address",
+    "shared": "an address reserved for shared network use",
+    "link-local": "an address usable only on the local network link",
+    "multicast": "a multicast address that can identify a group of hosts",
+    "platform": "an address reserved for the hosting platform",
+    "reserved": "an address outside the ranges the catalog treats as public",
+}
+
+_DETAILS = {
+    ("host-not-found", "no-address"): (
+        "The host name lookup returned no network address.",
+        "Check the spelling of the host name.", _SUBMITTER),
+    ("host-not-found", "lookup-failed"): (
+        "The host name lookup failed. The problem could be on either side.",
+        "Repeat the check later.", _MAINTAINER),
+    ("connect-failed", "refused"): (
+        "The catalog received a refusal when it tried to connect.",
+        "Check that the server accepts connections at this address.", _PUBLISHER),
+    ("connect-failed", "reset"): (
+        "The connection broke while the catalog was trying to connect.",
+        "Repeat the check and investigate the network if it happens again.", _MAINTAINER),
+    ("connect-failed", "no-answer"): (
+        "The catalog received no answer to its connection attempt in time.",
+        "Repeat the check later and check whether the host is reachable.", _MAINTAINER),
+    ("connect-failed", "only-ipv6"): (
+        "The host offered only IPv6 addresses, and the catalog could not reach any of them.",
+        "Check whether the catalog has IPv6 access or use a copy available over IPv4.", _MAINTAINER),
+    ("connect-failed", "unreachable"): (
+        "The catalog found no route to the server. The problem could be on either side.",
+        "Repeat the check later.", _MAINTAINER),
+    ("connect-failed", "other"): (
+        "A network error prevented the connection. The catalog could not identify the cause.",
+        "Repeat the check and investigate the connection if it happens again.", _MAINTAINER),
+    ("tls-failed", "expired"): (
+        "The server presented an expired certificate.", "Renew the expired certificate.", _PUBLISHER),
+    ("tls-failed", "not-yet-valid"): (
+        "The server presented a certificate whose validity period has yet to begin.",
+        "Check the dates on the certificate.", _PUBLISHER),
+    ("tls-failed", "other-name"): (
+        "The server’s certificate does not cover this host name.",
+        "Install a certificate that names this host.", _PUBLISHER),
+    ("tls-failed", "unknown-issuer"): (
+        "The catalog could not trace the server’s certificate to a trusted authority.",
+        "Check that the server sends the full certificate chain.", _PUBLISHER),
+    ("tls-failed", "certificate"): (
+        "The catalog could not verify the server’s certificate.",
+        "Check the certificate and the chain of authorities that issued it.", _PUBLISHER),
+    ("tls-failed", "no-agreement"): (
+        "The server and the catalog could not agree on a secure connection.",
+        "Check that the server supports current TLS settings.", _PUBLISHER),
+    ("tls-failed", "connection-lost"): (
+        "The connection ended while the catalog was securing it.",
+        "Repeat the check and inspect the server if it happens again.", _PUBLISHER),
+    ("timed-out", "one-document"): (
+        "This file did not arrive within the catalog’s time limit for one file.",
+        "Repeat the check later or review the time limit for a file.", _MAINTAINER),
+    ("timed-out", "whole-listing"): (
+        "The time for the whole listing ran out before the catalog had this file.",
+        "Repeat the check or review the number of imports and the time limit.", _MAINTAINER),
+    ("answer-not-read", "no-answer"): (
+        "The connection ended before the catalog received an HTTP response.",
+        "Repeat the check and inspect the server if it happens again.", _PUBLISHER),
+    ("answer-not-read", "cut-head"): (
+        "The response ended before the catalog received all the HTTP headers.",
+        "Check that the server sends the complete response headers.", _PUBLISHER),
+    ("answer-not-read", "head-too-large"): (
+        "The HTTP status and header lines exceeded the catalog’s size limit.",
+        "Reduce the size of the response headers.", _PUBLISHER),
+    ("answer-not-read", "status-line"): (
+        "The catalog could not read the HTTP status line.",
+        "Check that the server returns a valid HTTP/1.1 status line.", _PUBLISHER),
+    ("answer-not-read", "header-line"): (
+        "The catalog could not read an HTTP header line.",
+        "Check the names and formatting of the response headers.", _PUBLISHER),
+    ("answer-not-read", "interim-answer"): (
+        "The server requested a protocol change or sent too many preliminary responses.",
+        "Send a final HTTP response without switching protocols.", _PUBLISHER),
+    ("answer-not-read", "content-coding"): (
+        "The server specified an encoding the catalog cannot read for an uncompressed request.",
+        "Serve the file uncompressed without a Content-Encoding header.", _PUBLISHER),
+    ("answer-not-read", "transfer-coding"): (
+        "The server specified an unsupported or ambiguous way to transfer the file.",
+        "Check Transfer-Encoding and avoid sending it together with Content-Length.", _PUBLISHER),
+    ("answer-not-read", "length"): (
+        "The catalog could not read a single file size from the Content-Length headers.",
+        "Send one Content-Length header with the number of bytes.", _PUBLISHER),
+    ("answer-not-read", "chunk"): (
+        "The catalog could not read the boundaries between blocks of the HTTP response.",
+        "Check the sizes and separators in the chunked transfer.", _PUBLISHER),
+    ("redirect-not-accepted", "location-header"): (
+        "The server announced a redirect without giving exactly one destination.",
+        "Send one Location header with the destination address.", _PUBLISHER),
+    ("redirect-not-accepted", "https-to-http"): (
+        "The server redirected a secure request to an address without encryption.",
+        "Redirect to an HTTPS address.", _PUBLISHER),
+    ("body-cut", "shorter-than-stated"): (
+        "The catalog received fewer bytes than the server’s Content-Length stated.",
+        "Check the stated length and confirm that the server sends the whole file.", _PUBLISHER),
+    ("body-cut", "no-last-chunk"): (
+        "The transfer ended before the catalog received the final block marker.",
+        "Check that the server sends every block and the final zero-length block.", _PUBLISHER),
+    ("body-cut", "end-not-shown"): (
+        "The catalog could not tell whether the connection closed at the end of the file.",
+        "Send a Content-Length header or use HTTPS with a confirmed end to the transfer.", _PUBLISHER),
+}
+
+
+def explain(code, *, imported=False, status=None, detail=None):
+    """Explain a known stop without copying server text or private diagnostics."""
     cause, remedy, actor = _STOPS[code]
     what = "an imported file" if imported else "the submitted file"
-    if code == "status-not-200" and type(status) is int and 100 <= status <= 599:
+    if type(detail) is dict and code in WORDS:
+        field, allowed = WORDS[code]
+        word = detail.get(field)
+        if type(word) is str and word in allowed:
+            if code in ("address-not-accepted", "redirect-not-accepted") and word in _ADDRESS:
+                prefix = "The redirect destination" if code == "redirect-not-accepted" else "The address"
+                problem, remedy = _ADDRESS[word]
+                cause = f"{prefix} {problem}"
+            elif code == "host-not-public":
+                cause = f"The host name lookup returned {_NETWORK[word]}."
+            else:
+                cause, remedy, actor = _DETAILS[code, word]
+    if code == "status-not-200" and type(status) is int and 200 < status <= 599 and status != 429:
         cause = f"The server returned HTTP {status} for this file."
+    if code == "too-many-requests" and type(detail) is dict and "retry_after_seconds" in detail:
+        seconds = detail["retry_after_seconds"]
+        if seconds is None:
+            cause = "The server asked for fewer requests (HTTP 429) and gave no waiting time the catalog could read."
+            remedy = "Wait before checking this host again."
+        elif type(seconds) is int and 0 <= seconds <= 253402300799:
+            unit = "second" if seconds == 1 else "seconds"
+            remedy = f"Allow at least {seconds} {unit} from the response before checking this host again."
     if imported and actor == _SUBMITTER:
         actor = _PUBLISHER
-        remedy = "Check the import address in the file that declares it."
+        if code in ("address-not-accepted", "host-not-found", "host-not-public"):
+            remedy = "Check the import declaration. " + remedy
+        else:
+            remedy = "Check the import address in the file that declares it."
     return dict(code=code, where=f"The check stopped while examining {what}.",
                 cause=cause, remedy=remedy, actor=actor)

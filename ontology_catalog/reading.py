@@ -4,12 +4,15 @@ from collections import deque
 from datetime import UTC, datetime
 from hashlib import file_digest, sha256
 import json
+import os
+import re
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from time import monotonic
 from urllib.parse import urlsplit
 
 from .stops import explain
+from .fetch import shown, WORDS
 
 ACCEPT = "application/rdf+xml, text/turtle, application/owl+xml, application/xml;q=0.8, */*;q=0.1"
 MAX_DOCUMENTS = 100
@@ -19,7 +22,16 @@ MAX_REDIRECTS = 5
 TIMEOUT = 60
 MAX_TOTAL = 1024 * 1024 * 1024
 MAX_SECONDS = 300
-USER_AGENT = "OntologyCatalog/1 (+https://github.com/NCOR-Organization/ontology-catalog/issues)"
+def repository():
+    value = os.getenv("GITHUB_REPOSITORY", "")
+    if re.fullmatch(r"[A-Za-z0-9-]+/[A-Za-z0-9_.-]+", value):
+        return "https://github.com/" + value
+    return None
+
+
+def user_agent():
+    home = repository()
+    return f"OntologyCatalog/1 (+{home}/issues)" if home else "OntologyCatalog/1 (offline tests)"
 
 
 def target(address):
@@ -31,6 +43,8 @@ class Budget:
         self.remaining = MAX_TOTAL
         self.deadline = monotonic() + MAX_SECONDS
         self.blocked = blocked if blocked is not None else {}
+
+        self.base = None
 
     def limit(self, address):
         if urlsplit(address).hostname in self.blocked:
@@ -85,26 +99,22 @@ def _receive(address, folder, transport, budget=None):
     # Files live in a fresh directory per document. Paths never enter a reading.
     folder.mkdir(mode=0o700)
     response = transport.fetch(
-        address, accept=ACCEPT, user_agent=USER_AGENT, max_redirects=MAX_REDIRECTS,
+        address, accept=ACCEPT, user_agent=user_agent(), max_redirects=MAX_REDIRECTS,
         max_bytes=min(MAX_BYTES, budget.remaining),
-        timeout_seconds=max(1, min(TIMEOUT, int(budget.deadline - monotonic()))),
+        timeout_seconds=TIMEOUT, seconds_left=budget.deadline - monotonic(),
         out_dir=folder,
     )
-    if response["asked"] != address:
+    if response["asked"] != shown(address):
         raise ValueError("Unexpected transfer")
     document = {field: response[field] for field in (
         "asked", "started", "finished", "answered", "status", "media_type", "bytes", "sha256", "etag", "last_modified"
     )}
     document["hops"] = [{key: hop[key] for key in ("address", "scheme", "status", "location")}
                         for hop in response["hops"]]
-    for hop in document["hops"]:
-        for key in ("address", "location"):
-            if hop[key] and "?" in hop[key]:
-                hop[key] = hop[key].partition("?")[0]
-                hop["query_omitted"] = True
-    if document["answered"] and "?" in document["answered"]:
-        document["answered"] = document["answered"].partition("?")[0]
-        document["hops"][-1]["query_omitted"] = True
+    document["query_omitted"] = response.get("query_omitted", False)
+    for hop, original in zip(document["hops"], response["hops"]):
+        if original.get("query_omitted"):
+            hop["query_omitted"] = True
     for field in ("etag", "last_modified"):
         value = document[field]
         if value is not None and (len(value) > 2048 or not value.isprintable()):
@@ -119,6 +129,11 @@ def _receive(address, folder, transport, budget=None):
     if response["outcome"] == "stopped":
         stop = response["stop"]
         document["stage"] = stop["stage"]
+        if stop["code"] in WORDS:
+            field, allowed = WORDS[stop["code"]]
+            detail = stop["detail"].get(field)
+            if detail in allowed:
+                document["detail"] = {field: detail}
         delay = stop.get("detail", {}).get("retry_after_seconds")
         if type(delay) is int and delay >= 0:
             document["retry_after_seconds"] = delay
@@ -128,7 +143,7 @@ def _receive(address, folder, transport, budget=None):
 
     path = Path(response["body_path"])
     if (response["outcome"] != "received" or response["status"] != 200 or response["stop"]
-            or transport.check_address(document["answered"]) is not None
+            or transport.check_address(document["answered"], submitted=False) is not None
             or path.is_symlink() or path.resolve(strict=True).parent != folder.resolve()
             or not path.is_file() or path.stat().st_size != response["bytes"]
             or response["bytes"] > min(MAX_BYTES, budget.remaining)):
@@ -136,7 +151,13 @@ def _receive(address, folder, transport, budget=None):
     with path.open("rb") as stream:
         if file_digest(stream, "sha256").hexdigest() != document["sha256"]:
             raise ValueError("File differs from transfer")
-    budget.remaining -= document['bytes']
+    budget.base = response.get("base") or document["answered"]
+    if shown(budget.base) != document["answered"]:
+        raise ValueError("Inconsistent response base")
+    if budget.base != document["answered"] or address != document["asked"]:
+        # Temporary inputs for the second reader, removed along with the body.
+        (folder / "origins.json").write_text(json.dumps([address, budget.base]), encoding="utf-8")
+    budget.remaining -= document["bytes"]
     return document, path, None
 
 
@@ -152,17 +173,19 @@ def collect(address, folder, transport, budget=None):
     documents = []
     queue = deque([(address, 0, None)])
     seen = {address}
+    omitted = {}
+    reason = None
 
-    def stopped(code, status=None):
+    def stopped(code, status=None, detail=None):
         return reading(documents, reader=reader,
-                       stop=explain(code, imported=depth > 0, status=status))
+                       stop=explain(code, imported=depth > 0, status=status, detail=detail))
 
     while queue:
         url, depth, parent = queue.popleft()
         limit = budget.limit(url)
         if limit:
             return stopped(limit)
-        if "?" in url or transport.check_address(url) is not None:
+        if transport.check_address(url, submitted=depth == 0) is not None:
             return stopped("address-not-accepted")
         document, path, code = _receive(url, folder / str(len(documents)), transport, budget)
         if path is not None:
@@ -170,25 +193,44 @@ def collect(address, folder, transport, budget=None):
         document.update(depth=depth, imported_by=parent)
         documents.append(document)
         if code:
-            return stopped(code, document["status"])
+            detail = document.get("detail")
+            if code == "too-many-requests":
+                detail = {"retry_after_seconds": document.get("retry_after_seconds")}
+            document["stop"] = explain(code, imported=depth > 0, status=document["status"], detail=detail)
+            reason = reason or document["stop"]
+            continue
         try:
-            document.update(isolated_header(path, document["answered"], asked=url, digest=document["sha256"],
-                                            seconds=max(1, min(30, int(budget.deadline - monotonic())))))
-            if document["title"] and (len(document["title"]) > 4096 or "file:" in document["title"].lower()):
+            header = isolated_header(path, budget.base, asked=url, digest=document["sha256"],
+                                     seconds=max(1, min(30, int(budget.deadline - monotonic()))))
+            names = [header["ontology_iri"], header["version_iri"], *header["other_headers"]]
+            if any(iri and iri != shown(iri) for iri in names):
+                raise HeaderError("identity-query")
+            requested = header["imports"]
+            aliases = [shown(iri) for iri in requested]
+            if len(set(aliases)) != len(requested) or aliases != sorted(aliases):
+                raise HeaderError("import-query")
+            for name in requested:
+                clean = target(shown(name))
+                if omitted.setdefault(clean, target(name)) != target(name):
+                    raise HeaderError("import-query")
+            document.update(header, imports=aliases)
+            if document["title"] and (len(document["title"]) > 4096 or "file:/" in document["title"].lower()):
                 document.update(title=None, title_property=None)
         except HeaderError as error:
-            return stopped(error.code)
-        if depth and url not in {target(n) for n in (document["ontology_iri"], document["version_iri"]) if n}:
-            return stopped("import-identity")
-        for iri in document["imports"]:
+            document["stop"] = explain(error.code, imported=depth > 0)
+            reason = reason or document["stop"]
+            continue
+        if depth and shown(url) not in {target(n) for n in (document["ontology_iri"], document["version_iri"]) if n}:
+            document["import_note"] = "different-iri" if document["ontology_iri"] else "no-header"
+        for iri in requested:
             dependency = target(iri)
             if dependency in seen:
                 continue
             if depth >= MAX_DEPTH or len(seen) >= MAX_DOCUMENTS:
                 return reading(documents, reader=reader, stop=explain("import-limit", imported=True))
             seen.add(dependency)
-            queue.append((dependency, depth + 1, url))
-    return reading(documents, reader=reader)
+            queue.append((dependency, depth + 1, shown(url)))
+    return reading(documents, reader=reader, stop=reason)
 
 
 def inspect(address, transport):

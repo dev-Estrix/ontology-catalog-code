@@ -25,7 +25,14 @@ def answer(documents):
 
 def simulated_reader(directory, documents):
     axioms.payload(directory, documents)
-    return answer(documents)
+    documents = [d for d in documents if d["syntax"]]
+    report = answer(documents)
+    supplied = {d["asked"] for d in documents}
+    if any(iri.partition("#")[0] not in supplied for d in documents for iri in d["imports"]):
+        report.update(with_imports=False, closure_axioms=None, code="axiom-scope")
+        for doc in report["documents"]:
+            doc.update(undeclared_annotations=None)
+    return report
 
 
 class EvidenceTests(TestCase):

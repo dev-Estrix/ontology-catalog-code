@@ -25,10 +25,47 @@ def parse(argv):
     intake.add_argument("--address", required=True)
     intake.add_argument("--data", type=Path, required=True)
     intake.add_argument("--out", type=Path)
+    for command in ("plan", "accept"):
+        mode = commands.add_parser(command).add_subparsers(dest="kind", required=True)
+        for kind in ("intake", "check"):
+            job = mode.add_parser(kind)
+            job.add_argument("--records", type=Path, required=True)
+            job.add_argument("--data", type=Path, required=True)
+            if command == "plan":
+                job.add_argument("--out", type=Path, required=True)
+            else:
+                job.add_argument("--from", type=Path, required=True, dest="results")
+            if kind == "intake":
+                job.add_argument("--number", type=int, required=True)
+                job.add_argument("--body-file", type=Path, required=True)
+                job.add_argument("--open-by-account", type=int, required=True)
+                if command == "accept":
+                    job.add_argument("--comment", type=Path, required=True)
+            else:
+                job.add_argument("--only", default="")
+    fetch = commands.add_parser("fetch")
+    fetch.add_argument("--job", type=Path, required=True)
+    fetch.add_argument("--work", type=Path, required=True)
+    read = commands.add_parser("read")
+    read.add_argument("--work", type=Path, required=True)
+    read.add_argument("--robot", type=Path, required=True)
+    approve = commands.add_parser("approve")
+    approve.add_argument("--body-file", type=Path, required=True)
+    approve.add_argument("--number", type=int, required=True)
+    approve.add_argument("--records", type=Path, required=True)
+    approve.add_argument("--data", type=Path, required=True)
+    approve.add_argument("--comment", type=Path, required=True)
+    approve.add_argument("--listed", type=Path, required=True)
+    check = commands.add_parser("check")
+    check.add_argument("--data", type=Path, required=True)
+    check.add_argument("--records", type=Path, required=True)
+    check.add_argument("--only", default="")
+    check.add_argument("--robot", type=Path, required=True)
     build = commands.add_parser("build", help="Build a fresh static site")
     build.add_argument("--records", type=Path, required=True)
     build.add_argument("--data", type=Path, required=True)
     build.add_argument("--out", type=Path, required=True)
+    build.add_argument("--base-url", default="")
     check = commands.add_parser("selfcheck", help="Screen source files for accidental disclosures")
     check.add_argument("target", choices=("tree",))
     check.add_argument("directory", type=Path)
@@ -47,12 +84,52 @@ def run(args, transport):
             "tests": result.testsRun, "failures": len(result.failures), "errors": len(result.errors)
         }
     if args.command == "build":
-        return 0, catalog.build(args.data, args.out)
+        return 0, catalog.build(args.data, args.out, records=args.records, base_url=args.base_url)
+    if args.command == "plan":
+        from .jobs import plan
+        from .files import save
+        count = getattr(args, "open_by_account", 0)
+        if count < 0:
+            raise ValueError("Invalid count")
+        job = plan(args, over=count > 25)
+        save(args.out, job)
+        return 0, {"kind": job["kind"], "items": len(job["items"])}
+    if args.command == "approve":
+        from .jobs import form
+        from .register import approve
+        return 0, approve(args.number, form(args.body_file), args.records, args.data, args.comment, args.listed)
+    if args.command == "accept":
+        from .accept import accept
+        return 0, accept(args)
+    if args.command == "read":
+        from .process import read
+        return 0, read(args.work, args.robot)
+    if args.command == "check":
+        from .axioms import check_isolation
+        check_isolation()
     if transport is None:
+        from .reading import repository
+        if sys.platform != "linux" or os.getenv("GITHUB_ACTIONS") != "true" or not repository():
+            return 1, {"error": "hosted-transport-required"}
         try:
             from . import fetch as transport
         except ImportError:
             return 1, {"error": "transport-unavailable"}
+    if args.command == "fetch":
+        from .evidence import load
+        from .process import fetch
+        return 0, fetch(load(args.job), args.work, transport)
+    if args.command == "check":
+        from tempfile import TemporaryDirectory
+        from .accept import accept
+        from .jobs import check_plan
+        from .process import fetch, read
+        with TemporaryDirectory() as directory:
+            work = Path(directory) / "work"
+            fetch(check_plan(args.records, args.data, args.only), work, transport)
+            read(work, args.robot)
+            args.kind, args.results = "check", work / "out"
+            return 0, accept(args)
     row = catalog.intake(args.number, args.address, args.data, transport)
     if args.out:
         catalog.build(args.data, args.out)

@@ -388,6 +388,9 @@ def read_header(path: Path, base: str, asked: str | None = None) -> dict:
                 raise HeaderError("unsupported-syntax") from None
         else:
             raise HeaderError("unsupported-syntax")
+    first = re.sub(rb"^(?:#[^\r\n]*(?:\r?\n|\r)\s*)+", b"", lead)
+    if re.match(rb"(?:Prefix\s*\(|Ontology\s*\(|Prefix:|Ontology:|format-version:|\[Term\])", first):
+        raise HeaderError("unsupported-syntax")
     if lead.startswith(b"@context"):
         raise HeaderError("unsupported-syntax")
     base = _iri(base)

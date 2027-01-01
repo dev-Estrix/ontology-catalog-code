@@ -31,8 +31,10 @@ def project(listed, last_successful, latest):
 
     root, *imports = files(listed)
     new_root, *new_imports = files(current)
-    if root != new_root or listed["version_iri"] != current["version_iri"]:
+    if root[2] != new_root[2] or listed["version_iri"] != current["version_iri"]:
         return "root"
+    if root != new_root:
+        return "address"
     return "imports" if sorted(imports) != sorted(new_imports) else "unchanged"
 
 

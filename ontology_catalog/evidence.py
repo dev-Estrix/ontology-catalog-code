@@ -8,6 +8,7 @@ import re
 from .reading import header_settings, reading, target
 from .checks import _iri, validate_documents
 from .stops import explain
+from .fetch import WORDS
 
 READER_SHA256 = "16a73c074f3df359a7338a84b4e0788785fe06117f931bb9796e9619ea776105"
 MAX_RESULT = 16 * 1024 * 1024
@@ -18,7 +19,7 @@ READER = {
 }
 HEADER = header_settings("7.6.0")
 HEADER_STOPS = {
-    "xml-entity-limit", "header-time", "header-memory", "web-page", "empty-body", "xml-doctype", "unsupported-syntax", "parse-failed",
+    "identity-query", "import-query", "xml-entity-limit", "header-time", "header-memory", "web-page", "empty-body", "xml-doctype", "unsupported-syntax", "parse-failed",
     "unnamed-ontology", "missing-header", "multiple-headers", "invalid-version", "remote-context",
     "invalid-import", "invalid-iri",
 }
@@ -153,18 +154,66 @@ def combine(headers, report):
     """Keep file claims apart from process faults and proposed identity decisions."""
     require(headers["outcome"] in ("header-only", "refused"))
     docs = [d for d in headers["documents"] if d["syntax"]]
-    require(docs and docs == headers["documents"][:len(docs)])
+    require(docs and headers["documents"][0]["syntax"])
     code = _compare(report, docs)
     result = dict(headers, readers=[HEADER, READER], owl=report, axioms_checked=True,
-                  outcome="complete")
+                  outcome="complete", document_indices=[
+                      i for i, doc in enumerate(headers["documents"]) if doc["syntax"]])
     if headers["stop"] or code:
         read_some = any(d["axioms"] for d in report["documents"])
-        result.update(outcome="incomplete" if read_some else "refused", stop=headers["stop"] or explain(code))
+        root = report["documents"][0]
+        imported = root["axioms"] is not None and len(docs) > 1 and (
+            code in ("axiom-parse", "axiom-external-xml") or
+            (code == "axiom-unparsed" and not root["unparsed"]) or
+            (code == "axiom-guessed" and not (root["guessed_annotations"] or root["undeclared_annotations"])))
+        result.update(outcome="incomplete" if read_some else "refused",
+                      stop=headers["stop"] or explain(code, imported=imported))
     return result
+
+
+def reader_limit(headers, code):
+    require(code in ("axiom-time", "axiom-memory"))
+    return dict(headers, readers=[HEADER, READER], outcome="refused", stop=explain(code),
+                fingerprint=None, previous_stop=headers["stop"])
 
 
 def fault():
     return reading([], stop=explain("catalog-error"), fault=True)
+
+
+def _document_stop(last):
+    require(type(last.get("stop")) is dict)
+    code = last["stop"]["code"]
+    if code in FETCH_STOPS:
+        require("stage" in last and last["ontology_iri"] is None)
+        stages = {
+            "host-not-found": ("lookup",), "host-not-public": ("lookup",),
+            "connect-failed": ("connect", "request"), "tls-failed": ("tls",),
+            "redirect-limit": ("redirect",), "redirect-not-accepted": ("redirect",),
+            "status-not-200": ("status",), "too-many-requests": ("status",),
+            "too-large": ("body",), "body-cut": ("body",), "answer-not-read": ("request", "body"),
+        }
+        if "detail" in last:
+            require(code in WORDS)
+            field, options = WORDS[code]
+            detail = last["detail"]
+            require(type(detail) is dict and detail.keys() == {field} and detail[field] in options)
+        if code in stages:
+            require(last["stage"] in stages[code])
+        if code == "status-not-200":
+            require(last["status"] not in (None, 200, 429))
+        if code == "too-many-requests":
+            require(last["status"] == 429)
+    elif code in HEADER_STOPS:
+        require(last["status"] == 200 and last["ontology_iri"] is None and "stage" not in last)
+    else:
+        raise ValueError("Unsupported document stop")
+    detail = last.get("detail")
+    if code == "too-many-requests":
+        detail = {"retry_after_seconds": last.get("retry_after_seconds")}
+    reason = explain(code, imported=last["depth"] > 0, status=last["status"], detail=detail)
+    require(reason == last["stop"])
+    return reason
 
 
 def validate(value, address, *, headers_allowed=False):
@@ -174,6 +223,12 @@ def validate(value, address, *, headers_allowed=False):
     stamp = utc(value["checked_at"])
     if value["outcome"] == "error":
         result = fault()
+    elif "previous_stop" in value:
+        require(docs and docs[0]["syntax"] and address)
+        headers = reading(docs, stop=value["previous_stop"], reader=HEADER)
+        headers["checked_at"] = stamp
+        validate(headers, address, headers_allowed=True)
+        result = reader_limit(headers, value["stop"]["code"])
     elif not docs:
         code = value["stop"]["code"]
         require(code in ("address-not-accepted", "address-query", "open-limit", "retry-later", "scope-time", "scope-bytes"))
@@ -189,34 +244,15 @@ def validate(value, address, *, headers_allowed=False):
     else:
         require(address is not None)
         scope = validate_documents(docs, target(address), partial=True)
-        last = docs[-1]
-        code = value["stop"]["code"]
-        imported = len(docs) > 1
-        if code in FETCH_STOPS:
-            require("stage" in last and last["ontology_iri"] is None)
-            stages = {
-                "host-not-found": ("lookup",), "host-not-public": ("lookup",),
-                "connect-failed": ("connect", "request"), "tls-failed": ("tls",),
-                "redirect-limit": ("redirect",), "redirect-not-accepted": ("redirect",),
-                "status-not-200": ("status",), "too-many-requests": ("status",),
-                "too-large": ("body",), "body-cut": ("body",), "answer-not-read": ("request", "body"),
-            }
-            if code in stages:
-                require(last["stage"] in stages[code])
-            if code == "status-not-200":
-                require(last["status"] not in (None, 200, 429))
-            if code == "too-many-requests":
-                require(last["status"] == 429)
-        elif code in HEADER_STOPS:
-            require(last["status"] == 200 and last["ontology_iri"] is None and "stage" not in last)
-        elif code == "import-identity":
-            require(imported and last["syntax"] and last["asked"] not in {
-                target(v) for v in (last["ontology_iri"], last["version_iri"]) if v})
+        reasons = [_document_stop(doc) for doc in docs if not doc["syntax"]]
+        if scope == "complete":
+            require(reasons)
+            reason = reasons[0]
         else:
-            require(code in ("import-limit", "address-not-accepted", "retry-later", "scope-bytes", "scope-time"))
-            require(scope == ("limit" if code == "import-limit" else "pending"))
-            imported = True
-        reason = explain(code, imported=imported, status=last["status"])
+            code = value["stop"]["code"]
+            require(code == "import-limit" if scope == "limit" else
+                    code in ("address-not-accepted", "retry-later", "scope-bytes", "scope-time"))
+            reason = explain(code, imported=True)
         result = reading(docs, stop=reason, reader=HEADER)
         if "owl" in value:
             result = combine(result, value["owl"])

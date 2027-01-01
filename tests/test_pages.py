@@ -345,8 +345,123 @@ class PageTests(unittest.TestCase):
     def test_about_covers_what_remains_outside_the_checks(self):
         text = Markup(pages.about()).text
         for phrase in ("family information", "classification", "reasoning", "no claim of conformance",
-                       "one ontology header", "Guessed declarations", "term search", "comparisons"):
+                       "one ontology header", "Guessed declarations", "term search", "comparisons",
+                       "The catalog ties each claim to the files it read", "It never edits a file",
+                       "“As read” means", "HTTP response code", "SHA-256 digest",
+                       "Complete as read", "Incomplete as read", "Stopped", "Header only"):
             self.assertIn(phrase, text)
+
+    def test_identical_bytes_at_a_new_final_address_keep_the_listed_reading(self):
+        item = row()
+        second = reading(2, item["listed"]["version_iri"])
+        second["documents"][0]["answered"] = "https://example.org/new/trees.ttl"
+        item.update(change="address", latest=second, last_successful=second)
+        for html in (pages.home([item]), pages.submission(item), pages.listing(item)):
+            text = Markup(html).text
+            self.assertIn("same bytes came from a different final address", text)
+            self.assertIn("Last successful check · 2026-01-02", text)
+            self.assertNotIn("The main file has changed", text)
+        text = Markup(pages.listing(item)).text
+        self.assertIn("The listed reading stays in place.", text)
+        self.assertIn("https://example.org/new/trees.ttl", text)
+        self.assertIn("https://example.org/trees.ttl", text)
+
+    def test_each_import_stop_stays_with_its_own_document(self):
+        item = row()
+        check = reading(2, None, "incomplete")
+        item.update(latest=check)
+        check["documents"].extend([
+            {"asked": "https://example.org/seeds", "depth": 1, "stop": failure()},
+            {"asked": "https://example.org/soil", "depth": 1, "stop": "No response <yet>."},
+        ])
+        page = Markup(pages.listing(item))
+        first, rest = page.text.split("Imported file 1 Requested", 1)[1].split("Imported file 2 Requested", 1)
+        for fact in failure().values():
+            self.assertIn(fact, first)
+            self.assertNotIn(fact, rest)
+        self.assertIn("Import stopped No response <yet>.", rest)
+        self.assertNotIn("yet", page.tags)
+
+    def test_each_query_omission_is_attached_to_its_response(self):
+        item = row()
+        item["latest"] = reading(2, None)
+        item["latest"]["documents"][0].update(
+            hops=[
+                {"address": "https://example.org/a?secret", "query_omitted": True, "status": 301},
+                {"address": "https://example.org/b", "query_omitted": False, "status": 302},
+            ],
+            answered="https://example.org/c?secret", query_omitted=True,
+        )
+        text = Markup(pages.listing(item)).text
+        note = "A query was omitted from the recorded address."
+        self.assertEqual(text.count(note), 2)
+        self.assertIn(f"Response https://example.org/a · {note} · HTTP 301", text)
+        self.assertIn("Response https://example.org/b · HTTP 302", text)
+        self.assertIn(f"Answered https://example.org/c · {note}", text)
+        self.assertNotIn("secret", text)
+
+    def test_import_notes_distinguish_absence_from_another_identifier(self):
+        item = row()
+        item["latest"] = reading(2, None)
+        item["latest"]["documents"].extend([
+            {"asked": "https://example.org/seeds", "depth": 1, "import_note": "no-header"},
+            {"asked": "https://example.org/soil", "depth": 1, "import_note": "different-iri",
+             "ontology_iri": "https://example.org/earth"},
+        ])
+        text = Markup(pages.submission(item)).text
+        first, rest = text.split("Imported file 1 Requested", 1)[1].split("Imported file 2 Requested", 1)
+        self.assertIn("no ontology header, as read", first)
+        self.assertNotIn("no ontology header", rest)
+        self.assertIn("different ontology IRI", rest)
+        self.assertIn("Ontology IRI as read https://example.org/earth", rest)
+
+    def test_owl_document_numbers_allow_a_gap_in_the_load(self):
+        item = row()
+        check = reading(2, None, "incomplete")
+        item.update(latest=check)
+        check["documents"].extend([
+            {"asked": "https://example.org/seeds", "depth": 1, "stop": failure()},
+            {"asked": "https://example.org/soil", "depth": 1},
+        ])
+        check.update(document_indices=[0, 2], owl={"documents": [
+            {"ontology_iri": "https://example.org/trees", "axioms": 8},
+            {"ontology_iri": "https://example.org/soil", "axioms": 3},
+        ]})
+        text = Markup(pages.listing(item)).text
+        self.assertIn("OWL API · Imported file 2 Ontology IRI https://example.org/soil", text)
+        self.assertNotIn("OWL API · Imported file 1", text)
+        for indices in ([0], [0, 1, 2], [0, "2"], [0, -1]):
+            check["document_indices"] = indices
+            with self.assertRaises(ValueError):
+                pages.listing(item)
+
+    def test_local_references_are_hidden_without_losing_ordinary_titles(self):
+        item = row()
+        item.update(name="File: core terms")
+        item["listed"]["imports"] = ["file:/local-mark", "FILE:///another-mark"]
+        text = Markup(pages.listing(item)).text
+        self.assertIn(item["name"], text)
+        self.assertIn("Local reference withheld", text)
+        self.assertNotIn("local-mark", text)
+        self.assertNotIn("another-mark", text)
+
+    def test_only_the_configured_github_submission_form_can_be_linked(self):
+        url = "https://github.com/example-org/Example_Catalog.v1/issues/new?template=add-an-ontology.yml"
+        page = Markup(pages.home([], submit_url=url))
+        self.assertEqual([link for link in page.links if urlsplit(link).scheme], [url])
+        self.assertIn("Open the submission form on GitHub", page.text)
+        self.assertNotIn(url, pages.home([]))
+        for bad in (
+            url.replace("https:", "http:"), url.replace("github.com", "github.com.example.org"),
+            url.replace("github.com", "name@github.com"), url.replace("example-org", ".."),
+            url.replace("Example_Catalog.v1", "."), url.replace("Example_Catalog.v1", "%2e%2e"),
+            url.replace("example-org", "org/a"), url.replace("issues/new", "other"),
+            url.replace("add-an-ontology", "other"), url + "&extra=yes", url + "#top",
+            url + '" onfocus="oops', url + "\n", "", True,
+        ):
+            with self.subTest(url=bad):
+                with self.assertRaises(ValueError):
+                    pages.home([], submit_url=bad)
 
 
 if __name__ == "__main__":

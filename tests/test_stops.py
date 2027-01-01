@@ -1,0 +1,87 @@
+"""Public stop explanations use only the documented diagnostic vocabulary."""
+
+from unittest import TestCase
+
+from ontology_catalog.fetch import CODES, WORDS
+from ontology_catalog.stops import explain
+
+
+class Explanations(TestCase):
+    def test_fetch_vocabulary(self):
+        for code in CODES:
+            generic = explain(code)
+            self.assertEqual(set(generic), {"code", "where", "cause", "remedy", "actor"})
+            self.assertEqual(generic["code"], code)
+            self.assertTrue(all(generic.values()))
+            if code not in WORDS:
+                continue
+            field, options = WORDS[code]
+            causes = {generic["cause"]}
+            for word in options:
+                with self.subTest(code=code, word=word):
+                    detail = {field: word}
+                    result = explain(code, detail=detail)
+                    self.assertEqual(set(result), set(generic))
+                    self.assertTrue(all(result.values()))
+                    self.assertNotIn(result["cause"], causes)
+                    causes.add(result["cause"])
+                    imported = explain(code, imported=True, detail=detail)
+                    self.assertIn("imported file", imported["where"])
+                    self.assertEqual(imported["cause"], result["cause"])
+                    self.assertNotIn("submitter", imported["actor"])
+
+    def test_untrusted_details_are_ignored(self):
+        secret = "invented?private=<script>"
+        for code, (field, options) in WORDS.items():
+            for bad in [secret, None, {}, [secret], True, 1]:
+                self.assertEqual(explain(code, detail={field: bad}), explain(code))
+            self.assertEqual(explain(code, detail=[secret]), explain(code))
+            self.assertEqual(explain(code, detail={"unknown": options[0]}), explain(code))
+            good = {field: options[0]}
+            extra = dict(good, unknown=secret, retry_after_seconds=12345)
+            self.assertEqual(explain(code, detail=extra), explain(code, detail=good))
+        self.assertEqual(explain("redirect-not-accepted", detail={"rule": "query"}),
+                         explain("redirect-not-accepted"))
+
+    def test_import_and_redirect_have_different_responsibilities(self):
+        rule = {"rule": "user-name"}
+        root = explain("address-not-accepted", detail=rule)
+        child = explain("address-not-accepted", imported=True, detail=rule)
+        redirect = explain("redirect-not-accepted", detail=rule)
+        self.assertIn("submitter", root["actor"])
+        self.assertIn("publisher", child["actor"])
+        self.assertIn("import declaration", child["remedy"])
+        self.assertIn("user name", child["remedy"])
+        self.assertIn("redirect destination", redirect["cause"])
+        self.assertIn("publisher", redirect["actor"])
+
+    def test_cause_tracks_exact_stage(self):
+        connect = explain("connect-failed", detail={"reason": "no-answer"})
+        request = explain("answer-not-read", detail={"rule": "no-answer"})
+        self.assertIn("connection attempt", connect["cause"])
+        self.assertIn("HTTP response", request["cause"])
+        for code, reason in (("host-not-found", "lookup-failed"), ("connect-failed", "unreachable")):
+            reason = explain(code, imported=True, detail={"reason": reason})
+            self.assertIn("either side", reason["cause"])
+            self.assertIn("maintainers", reason["actor"])
+        self.assertIn("Renew", explain("tls-failed", detail={"reason": "expired"})["remedy"])
+        self.assertIn("whole listing", explain("timed-out", detail={"reason": "whole-listing"})["cause"])
+        self.assertIn("could not tell", explain("body-cut", detail={"reason": "end-not-shown"})["cause"])
+
+    def test_only_checked_numeric_fields_can_appear(self):
+        code = "status-not-200"
+        self.assertIn("HTTP 404", explain(code, status=404)["cause"])
+        for value in (False, 200, 429, 600, "404", "<private>"):
+            self.assertEqual(explain(code, status=value), explain(code))
+        code = "too-many-requests"
+        for seconds in (0, 1, 60):
+            result = explain(code, detail={"retry_after_seconds": seconds})
+            self.assertIn(f"{seconds} second", result["remedy"])
+        absent = explain(code, detail={"retry_after_seconds": None})
+        self.assertIn("no waiting time", absent["cause"])
+        for value in (-1, 10**100, True, 2.5, "60", "<private>"):
+            self.assertEqual(explain(code, detail={"retry_after_seconds": value}), explain(code))
+
+    def test_unknown_code_cannot_become_public_text(self):
+        with self.assertRaises(KeyError):
+            explain("unrecognized")

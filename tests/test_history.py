@@ -39,7 +39,7 @@ class HistoryTests(TestCase):
         self.assertEqual(history.project(self.listed, later, later), "unchanged")
 
     def test_base_changes_and_stops(self):
-        for index, expected in ((0, "root"), (1, "imports")):
+        for index, expected in ((0, "address"), (1, "imports")):
             other = deepcopy(self.listed)
             other["documents"][index]["answered"] += "/new"
             self.assertEqual(history.project(self.listed, None, other), expected)

@@ -1,0 +1,237 @@
+"""API v1 projections of public listing records. No file or network access."""
+
+from collections import Counter
+from copy import deepcopy
+from hashlib import sha256
+import json
+import re
+from urllib.parse import urlsplit
+
+from .pages import NAME, NOTICE
+
+
+# The input readings have already been checked for public display.
+_READINGS = ("listed", "last_successful", "latest", "submitted", "alternate")
+_SCOPE = {
+    "metadata": "The name and identifiers describe the listed reading.",
+    "inspected_at": "Time of the latest attempt, including a check that stopped.",
+    "evidence": "The listed reading, last successful reading and latest attempt each carry their own evidence.",
+    "counts": "Practice entries appear in the index and are excluded from collection counts.",
+}
+
+
+def _sourced(value, source="header", prop=None):
+    if value is None:
+        return None
+    return {"value": value, "source": source, "property": prop, "alternatives": [], "disagreement": False}
+
+
+def _name(row):
+    name = row["name"]
+    if not isinstance(name, str) or not name.strip():
+        raise ValueError("A listing needs a name")
+    header = row["listed"]
+    prop = header.get("title_property")
+    if prop and header.get("title") == name:
+        return _sourced(name, "header", prop)
+    if row.get("name_source") in ("dcterms:title", "dc:title", "rdfs:label"):
+        return _sourced(name, "header", row["name_source"])
+    return _sourced(name, "rule" if row.get("name_source") else "record")
+
+
+def _imports(reading):
+    by_address = {d["asked"].partition("#")[0]: d for d in reading.get("documents") or []}
+    entries = []
+    for iri in reading.get("imports") or []:
+        doc = by_address.get(iri.partition("#")[0])
+        item = {"iri": iri, "loaded": None, "status": None, "sha256": None, "received": None}
+        if doc:
+            item["status"] = doc.get("status")
+            item["sha256"] = doc.get("sha256")
+            loaded = (reading.get("owl") or {}).get("with_imports")
+            if loaded is True and doc.get("sha256") and doc.get("syntax"):
+                item["loaded"] = True
+            item["received"] = {
+                "status": item["status"], "sha256": item["sha256"], "size": doc.get("bytes"),
+                "format": doc.get("syntax"), "final_url": doc.get("answered"),
+                "fetched_at": doc.get("finished"), "loaded": item["loaded"],
+            }
+            if doc.get("syntax"):
+                item["received"]["declares"] = {
+                    "ontology_iri": doc.get("ontology_iri"), "version_iri": doc.get("version_iri"),
+                }
+        entries.append(item)
+    return entries
+
+
+def _statistics(reading):
+    owl = reading.get("owl") or {}
+    reports = owl.get("documents") or []
+    main = reports[0] if reports else {}
+    counts = {name: main[name] for name in ("axioms", "logical_axioms") if main.get(name) is not None}
+    closure = owl.get("closure_axioms")
+    return {
+        "file": counts or None,
+        "closure": {"axioms": closure} if closure is not None and owl.get("with_imports") else None,
+    }
+
+
+def _primary(row):
+    source = None
+    docs = row["listed"].get("documents") or []
+    if docs:
+        doc = docs[0]
+        status = doc.get("status")
+        kept = isinstance(status, int) and 200 <= status < 300 and doc.get("sha256")
+        source = {
+            "size": doc.get("bytes"), "sha256": doc.get("sha256"),
+            "format": doc.get("syntax"), "fetched_at": doc.get("started"),
+            "git_blob": None, "outcome": "yes" if kept else "no",
+        }
+    return {
+        "role": "primary", "url": row["listed_address"], "paths": [],
+        "format": _sourced(row["listed"].get("syntax"), "pipeline"),
+        "source": source, "copy": None,
+    }
+
+
+def listing(row):
+    """Describe the listed version. A later check alone cannot change the listing."""
+    key = row["key"]
+    if not isinstance(key, str) or not re.fullmatch(r"oc-[a-z0-9]{8}", key):
+        raise ValueError("Invalid listing key")
+    if not row.get("listed") or row.get("duplicate_of") is not None:
+        raise ValueError("Expected a listing")
+    if type(row["practice"]) is not bool or row.get("status", "listed") not in ("listed", "withdrawn"):
+        raise ValueError("Invalid listing status")
+    listed = row["listed"]
+    latest = row.get("latest") or {}
+    ontology = _sourced(listed.get("ontology_iri"))
+    version = _sourced(listed.get("version_iri"))
+    result = {
+        "id": key, "key": key, "former_ids": row.get("former_ids", []),
+        "name": _name(row), "name_source": row.get("name_source"),
+        "ontology_iri": ontology, "version_iri": version, "version": {"iri": version},
+        "added": {"date": row["day_added"], "by": None, "source": "act"},
+        "status": row.get("status", "listed"), "number": row["number"],
+        "withdrawn_reason": row.get("withdrawn_reason"),
+        "address": row["address"], "listed_address": row["listed_address"],
+        "practice": row["practice"], "notice": NOTICE, "non_endorsement": NOTICE,
+        "inspected_at": latest.get("checked_at"), "change": row.get("change"),
+        "distributions": [_primary(row)], "imports": _imports(listed),
+        "statistics": _statistics(listed), "reading_scope": "listed",
+        "not_stated": ["ontology_iri"] if ontology is None and listed.get("syntax") else [],
+    }
+    for field in (*_READINGS, "history"):
+        if field in row:
+            result[field] = row[field]
+    return deepcopy(result)
+
+
+def _summary(item, base):
+    encoded = (json.dumps(item, sort_keys=True, indent=2, ensure_ascii=False, allow_nan=False) + "\n").encode()
+    key = item["id"]
+    absent = {}
+    for field in ("ontology_iri", "version_iri"):
+        if item[field] is None:
+            absent[field] = "not_stated" if item["listed"].get("syntax") else "not_read"
+    syntax = item["listed"].get("syntax")
+    primary = item["distributions"][0]
+    source = primary["source"]
+    if source is not None:
+        doc = item["listed"]["documents"][0]
+        source = dict(source, accept=doc.get("accept"), fetched_at=doc.get("finished"))
+    return {
+        "id": key, "name": item["name"]["value"],
+        "ontology_iri": (item["ontology_iri"] or {}).get("value"),
+        "version_iri": (item["version_iri"] or {}).get("value"),
+        "absent": absent, "formats": [syntax] if syntax else [],
+        "primary_distribution": {"url": primary["url"], "source": source, "copy": None},
+        "status": item["status"], "added": item["added"]["date"],
+        "withdrawn_reason": item["withdrawn_reason"],
+        "inspected_at": item["inspected_at"], "practice": item["practice"],
+        "url": f"{base}ontologies/{key}/", "artifact_url": f"{base}api/v1/ontologies/{key}.json",
+        "artifact_size": len(encoded), "artifact_sha256": sha256(encoded).hexdigest(),
+    }
+
+
+def index(rows, run, base_url):
+    """Summarize the documents in site order. Count only non-practice entries."""
+    base = (base_url or "").rstrip("/") + "/"
+    parsed = urlsplit(base)
+    if (parsed.query or parsed.fragment or parsed.username is not None or
+            not (base.startswith("/") and not base.startswith("//") or
+                 parsed.scheme in ("http", "https") and parsed.hostname)):
+        raise ValueError("Invalid catalog base URL")
+    artifacts = [_summary(listing(row), base) for row in rows]
+    if len({entry["id"] for entry in artifacts}) != len(artifacts):
+        raise ValueError("Duplicate listing key")
+    actual = [entry for entry in artifacts if not entry["practice"]]
+    statuses = Counter(entry["status"] for entry in actual)
+    formats = Counter(fmt for entry in actual for fmt in (entry["formats"] or ["not-stated"]))
+    return {
+        "catalog": {"name": NAME, "base_url": base, "api_base": base + "api/v1/"},
+        "name": NAME, "notice": NOTICE, "non_endorsement": NOTICE, "count": len(actual),
+        "counts": {
+            "artifacts": len(actual), "distributions": len(actual),
+            "by_listing_status": {"listed": statuses["listed"], "withdrawn": statuses["withdrawn"]},
+            "by_serialization": dict(formats),
+        },
+        "practice_count": len(artifacts) - len(actual),
+        "run": deepcopy(run), "artifacts": artifacts, "scope": dict(_SCOPE),
+    }
+
+
+def about():
+    """Identify omissions explicitly so a client can distinguish gaps from zeroes."""
+    return {
+        "name": NAME, "notice": NOTICE, "non_endorsement": NOTICE, "principle": "The catalog ties each claim to the files it read.",
+        "conformance_claimed": False, "scope": dict(_SCOPE),
+        "limits": [
+            "The API provides a subset of the version 1 fields.",
+            "The listed reading supplies formats, distributions, imports and available axiom counts as read.",
+            "An absent count gives no evidence that the count is zero.",
+            "An absent import load result gives no evidence that the import loaded.",
+            "The catalog never edits an ontology. It records requests, responses, dates and digests.",
+            "Complete means both readers read the full scope without a reported gap.",
+            "Incomplete means some axioms were read but a gap remains. Refused means no axioms were read.",
+            "As read limits a claim to the stated files, readers and caveats.",
+            "A file check cannot establish logical consistency.",
+        ],
+        "not_yet_provided": {
+            "features": ["comparison", "family information", "statistics beyond basic axiom counts",
+                         "term search", "classification", "reasoning"],
+            "index": [
+                "build_id", "build_receipt", "manifest", "receipts", "built_at", "built_from",
+                "tool_versions", "schema_version", "data_license", "attribution", "distribution_fetch",
+                "term_search", "term_lookup", "term_search_sha256", "term_lookup_sha256", "glossary",
+            ],
+            "catalog": ["preview", "repository_url", "contact"],
+            "counts": ["publishers", "domains", "by_level", "by_kind", "by_domain", "by_family",
+                       "by_license", "by_stated_license", "by_check_outcome"],
+            "summary": [
+                "acronym", "alt_names", "description", "search_text", "domains", "publisher", "publisher_name",
+                "license", "license_spdx", "license_source", "licenses", "level", "kind", "family",
+                "maintenance_status", "curation", "indicators", "indicator_items", "reasoning_without_caveats",
+                "status_editorial", "history_sha256", "primary_distribution.https_twin",
+                "primary_distribution.statistics_bytes",
+            ],
+            "entry": [
+                "acronym", "alt_names", "description", "version.info", "version.released", "homepage",
+                "repository", "issue_tracker", "level", "kind", "domains", "publisher", "publisher_ror",
+                "creators", "contributors", "license", "licenses", "maintenance_status", "family", "generated_by",
+                "derived_from", "alignment", "cross_refs", "citation", "status_editorial", "statistics_distribution",
+                "checks", "indicators", "namespaces", "label_languages", "alignment_signals", "terms_read",
+                "alignment_reason", "extracted_header", "header_error", "import_closure", "imported_by",
+                "imported_by_closure", "byte_streams", "receipt", "record_sha256_inspected", "tools",
+                "not_read", "withheld", "sources_summary", "curation", "imports.link", "imports.catalog_id",
+                "domains_source", "ontology_nodes", "stated_on_unread_nodes", "views", "requested_without_bytes",
+                "set_aside", "choices_unmatched", "unsourced", "stale_sources", "out_of_date",
+            ],
+            "distribution": [
+                "profile", "size", "sha256", "fetch", "https_twin", "repository_copy",
+                "same_bytes_as_source", "describes_statistics", "statistics_bytes", "url_source",
+                "url_seeded", "role_source", "role_seeded",
+            ],
+        },
+    }

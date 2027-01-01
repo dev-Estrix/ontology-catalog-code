@@ -12,7 +12,7 @@ from .reading import ACCEPT, MAX_BYTES, MAX_DEPTH, MAX_DOCUMENTS, MAX_REDIRECTS,
 _FIELDS = frozenset((
     "asked", "started", "finished", "hops", "answered", "status", "media_type",
     "bytes", "sha256", "accept", "plain_http", "syntax", "ontology_iri",
-    "etag", "last_modified", "title", "title_property", "other_headers",
+    "query_omitted", "etag", "last_modified", "title", "title_property", "other_headers",
     "version_iri", "imports", "depth", "imported_by",
 ))
 _STAGES = ("address", "lookup", "connect", "tls", "request", "redirect", "status", "body")
@@ -32,8 +32,8 @@ def _stamp(value):
     datetime.fromisoformat(value)
 
 
-def _iri(value):
-    _check(type(value) is str and 0 < len(value) <= 2000 and not _UNSAFE.search(value))
+def _iri(value, limit=2000):
+    _check(type(value) is str and 0 < len(value) <= limit and not _UNSAFE.search(value))
     _check(value.count("#") <= 1)
     parts = urlsplit(value)
     _check(parts.scheme and parts.scheme != "file" and parts.username is None)
@@ -42,8 +42,8 @@ def _iri(value):
     return parts
 
 
-def _address(value):
-    parts = _iri(value)
+def _address(value, limit=2000):
+    parts = _iri(value, limit)
     _check(parts.scheme in ("http", "https") and "#" not in value and "?" not in value)
     host = parts.hostname
     plain = parts.scheme == "http"
@@ -66,7 +66,7 @@ def _address(value):
 
 def _transfer(doc, failed):
     stage = doc.get("stage")
-    _check(doc["accept"] == ACCEPT)
+    _check(doc["accept"] == ACCEPT and type(doc["query_omitted"]) is bool)
     _stamp(doc["started"])
     _stamp(doc["finished"])
     _check(doc["started"] <= doc["finished"])
@@ -91,7 +91,9 @@ def _transfer(doc, failed):
             _check(i == len(hops) - 1)
         else:
             _check(status in _REDIRECTS)
-            next_plain = _address(location)
+            _iri(location, 8000)
+            location = location.partition("#")[0]
+            next_plain = _address(location, 8000)
             _check(not next_plain or hop["scheme"] == "http")
             url = location
     _check(doc["plain_http"] is plain)
@@ -137,10 +139,14 @@ def validate_documents(documents: list, address: str, *, partial=False):
         target, depth, parent = queue.popleft()
         final = partial and i == len(documents) - 1
         failed = "stage" in doc
+        stopped = "stop" in doc
+        if stopped:
+            _check(partial and doc["syntax"] is None)
         if failed:
-            _check(final and doc.keys() in (_FIELDS | {"stage"}, _FIELDS | {"stage", "retry_after_seconds"}))
+            _check((stopped or final) and doc.keys() - {"detail", "stop"} in (
+                _FIELDS | {"stage"}, _FIELDS | {"stage", "retry_after_seconds"}))
         else:
-            _check(doc.keys() == _FIELDS)
+            _check(doc.keys() - {"stop", "import_note"} == _FIELDS)
         _check(type(doc["depth"]) is int and doc["depth"] == depth)
         _check(doc["asked"] == target and doc["imported_by"] == parent)
         _transfer(doc, failed)
@@ -157,7 +163,7 @@ def validate_documents(documents: list, address: str, *, partial=False):
         if title is None:
             _check(doc["title_property"] is None)
         else:
-            _check(type(title) is str and title.strip() and len(title) <= 4096 and "file:" not in title.lower())
+            _check(type(title) is str and title.strip() and len(title) <= 4096 and "file:/" not in title.lower())
             _check(doc["title_property"] in (
                 "http://purl.org/dc/terms/title", "http://purl.org/dc/elements/1.1/title",
                 "http://www.w3.org/2000/01/rdf-schema#label",
@@ -166,8 +172,9 @@ def validate_documents(documents: list, address: str, *, partial=False):
         _check(type(names) is list)
         if failed or doc["syntax"] is None:
             _check(not others and title is None)
-            _check(final and doc["ontology_iri"] is doc["version_iri"] is doc["syntax"] is None and not names)
-            return
+            _check((stopped or final) and doc["ontology_iri"] is doc["version_iri"] is doc["syntax"] is None and not names)
+            _check("import_note" not in doc)
+            continue
         _check(doc["bytes"] > 0 and doc["syntax"] in ("Turtle", "RDF/XML", "OWL/XML"))
         if doc["ontology_iri"] is not None:
             _iri(doc["ontology_iri"])
@@ -175,8 +182,11 @@ def validate_documents(documents: list, address: str, *, partial=False):
             _check(not names and doc["version_iri"] is title is None)
         if doc["version_iri"] is not None:
             _iri(doc["version_iri"])
-        if depth and not final:
-            _check(target in {n.partition("#")[0] for n in (doc["ontology_iri"], doc["version_iri"]) if n})
+        if depth and target not in {n.partition("#")[0] for n in (doc["ontology_iri"], doc["version_iri"]) if n}:
+            _check((final and "import_note" not in doc) or
+                   doc.get("import_note") == ("different-iri" if doc["ontology_iri"] else "no-header"))
+        else:
+            _check("import_note" not in doc)
         for name in names:
             _iri(name)
         _check(names == sorted(set(names)))

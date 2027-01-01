@@ -116,7 +116,7 @@ class IntakeTests(unittest.TestCase):
         self.source.routes[LEAF] = (200, turtle(ORIGIN + "/plant", version=LEAF))
         self.assertEqual(inspect(ROOT, self.source)["outcome"], "header-only")
         self.source.routes[LEAF] = (200, turtle(ORIGIN + "/other"))
-        self.assertEqual(inspect(ROOT, self.source)["stop"]["code"], "import-identity")
+        self.assertEqual(inspect(ROOT, self.source)["documents"][1]["import_note"], "different-iri")
 
     def test_limit_is_checked_before_next_request(self):
         for i in range(7):
@@ -139,6 +139,21 @@ class IntakeTests(unittest.TestCase):
         self.assertEqual(response["stop"], "address-query")
         self.assertFalse(self.source.asked)
         self.assertNotIn("token=example", (self.data / "submissions/17.json").read_text())
+
+    def test_retry_rechecks_a_stopped_submission(self):
+        self.source.routes.pop(LEAF)
+        before = catalog.intake(4, ROOT, self.data, self.source)
+        self.assertEqual(before["latest"]["outcome"], "refused")
+        after = catalog.intake(4, ROOT, self.data, Practice())
+        self.assertEqual(after["latest"]["outcome"], "header-only")
+        self.assertEqual(list(catalog.submissions(self.data)), [4])
+
+    def test_other_syntax_is_a_catalog_limit(self):
+        for body in (b"Ontology(<urn:test>)", b"Prefix: ex: <urn:test>", b"format-version: 1.2"):
+            self.source.routes[LEAF] = 200, body
+            stop = inspect(LEAF, self.source)["stop"]
+            self.assertEqual(stop["code"], "unsupported-syntax")
+            self.assertIn("maintainers", stop["actor"])
 
     def test_page_is_not_an_ontology(self):
         self.source.routes[ROOT] = (200, b"<html>hidden technical details</html>")

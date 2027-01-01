@@ -39,7 +39,7 @@ class Practice:
         self.bodies = []
 
     @staticmethod
-    def check_address(address):
+    def check_address(address, *, submitted=True):
         if (not address.startswith(ORIGIN + "/") or "#" in address
                 or any(ord(c) <= 32 for c in address)):
             return {"code": "address-not-accepted", "rule": "test-origin"}
