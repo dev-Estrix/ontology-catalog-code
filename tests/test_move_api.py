@@ -44,8 +44,7 @@ class MoveAPI(Forest, TestCase):
         self.assertNotIn("move", row)
 
     def test_api_explains_move_and_limits_of_version_evidence(self):
-        self.both()
-        self.submit(1, NEW)
+        key = self.listed()
         api = self.site("about") / "api/v1"
         limits = " ".join(load(api / "about.json")["limits"])
         history = load(api / "index.json")["scope"]["history_imports"]
@@ -54,7 +53,10 @@ class MoveAPI(Forest, TestCase):
         self.assertIn(history, limits)
         self.assertIn("duplicate_of", limits)
         self.assertIn("move.key", limits)
-        self.assertIn("unreviewed is always false", limits)
+        listing = load(api / f"ontologies/{key}.json")
+        version, = listing["versions"]
+        self.assertNotIn("unreviewed", version)
+        self.assertEqual(listing["unreviewed_submissions"], 1)
         self.assertIn("unreviewed_submissions is absent", limits)
         self.assertIn("ontology_iri_check.received", limits)
         self.assertIn("ontology_iri_check.status", limits)

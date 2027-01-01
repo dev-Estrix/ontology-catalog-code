@@ -314,10 +314,9 @@ def about():
             "An empty array means there are no files to group for this listing. When versions is null, the "
             "catalog could not compare the records and withholds ontology_iri_check too. "
             "In places, how identifies a listing check, a submission or an import. The by list gives submission "
-            "numbers for submission and submitted-import, listing keys otherwise. In versions, unreviewed "
-            "is always false. The catalog excludes files seen only in undecided submissions away from the "
+            "numbers for submission and submitted-import, listing keys otherwise. "
+            "The catalog excludes files seen only in undecided submissions away from the "
             "ontology IRI. A file’s declaration of the ontology IRI does not establish who made the file. "
-            "A false value for unreviewed does not establish that a curator reviewed the file. "
             "The count unreviewed_submissions gives the number of submissions with files excluded this way. "
             "The field unreviewed_submissions is absent when versions is null or the catalog cannot group "
             "files under a name for this listing.",

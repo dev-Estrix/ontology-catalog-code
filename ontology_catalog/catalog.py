@@ -173,7 +173,7 @@ def _with_versions(row, book, links):
         if item["unreviewed"]:
             pending.update(n for place in item["places"] for n in place["by"])
         else:
-            files.append(item)
+            files.append({field: value for field, value in item.items() if field != "unreviewed"})
     return dict(row, versions=files, unreviewed_submissions=len(pending), ontology_iri_check=book.returned(row))
 
 
