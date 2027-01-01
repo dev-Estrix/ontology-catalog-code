@@ -23,6 +23,8 @@ _SCOPE = {
     "identity_notice": "When present, explains why the latest ontology IRI cannot replace the listed identifier.",
     "evidence": "The index gives listed_outcome and latest_outcome with their stop codes. "
                 "See the entry for each reading and the explanation of each stop.",
+    "history_imports": "In newer events, each import also gives the ontology_iri that its file stated, the HTTP status, "
+                       "and the code of its stop, if any. Older events lack these fields.",
     "counts": "Practice entries appear in the index and are excluded from collection counts.",
 }
 
@@ -295,8 +297,7 @@ def about():
             "An event may give imports_as_in in place of imports. It is the ordinal of an earlier event in the same "
             "history, whose imports list applies to this event too. An event with neither field cannot establish "
             "which imports were checked. It is an older event, or its list was too long to keep. "
-            "In newer events, each import also gives the ontology_iri that its file stated, the HTTP status, "
-            "and the code of its stop, if any. Older events lack these fields.",
+            + _SCOPE["history_imports"],
             "For each import, asked records the address and query_omitted flags a removed query. "
             "A null sha256 means the catalog did not confirm that the whole file arrived. "
             "If header_read is false, the version is unknown. If true, a null version_iri means the reader "

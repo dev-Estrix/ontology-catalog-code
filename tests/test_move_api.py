@@ -48,6 +48,10 @@ class MoveAPI(Forest, TestCase):
         self.submit(1, NEW)
         api = self.site("about") / "api/v1"
         limits = " ".join(load(api / "about.json")["limits"])
+        history = load(api / "index.json")["scope"]["history_imports"]
+        self.assertIn("ontology_iri that its file stated, the HTTP status", history)
+        self.assertIn("code of its stop, if any. Older events lack these fields.", history)
+        self.assertIn(history, limits)
         self.assertIn("duplicate_of", limits)
         self.assertIn("move.key", limits)
         self.assertIn("unreviewed is always false", limits)
