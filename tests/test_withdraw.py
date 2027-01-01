@@ -57,8 +57,11 @@ class WithdrawalTests(TestCase):
         self.assertEqual({p for p in before if before[p] != after[p]}, {self.submission, self.main})
         for path in (self.submission, self.main):
             self.assertEqual(evidence.load(path), dict(evidence.decode(before[path]), status="withdrawn",
-                             withdrawal_code="retired", withdrawn_reason=register.WITHDRAWAL_REASONS["retired"]))
+                             withdrawal_code="retired"))
+        with patch.dict(register.WITHDRAWAL_REASONS, retired="Clearer words."):
+            self.assertEqual(register.active(self.records, self.data)[self.key]["withdrawn_reason"], "Clearer words.")
         kept = register.active(self.records, self.data)[self.key]
+        self.assertEqual(kept["withdrawn_reason"], register.WITHDRAWAL_REASONS["retired"])
         self.assertEqual(kept["decision"], row["decision"])
         self.assertEqual(len(kept["history"]), 2)
         self.assertEqual(kept["latest"]["stop"]["code"], "status-not-200")
@@ -99,6 +102,16 @@ class WithdrawalTests(TestCase):
             save(path, dict(evidence.decode(after[path]), withdrawn_reason="free text"))
         with self.assertRaises(ValueError):
             register.active(self.records, self.data)
+
+    def test_free_text_never_stands_in_for_a_reason(self):
+        for step in ("listed", "withdrawn"):
+            with self.subTest(step=step):
+                original = self.submission.read_bytes()
+                save(self.submission, dict(evidence.decode(original), withdrawn_reason="free text"))
+                with self.assertRaises(ValueError):
+                    register.active(self.records, self.data)
+                self.submission.write_bytes(original)
+                self.withdraw()
 
     def test_second_write_failure_restores_original_submission(self):
         before = self.snapshot()

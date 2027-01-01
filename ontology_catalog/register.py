@@ -78,7 +78,8 @@ def _name(row):
 
 
 def _record(row):
-    name, source = _name(row)
+    # The name stays as the decision recorded it. A withdrawal keeps its code and no sentence.
+    name, source = row["name"], row["name_source"]
     status = row.get("status", "listed")
     require(status in ("listed", "withdrawn"))
     details = {}
@@ -87,11 +88,10 @@ def _record(row):
         require(row["listed"]["checked_at"] <= details["listed_at"])
     if status == "withdrawn":
         code = row.get("withdrawal_code")
-        require(type(code) is str and code in WITHDRAWAL_REASONS)
-        require(row.get("withdrawn_reason") == WITHDRAWAL_REASONS[code])
-        details.update(withdrawal_code=code, withdrawn_reason=WITHDRAWAL_REASONS[code])
+        require(type(code) is str and re.fullmatch("[a-z][a-z-]+", code))
+        details["withdrawal_code"] = code
     else:
-        require("withdrawal_code" not in row and "withdrawn_reason" not in row)
+        require("withdrawal_code" not in row)
     return {
         "key": row["key"], "former_ids": row["former_ids"], "name": name, "name_source": source,
         "ontology_iri": row["listed"]["ontology_iri"], "address": row["listed_address"],
@@ -106,28 +106,28 @@ def _identity(iri, address):
 
 def current(row, data):
     key = row["key"]
-    require(keys.valid(key) and not row.get("duplicate_of"))
+    require(keys.valid(key) and not row.get("duplicate_of") and "withdrawn_reason" not in row)
     folder = data / "readings" / key
     require(not folder.is_symlink())
-    observed = {name: validate(load(folder / f"{stem}.json"), row["listed_address"])
-                for name, stem in READINGS.items()}
-    require(packed(observed["listed"]) == packed(row["listed"]))
-    require(row["decision"]["reading"] == digest(observed["listed"]))
-    identity = observed["listed"]["ontology_iri"]
-    require(successful(observed["listed"], identity))
-    require(successful(observed["last_successful"], identity))
+    # Each reading was validated when it came in, by the rules, the words, and the readers of that day.
+    # From then on its digest stands for it, so that a later change of any of these leaves it in place.
+    observed = {name: load(folder / f"{stem}.json") for name, stem in READINGS.items()}
     events = history.load_history(data / "history" / f"{key}.jsonl")
     require(events and history.matches(events[-1], observed["latest"]))
-    references = {e["reading_sha256"] for e in events}
-    require(all(digest(v) in references for v in observed.values()))
+    listed = {e["reading_sha256"]: e for e in events}.get(digest(observed["listed"]))
+    require(listed and listed["read"])
+    require(packed(observed["listed"]) == packed(row["listed"]))
+    require(row["decision"]["reading"] == listed["reading_sha256"])
+    # The last successful reading is the newest that was read and gave the listed identifier.
+    newest = next(e for e in reversed(events) if e["read"] and e["ontology_iri"] == listed["ontology_iri"])
+    require(digest(observed["last_successful"]) == newest["reading_sha256"])
     require(observed["listed"]["checked_at"] <= observed["last_successful"]["checked_at"]
             <= observed["latest"]["checked_at"])
-    if successful(observed["latest"], identity):
-        require(observed["latest"] == observed["last_successful"])
     result = dict(row, **observed, history=events)
     result.setdefault("status", "listed")
     result["change"] = history.project(**observed)
-    result["name"], result["name_source"] = _name(result)
+    if result["status"] == "withdrawn":
+        result["withdrawn_reason"] = WITHDRAWAL_REASONS.get(row.get("withdrawal_code"), "The listing was withdrawn.")
     return result
 
 
@@ -152,7 +152,8 @@ def active(records, data, *, repair=None):
             require(ref == other)
         else:
             require(other == ref or digest(other) == listing["decision"]["before"])
-        identity = _identity(ref["ontology_iri"], ref["address"])
+        # As they were decided. How two identifiers are compared matters only for a new decision.
+        identity = ("iri", ref["ontology_iri"]) if ref["ontology_iri"] else ("address", target(ref["address"]))
         require(identity not in identities)
         identities.add(identity)
         result[key] = listing
@@ -175,8 +176,7 @@ def withdraw(key, reason, records, data):
     path = data / "submissions" / f"{row['number']}.json"
     original = load(path, 6 * MAX_RESULT)
     require(original["key"] == key and original.get("status", "listed") == "listed")
-    changed = dict(original, status="withdrawn", withdrawal_code=reason,
-                   withdrawn_reason=WITHDRAWAL_REASONS[reason])
+    changed = dict(original, status="withdrawn", withdrawal_code=reason)
     reference = _record(changed)
     save(path, changed)
     try:
@@ -264,9 +264,15 @@ def approve(n, address, records, data, answer, marker, *, decided_at=None):
     if key and repair:
         save(ref, before)
         return finish(f"The record for {key} is in place. No new key was issued.", key)
-    if not successful(row["latest"], row["latest"]["ontology_iri"]):
+    # A check of a listing counts as it was recorded, even if the present program would judge it better.
+    if not successful(row["latest"], row["latest"]["ontology_iri"]) or key and not row["history"][-1]["read"]:
         return finish("The latest check does not support listing. See the reason on the submission page.")
-    result = validate(row["latest"], row["listed_address"])
+    try:
+        # A new decision rests on a reading that the present program would accept.
+        result = validate(row["latest"], row["listed_address"])
+    except (ValueError, KeyError, TypeError):
+        return finish("The catalog’s program does not accept the latest recorded reading. No listing changed. "
+                      "Start a new check, then set the label again.")
     if key:
         if result["ontology_iri"] != row["listed"]["ontology_iri"]:
             return finish("The ontology identifier changed. A curator must review the identity. No listing changed.")

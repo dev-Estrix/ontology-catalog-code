@@ -6,7 +6,6 @@ from pathlib import Path
 import re
 from tempfile import NamedTemporaryFile
 
-from .checks import _iri
 from .evidence import decode, digest, packed, require, successful, utc, validate
 from .stops import explain
 
@@ -43,19 +42,22 @@ def project(listed, last_successful, latest):
     return "root" if listed["version_iri"] != current["version_iri"] else "unchanged"
 
 
+# Lines are never rewritten. Lines of the first version also hold the sentence of their day, under 'reason'.
+# A field added later needs its own accepted set in the same way.
 _FIELDS = {
-    "ordinal", "previous_sha256", "event_sha256", "checked_at", "outcome", "code",
-    "root_sha256", "fingerprint", "answered_sha256", "reading_sha256", "ontology_iri", "version_iri",
+    "ordinal", "previous_sha256", "event_sha256", "checked_at", "outcome", "code", "status", "imported",
+    "received", "read", "root_sha256", "fingerprint", "answered_sha256", "reading_sha256", "ontology_iri", "version_iri",
 }
-_DETAIL = {"reason", "received", "read", "status", "imported"}
 
 
-def _reason(code, status, imported):
-    if not code:
+def reason(row):
+    """Say why a check stopped. A line keeps the code and no sentence, so that a sentence can be corrected later."""
+    try:
+        words = explain(row["code"], status=row["status"], imported=row["imported"])
+    except KeyError:
+        # No stop, or a code that the program has retired since.
         return None
-    if imported and code == "status-not-200":
-        return f"The server answered HTTP {status} for an imported file."
-    return explain(code, status=status, imported=imported)["cause"]
+    return f"{words['where']} {words['cause']}" if row["code"] == "status-not-200" else words["cause"]
 
 
 def progress(reading):
@@ -70,7 +72,6 @@ def progress(reading):
 def _event(reading, ordinal, previous):
     docs = reading["documents"]
     root = docs[0] if docs else {}
-    validate(reading, root.get("asked"))
     received, read = progress(reading)
     stop = reading["stop"]
     code = stop["code"] if stop else None
@@ -83,7 +84,7 @@ def _event(reading, ordinal, previous):
         "checked_at": reading["checked_at"],
         "outcome": reading["outcome"],
         "code": code, "status": status, "imported": imported,
-        "received": received, "read": read, "reason": _reason(code, status, imported),
+        "received": received, "read": read,
         "root_sha256": root.get("sha256"),
         "fingerprint": None if reading["stop"] else reading["fingerprint"],
         "answered_sha256": digest(sorted((d["asked"], d["answered"]) for d in docs)),
@@ -95,16 +96,14 @@ def _event(reading, ordinal, previous):
 
 
 def matches(history_row, reading) -> bool:
-    """The newest event must agree with the exact check, including its time."""
+    """The newest line must name the exact check and copy its facts. What was concluded then is not judged anew."""
+    copied = ("checked_at", "outcome", "code", "root_sha256", "reading_sha256", "ontology_iri", "version_iri")
     expected = _event(reading, history_row["ordinal"], history_row["previous_sha256"])
-    if history_row.keys() == _FIELDS:
-        expected = {k: v for k, v in expected.items() if k not in _DETAIL and k != "event_sha256"}
-        expected["event_sha256"] = digest(expected)
-    return packed(history_row) == packed(expected)
+    return all(history_row[field] == expected[field] for field in copied)
 
 
 def _verify(row, earlier):
-    require(type(row) is dict and row.keys() in (_FIELDS, _FIELDS | _DETAIL))
+    require(type(row) is dict and row.keys() - {"reason"} == _FIELDS)
     require(type(row["ordinal"]) is int and row["ordinal"] == len(earlier) + 1)
     require(row["previous_sha256"] == (earlier[-1]["event_sha256"] if earlier else None))
     require(type(row["checked_at"]) is str)
@@ -116,30 +115,29 @@ def _verify(row, earlier):
             continue
         require(type(value) is str and re.fullmatch("[0-9a-f]{64}", value))
     for field in ("ontology_iri", "version_iri"):
-        if row[field] is not None:
-            _iri(row[field])
+        # The rule for identifiers applied when the check came in. A stricter one later does not undo the line.
+        require(row[field] is None or type(row[field]) is str and 0 < len(row[field]) <= 2000)
     if row["outcome"] == "complete":
         require(row["code"] is None and row["fingerprint"] and row["root_sha256"])
     else:
         require(row["outcome"] in ("refused", "incomplete", "error"))
-        require(row["fingerprint"] is None and type(row["code"]) is str)
+        require(row["fingerprint"] is None and type(row["code"]) is str and re.fullmatch("[a-z][a-z0-9-]+", row["code"]))
         require((row["outcome"] == "error") == (row["code"] == "catalog-error"))
-        try:
-            explain(row["code"])
-        except KeyError:
-            raise ValueError("Unknown stop code") from None
-    if "reason" in row:
-        status = row["status"]
-        require(status is None or (type(status) is int and 100 <= status <= 599))
-        require(type(row["imported"]) is bool and type(row["read"]) is bool)
-        require(row["received"] is (None if row["outcome"] == "error" else bool(row["root_sha256"])))
-        require(not row["read"] or row["received"] and row["outcome"] in ("complete", "incomplete"))
-        require(row["outcome"] != "complete" or row["read"])
-        require(row["reason"] == _reason(row["code"], status, row["imported"]))
+    status = row["status"]
+    require(status is None or (type(status) is int and 100 <= status <= 599))
+    require(type(row["imported"]) is bool and type(row["read"]) is bool)
+    require(row["received"] is (None if row["outcome"] == "error" else bool(row["root_sha256"])))
+    require(not row["read"] or row["received"] and row["outcome"] in ("complete", "incomplete"))
+    require(row["outcome"] != "complete" or row["read"])
     require(row["event_sha256"] == digest({k: v for k, v in row.items() if k != "event_sha256"}))
 
 
 def load_history(history_file: Path) -> list[dict]:
+    """Give each line of the checked chain with the present sentence for its stop."""
+    return [dict(row, reason=reason(row)) for row in _stored(history_file)]
+
+
+def _stored(history_file):
     """Check the chain from the first line. Authentication needs an outside witness."""
     require(not history_file.is_symlink() and not history_file.parent.is_symlink())
     if not history_file.exists():
@@ -158,12 +156,14 @@ def load_history(history_file: Path) -> list[dict]:
 
 def append(history_file: Path, reading: dict) -> bool:
     """Atomically add one observation, including a repeat with the same result."""
+    docs = reading["documents"]
+    validate(reading, docs[0].get("asked") if docs else None)
     folder = history_file.parent
     folder.mkdir(parents=True, exist_ok=True)
     lock = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        events = load_history(history_file)
+        events = _stored(history_file)
         row = _event(reading, len(events) + 1, events[-1]["event_sha256"] if events else None)
         _verify(row, events)
         temp = NamedTemporaryFile(dir=folder, delete=False)

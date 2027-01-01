@@ -12,6 +12,7 @@ from .stops import explain
 from .fetch import WORDS, RULES
 
 READER_SHA256 = "16a73c074f3df359a7338a84b4e0788785fe06117f931bb9796e9619ea776105"
+# Stored readings are loaded under this limit too. It may rise and never fall.
 MAX_RESULT = 1024 * 1024
 # The catalog writes the plan itself. It names every host that still waits and can outgrow one result.
 MAX_PLAN = 64 * MAX_RESULT
