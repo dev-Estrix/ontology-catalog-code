@@ -59,6 +59,7 @@ def parse(argv):
     approve.add_argument("--decided-at")
     approve.add_argument("--said", type=Path)
     approve.add_argument("--listed", type=Path, required=True)
+    approve.add_argument("--label", choices=("listed", "listed as entered"), default="listed")
     withdraw = commands.add_parser("withdraw")
     withdraw.add_argument("--key", required=True)
     withdraw.add_argument("--reason", required=True)
@@ -119,7 +120,7 @@ def run(args, transport):
             return 1, {"error": "approve-decision-time-required"}
         return 0, approve(args.number, form(args.body_file), args.records, args.data, args.comment, args.listed,
                           decided_at=args.decided_at,
-                          said=args.said.read_text(encoding="utf-8") if args.said else "")
+                          said=args.said.read_text(encoding="utf-8") if args.said else "", as_entered=args.label == "listed as entered")
     if args.command == "accept":
         from .accept import CheckBatchTooOld, accept
         try:

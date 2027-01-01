@@ -32,7 +32,7 @@ def commands(text, only="chosen"):
         args = args.replace('"$(cat "$RUNNER_TEMP/open.txt")"', '"9"')
         args = args.replace("$RUNNER_TEMP", str(TEMP)).replace("$NUMBER", "17")
         args = args.replace("$ONLY", only).replace("$BASE_URL", "site-base")
-        args = args.replace("$decided", "2025-04-03T02:01:00Z")
+        args = args.replace("$decided", "2025-04-03T02:01:00Z").replace("$label", "listed as entered")
         # The loop records the exit status to decide whether to retry.
         words = shlex.split(args.removesuffix(" || code=$?"))
         options = [word for word in words if word.startswith("--")]
@@ -81,9 +81,18 @@ class WorkflowCommands(unittest.TestCase):
 
     def test_list(self):
         self.assertEqual(commands(workflow("list")), [
-            dict(command="approve", decided_at="2025-04-03T02:01:00Z", said=TEMP / "said.txt",
+            dict(command="approve", decided_at="2025-04-03T02:01:00Z", said=TEMP / "said.txt", label="listed as entered",
                  comment=COMMENT, listed=TEMP / "answer" / "listed", **ISSUE, **TREES)
         ])
+
+    def test_either_of_two_labels_starts_a_decision_and_the_answer_takes_the_same_one_off(self):
+        text = workflow("list")
+        self.assertIn("    if: github.event_name == 'workflow_dispatch' || github.event.label.name == 'listed' || "
+                      "github.event.label.name == 'listed as entered'\n", text)
+        self.assertIn('index($label) != null', text)
+        self.assertIn('--remove-label "${LABEL:-listed}" || true', text)
+        self.assertIn('if [ -n "$LABEL" ] && again gh issue edit "$NUMBER"', text)
+        self.assertNotIn("--remove-label listed", text)
 
     def test_only_the_catalogs_own_comments_before_the_label_reach_the_decision(self):
         text = workflow("list")
@@ -248,7 +257,7 @@ class WorkflowCommands(unittest.TestCase):
         # A publication that a newer one replaced is told, a label is said to be off only when it is,
         # and an issue that could not be closed is told as that.
         self.assertIn('          elif [ "$PUBLISHED" = "cancelled" ]; then\n', answer)
-        self.assertIn('if again gh issue edit "$NUMBER" --repo "$GITHUB_REPOSITORY" --remove-label listed; then', answer)
+        self.assertIn('&& again gh issue edit "$NUMBER" --repo "$GITHUB_REPOSITORY" --remove-label "$LABEL"; then', answer)
         self.assertIn('|| say --body "The listing is recorded. This issue could not be closed just now', answer)
         # The maintainers' page is written with the same three tries.
         for name in ("check", "intake", "list", "withdraw"):
@@ -322,7 +331,7 @@ class WorkflowCommands(unittest.TestCase):
 
     def test_both_listing_routes_check_the_curator_and_current_label(self):
         steps = workflow("list").split("      - name: ")
-        checks = [step for step in steps if "CURATORS:" in step or "index(\"listed\")" in step]
+        checks = [step for step in steps if "CURATORS:" in step or "index($label)" in step]
         self.assertEqual(len(checks), 2)
         for step in checks:
             self.assertNotIn("if: github.event_name", step)
@@ -332,7 +341,7 @@ class WorkflowCommands(unittest.TestCase):
         self.assertIn('" $ACCOUNT "', checks[0])
         self.assertIn("yes/admin|yes/write", checks[0])
         self.assertIn("steps.curator.outputs.outcome != 'not-curator'", checks[1])
-        self.assertLess(checks[1].index('index("listed")'), checks[1].index("ontology_catalog approve"))
+        self.assertLess(checks[1].index('index($label)'), checks[1].index("ontology_catalog approve"))
         self.assertIn("push --atomic", checks[1])
 
     def test_recording_loops_repeat_the_decision_with_both_tips(self):

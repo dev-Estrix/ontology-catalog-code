@@ -93,7 +93,7 @@ class WithdrawalTests(TestCase):
                 self.withdraw()
             result = register.approve(2, LEAF, self.records, self.data, self.comment, None)
             self.assertIsNone(result["listed"])
-            self.assertEqual("already has a reference at #1" in self.comment.read_text(), not withdrawn)
+            self.assertEqual("marked as a duplicate of submission #1" in self.comment.read_text(), not withdrawn)
             self.assertEqual(f"#1 ({self.key}, withdrawn)" in self.comment.read_text(), withdrawn)
 
     def test_unknown_or_changed_reason_and_tampering(self):

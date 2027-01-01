@@ -118,8 +118,8 @@ def intake_plan(data, n, address, over=False):
         for prior in old.values():
             if not prior["key"] or prior["number"] == n or prior.get("duplicate_of") or frees_its_address(prior):
                 continue
-            if any(v and target(v) == target(address)
-                   for v in (prior["address"], prior.get("listed_address"))):
+            # A listing can stand at another address than the one that was entered for it.
+            if target(prior.get("listed_address") or prior["address"]) == target(address):
                 reason = prior["number"]
                 break
     if row and row.get("duplicate_of"):

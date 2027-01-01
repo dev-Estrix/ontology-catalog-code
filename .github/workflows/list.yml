@@ -17,7 +17,7 @@ env:
 
 jobs:
   list:
-    if: github.event_name == 'workflow_dispatch' || github.event.label.name == 'listed'
+    if: github.event_name == 'workflow_dispatch' || github.event.label.name == 'listed' || github.event.label.name == 'listed as entered'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
@@ -27,6 +27,7 @@ jobs:
     outputs:
       outcome: ${{ steps.decide.outputs.outcome || steps.curator.outputs.outcome }}
       recorded: ${{ steps.decide.outputs.recorded }}
+      label: ${{ steps.decide.outputs.label }}
     steps:
       - name: See whether the account which set the label, or which started this run by hand, is a curator
         id: curator
@@ -71,6 +72,7 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
           CATALOG_BASE_URL: ${{ vars.CATALOG_BASE_URL }}
           LABEL_TIME: ${{ github.event.issue.updated_at }}
+          LABEL: ${{ github.event.label.name }}
         run: |
           auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GITHUB_TOKEN" | base64 --wrap=0)"
           remote="https://github.com/${GITHUB_REPOSITORY}.git"
@@ -123,9 +125,15 @@ jobs:
             # The page and the label are read again at each try.
             GH_TOKEN="$GITHUB_TOKEN" gh api "repos/$GITHUB_REPOSITORY/issues/$NUMBER" > "$RUNNER_TEMP/issue.json"
             jq --raw-output '.body // ""' "$RUNNER_TEMP/issue.json" > "$RUNNER_TEMP/body.txt"
-            stands="$(jq '[.labels[].name] | index("listed") != null' "$RUNNER_TEMP/issue.json")"
+            # 'listed' lets the listing stand at the ontology's own IRI, if that gives the ontology, and 'listed as entered' at the
+            # address entered. A run that was started by hand takes the label that stands.
+            label="${LABEL:-$(jq --raw-output '[.labels[].name] | if index("listed as entered") then "listed as entered" else "listed" end' "$RUNNER_TEMP/issue.json")}"
+            # GitHub starts this job for a label in other letters as well, such as 'Listed'. That is none of the two.
+            label="$(printf '%s' "$label" | tr '[:upper:]' '[:lower:]')"
+            echo "label=$label" >> "$GITHUB_OUTPUT"
+            stands="$(jq --arg label "$label" '[.labels[].name] | index($label) != null' "$RUNNER_TEMP/issue.json")"
             if [ "$stands" != "true" ]; then
-              echo "The label 'listed' does not stand on the submission, so nothing is listed."
+              echo "The label '$label' does not stand on the submission, so nothing is listed."
               echo "outcome=none" >> "$GITHUB_OUTPUT"
               exit 0
             fi
@@ -133,7 +141,7 @@ jobs:
             mkdir -p "$RUNNER_TEMP/answer"
             # The program decides on these trees. It never sees the token.
             code=0
-            env --unset=GITHUB_TOKEN python -m ontology_catalog approve --number "$NUMBER" \
+            env --unset=GITHUB_TOKEN python -m ontology_catalog approve --number "$NUMBER" --label "$label" \
               --body-file "$RUNNER_TEMP/body.txt" --decided-at "$decided" --said "$RUNNER_TEMP/said.txt" --records catalog --data data \
               --comment "$RUNNER_TEMP/answer/comment.md" --listed "$RUNNER_TEMP/answer/listed" || code=$?
             if [ "$code" -ne 0 ]; then
@@ -216,6 +224,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           OUTCOME: ${{ needs.list.outputs.outcome }}
+          LABEL: ${{ needs.list.outputs.label || github.event.label.name }}
           PUBLISHED: ${{ needs.publish.result }}
         run: |
           again() {
@@ -244,11 +253,11 @@ jobs:
               else
                 say --body "Nothing was listed. The submission's page on the catalog says what the latest check found."
               fi
-              again gh issue edit "$NUMBER" --repo "$GITHUB_REPOSITORY" --remove-label listed || true
+              again gh issue edit "$NUMBER" --repo "$GITHUB_REPOSITORY" --remove-label "${LABEL:-listed}" || true
               ;;
             not-curator)
-              # The answer says that the label was taken off only when it was.
-              if again gh issue edit "$NUMBER" --repo "$GITHUB_REPOSITORY" --remove-label listed; then
+              # The answer says that the label was taken off only when it was. A run that was started by hand brought none.
+              if [ -n "$LABEL" ] && again gh issue edit "$NUMBER" --repo "$GITHUB_REPOSITORY" --remove-label "$LABEL"; then
                 say --body "Only the catalog's curator can list a submission. The label was taken off."
               else
                 say --body "Only the catalog's curator can list a submission."

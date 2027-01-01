@@ -149,9 +149,9 @@ def _render(rows, site, run, base_url, preview, records=None):
             assigned[row["key"]] = row
             if frees_its_address(row):
                 continue
-            for address in (row.get("address"), row.get("listed_address")):
-                if isinstance(address, str) and address:
-                    owners.setdefault(target(address), row)
+            address = row.get("listed_address") or row.get("address")
+            if isinstance(address, str) and address:
+                owners.setdefault(target(address), row)
     for raw in rows:
         row = _visible(raw)
         n = number(row["number"])
