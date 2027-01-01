@@ -10,10 +10,10 @@ from . import history, keys, waits
 from .disclosure import check_runner, protect
 from .evidence import MAX_RESULT, fault, load, packed, require, successful, utc, validate
 from .files import comment, save
-from .jobs import address_stop, binding, check_plan, next_check, plan, secondary
+from .jobs import address_stop, binding, check_plan, next_check, plan, secondary, unasked
 from .reading import target, utc_now
 from .register import active, pending, recheck, site_url
-from .pages import address_change, attempt_outcome, iri_held_back, issue_stop, november_notice, separate_result
+from .pages import address_change, attempt_outcome, issue_stop, november_notice, separate_result
 from .process import _stopped
 from .stops import place
 
@@ -244,11 +244,11 @@ def _pending_attempt(number, address, first, alternate, previous):
             and iri == previous["listed_address"] == previous["submitted"]["ontology_iri"]
             and successful(chosen, iri)):
         failed_at = previous.get("pending_iri_stop_at")
-        if previous.get("retry_submitted") and not iri_held_back(previous["latest"]):
+        if previous.get("retry_submitted") and not unasked(previous["latest"]):
             failed_at = previous["latest"]["checked_at"]
         # Keep the latest stop to block approval. A pause before the request
         # neither counts as a failure nor erases the date of an earlier one.
-        if iri_held_back(alternate) or not failed_at:
+        if unasked(alternate) or not failed_at:
             kept = dict(previous, retry_submitted=first, latest=alternate)
             if failed_at:
                 kept["pending_iri_stop_at"] = failed_at

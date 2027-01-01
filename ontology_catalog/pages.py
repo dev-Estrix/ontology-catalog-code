@@ -676,12 +676,6 @@ def address_change(row):
             "changed to the submitted address.")
 
 
-def iri_held_back(reading):
-    """A redirect shows a request at the IRI, even if the next host was paused."""
-    docs = reading.get("documents")
-    return bool(docs and not docs[0].get("hops") and (docs[0].get("stop") or {}).get("code") == "retry-later")
-
-
 def _submission_context(row):
     retry = row.get("retry_submitted")
     if retry:
@@ -696,7 +690,8 @@ def _submission_context(row):
             where, cause, _, remedy, actor = _stop_words(
                 retry["stop"], row, retry, _stopped_document(retry, retry["stop"]), _limitation(retry))
             first = " ".join(filter(None, (first, where, cause, remedy, actor)))
-        if iri_held_back(row["latest"]):
+        from .jobs import unasked
+        if unasked(row["latest"]):
             return (first + " A server pause prevented a request at the ontology IRI. "
                     "The catalog kept that address. This pause does not count as a failed request.")
         return (first + " The check at the previously chosen ontology IRI stopped. "

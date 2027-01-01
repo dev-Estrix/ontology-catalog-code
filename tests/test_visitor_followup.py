@@ -16,7 +16,7 @@ def text(html):
 
 def missing(address, day=4, status=404):
     stop = stops.explain("status-not-200", status=status)
-    doc = dict(asked=address, answered=address, status=status, depth=0, sha256=None, stop=stop)
+    doc = dict(asked=address, answered=address, status=status, depth=0, hops=[], sha256=None, stop=stop)
     return dict(reading(day, None, "refused"), documents=[doc], syntax=None, stop=stop,
                 imports=[], ontology_iri=None, fingerprint=None)
 
