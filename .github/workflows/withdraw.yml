@@ -1,0 +1,151 @@
+name: Withdraw
+
+on:
+  workflow_dispatch:
+    inputs:
+      key:
+        description: "The key of the listing to withdraw, such as oc-bf000088"
+        required: true
+        type: string
+      reason:
+        description: "The reason, which the listing's page will state"
+        required: true
+        type: choice
+        options:
+          - publisher-request
+          - retired
+          - rights
+          - identity
+
+permissions: {}
+
+env:
+  KEY: ${{ inputs.key }}
+  REASON: ${{ inputs.reason }}
+
+jobs:
+  withdraw:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    outputs:
+      recorded: ${{ steps.record.outputs.recorded }}
+    steps:
+      - name: See whether the account which started this run is a curator, and hold the key and the reason to their forms
+        id: curator
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ACCOUNT: ${{ github.actor }}
+          STARTER: ${{ github.triggering_actor }}
+          CURATORS: ${{ vars.CURATORS }}
+        run: |
+          # Only a key's form goes on to the program, which holds the key to its check digits and to the listings.
+          case "$KEY" in
+            oc-[0-9a-z][0-9a-z][0-9a-z][0-9a-z][0-9a-z][0-9a-z][0-9a-z][0-9a-z]) ;;
+            *) echo "This is not the form of a listing's key."; exit 1 ;;
+          esac
+          case "$REASON" in
+            publisher-request|retired|rights|identity) ;;
+            *) echo "This is not one of the four reasons."; exit 1 ;;
+          esac
+          # Two accounts are held to the rule: the one that first started the run,
+          # and the one that started this attempt, which is another when somebody runs an old run again.
+          named=no
+          case " $CURATORS " in *" $ACCOUNT "*) case " $CURATORS " in *" $STARTER "*) named=yes ;; esac ;; esac
+          level="$(gh api "repos/$GITHUB_REPOSITORY/collaborators/$STARTER/permission" --jq .permission)"
+          case "$named/$level" in
+            yes/admin|yes/write) echo "The account is a curator's and has write access." ;;
+            *)
+              echo "Only the catalog's curator can withdraw a listing. Nothing is withdrawn."
+              exit 1
+              ;;
+          esac
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: data
+          path: data
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Install the pinned packages
+        run: python -m pip install --require-hashes --no-deps -r requirements.txt
+      - name: Withdraw, record both branches in one push, and withdraw again if another run came first
+        id: record
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GITHUB_TOKEN" | base64 --wrap=0)"
+          remote="https://github.com/${GITHUB_REPOSITORY}.git"
+          main="$GITHUB_WORKSPACE"
+          data="$GITHUB_WORKSPACE/data"
+          for tree in "$main" "$data"; do
+            git -C "$tree" config user.name "github-actions[bot]"
+            git -C "$tree" config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          done
+          fresh() {
+            # Both branches at their tips, read in one fetch so that they belong together, with nothing left of an earlier try.
+            git -C "$main" -c "http.extraheader=$auth" fetch --quiet --depth=1 --update-shallow "$remote" \
+              "+refs/heads/main:refs/remotes/tip/main" "+refs/heads/data:refs/remotes/tip/data"
+            git -C "$main" reset --quiet --hard refs/remotes/tip/main
+            git -C "$main" clean --quiet -fd -- catalog
+            git -C "$data" fetch --quiet --update-shallow "$main" "+refs/remotes/tip/data:refs/remotes/tip/data"
+            git -C "$data" reset --quiet --hard refs/remotes/tip/data
+            git -C "$data" clean --quiet -fd
+          }
+          for attempt in 1 2 3 4 5 6 7 8; do
+            fresh
+            # The program changes the listing's record and its submission on these trees. It never sees the token.
+            code=0
+            env --unset=GITHUB_TOKEN python -m ontology_catalog withdraw --key "$KEY" --reason "$REASON" --records catalog --data data || code=$?
+            if [ "$code" -ne 0 ]; then
+              # If the branches moved while the program read them, the two trees may not belong together: try again.
+              now="$(git -c "http.extraheader=$auth" ls-remote "$remote" refs/heads/main refs/heads/data | cut -f1 | tr '\n' ' ')"
+              had="$(git -C "$main" rev-parse refs/remotes/tip/main refs/remotes/tip/data | tr '\n' ' ')"
+              if [ "$now" != "$had" ]; then
+                echo "The branches moved during the withdrawal. It is made again."
+                continue
+              fi
+              echo "The program withdrew nothing. No listing has this key, or the listing was withdrawn for another reason."
+              exit "$code"
+            fi
+            git -C "$data" add --all
+            git -C "$main" add --all -- catalog
+            changed=no
+            if ! git -C "$data" diff --cached --quiet; then
+              git -C "$data" commit --quiet --message "Withdraw the listing $KEY"
+              changed=yes
+            fi
+            if ! git -C "$main" diff --cached --quiet; then
+              git -C "$main" commit --quiet --message "Withdraw the listing $KEY"
+              changed=yes
+            fi
+            if [ "$changed" = no ]; then
+              echo "The listing was withdrawn for this reason already. Nothing to record."
+              exit 0
+            fi
+            # One push for both branches: either both move or neither does.
+            git -C "$main" fetch --quiet "$data" HEAD
+            if git -C "$main" -c "http.extraheader=$auth" push --atomic "$remote" FETCH_HEAD:refs/heads/data HEAD:refs/heads/main; then
+              echo "recorded=yes" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            echo "Another run wrote first. The withdrawal is made again on the new state."
+            sleep $(( (RANDOM % 8) + attempt ))
+          done
+          echo "The withdrawal could not be recorded after eight tries."
+          exit 1
+
+  publish:
+    needs: withdraw
+    if: needs.withdraw.outputs.recorded == 'yes'
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    uses: ./.github/workflows/publish.yml

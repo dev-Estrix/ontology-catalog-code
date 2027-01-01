@@ -82,6 +82,23 @@ class WorkflowCommands(unittest.TestCase):
                  **ISSUE, **TREES)
         ])
 
+    def test_withdraw(self):
+        from ontology_catalog.register import WITHDRAWAL_REASONS
+        text = workflow("withdraw")
+        self.assertEqual(commands(text), [dict(command="withdraw", key="$KEY", reason="$REASON", **TREES)])
+        options = re.search(r"        options:\n((?:          - .+\n)+)", text)[1]
+        self.assertEqual([line.split("- ")[1] for line in options.splitlines()], list(WITHDRAWAL_REASONS))
+        self.assertIn("|".join(WITHDRAWAL_REASONS) + ") ;;", text)
+        # What the maintainer types travels in the environment alone.
+        self.assertNotIn("${{ inputs", text.split("\njobs:\n")[1])
+        check = [step for step in text.split("      - name: ") if "CURATORS:" in step]
+        self.assertEqual(len(check), 1)
+        for words in ("/permission", "github.triggering_actor", '" $STARTER "', '" $ACCOUNT "'):
+            self.assertIn(words, check[0])
+        self.assertIn("exit 1", check[0].split("yes/admin|yes/write)")[1])
+        self.assertLess(text.index("CURATORS:"), text.index("ontology_catalog withdraw"))
+        self.assertIn("push --atomic", text)
+
     def test_publish(self):
         self.assertEqual(commands(workflow("publish")), [
             dict(command="build", out=TEMP / "site", base_url="site-base", **TREES)
@@ -103,7 +120,8 @@ class WorkflowCommands(unittest.TestCase):
         self.assertIn("push --atomic", checks[1])
 
     def test_recording_loops_repeat_the_decision_with_both_tips(self):
-        for name, command in (("check", "accept check"), ("intake", "accept intake"), ("list", "approve")):
+        for name, command in (("check", "accept check"), ("intake", "accept intake"), ("list", "approve"),
+                              ("withdraw", "withdraw")):
             with self.subTest(name=name):
                 text = workflow(name)
                 self.assertNotIn("git rebase", text)

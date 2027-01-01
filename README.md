@@ -26,7 +26,7 @@ Every result carries one of four labels.
 
 - **Complete as read.** Both readers finished the ontology's file and its imports. The evidence says what limits remain on what they understood.
 - **Incomplete as read.** The axiom reader reported some axioms, and something stayed open: a check stopped, the two readers disagreed, a statement was left unread, or the reader had to guess what an undeclared annotation property is. The result says which.
-- **No file received, or no axioms read.** The check gave no usable reading of the axioms, either because no file arrived or because the axiom reader read none of the file that did. The result says why. The catalog's records name this outcome `refused`.
+- **No file received, or no axioms read.** The check gave no usable reading of the axioms, either because no file arrived, or because the axiom reader could not read the file that did or found no axioms in it. The result says why. The catalog's records name this outcome `refused`.
 - **Catalog error.** The catalog could not produce a reliable result. This says nothing about the file.
 
 A listing's page keeps three readings apart, each with its date.
@@ -61,7 +61,7 @@ To look at five example pages, run `python -m tests.preview --out build/preview`
 - `ontology_catalog/` is the program.
 - `catalog/ontologies/` holds one record for each listed ontology. A record is written when the curator lists a submission.
 - The branch `data` holds what the runs write: the submissions, the readings, and each listing's history. Nobody edits it by hand.
-- `.github/workflows/` holds the runs: one when a form arrives, one when the curator lists an ontology, one each day, and one that builds and publishes the pages.
+- `.github/workflows/` holds the runs: one when a form arrives, one when the curator lists an ontology, one when the curator withdraws a listing, one each day, one that builds and publishes the pages, and one that tests the program.
 - `practice/` holds two invented files, `grove.ttl` and `leaf.ttl`, which the site serves. Grove imports Leaf. Submit either at this site's own address to try the form. The catalog marks such submissions as practice and leaves their listings out of the count.
 
 ## License
