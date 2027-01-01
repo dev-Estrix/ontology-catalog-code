@@ -59,7 +59,7 @@ def _worker():
         # Pass the very bytes we just checked. Never reopen the input by name.
         reply = {"header": read_header(_Source(raw), base, asked=asked)}
     except HeaderError as exc:
-        reply = {"stop": exc.code}
+        reply = {"stop": exc.code, "facts": exc.facts}
     data = json.dumps(reply, allow_nan=False).encode()
     if len(data) > _MAX_REPLY:
         raise ValueError("Header result too large")
@@ -80,7 +80,11 @@ def isolated_header(path: Path, base: str, *, asked: str, digest: str, seconds=M
     """Return a header or a fixed stop. A worker fault never becomes a parse finding."""
     if path.is_symlink() or path.parent.is_symlink() or not path.is_file() or not 0 < seconds <= MAX_SECONDS:
         raise ValueError("Invalid header request")
+    from .header import HeaderError
+    from .reading import stop_facts
+
     request = [str(path.resolve()), base, asked, digest, _libraries()]
+    facts = {}
     try:
         process = subprocess.run(
             [sys.executable, "-ISB", str(Path(__file__).resolve())],
@@ -102,13 +106,13 @@ def isolated_header(path: Path, base: str, *, asked: str, digest: str, seconds=M
                 raise ValueError("Invalid header reply")
             if message.keys() == {"header"} and type(message["header"]) is dict:
                 return message["header"]
-            if message.keys() != {"stop"} or type(message["stop"]) is not str:
+            if message.keys() != {"stop", "facts"} or type(message["stop"]) is not str:
                 raise ValueError("Invalid header reply")
-            code = message["stop"]
+            code, facts = message["stop"], message["facts"]
             if not re.fullmatch("[a-z][a-z0-9-]{0,63}", code):
                 raise ValueError("Invalid header stop")
-    from .header import HeaderError
-    raise HeaderError(code)
+            stop_facts(code, facts)
+    raise HeaderError(code, **facts)
 
 
 if __name__ == "__main__":

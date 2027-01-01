@@ -132,19 +132,235 @@ class HeaderTests(TestCase):
         self.assertEqual(result["imports"], ["https://example.org/tree/roots/nut"])
         self.assertIsNone(result["version_iri"])
 
-    def test_web_page_without_its_first_tags_is_still_a_web_page(self):
-        page = "<title>Trees</title>\n<p>a<br>b"
-        for before in ("", '<meta charset="utf-8">\n', "<!-- a -->\n<!doctype html>\n", "<BODY>",
-                       '\n<?xml version="1.0"?>\n<!DOCTYPE html>\n', "<script>var a = 1 < 2;</script>\n<html>",
-                       "<!-- a -- b --><!DOCTYPE html>", "\ufeff<!-- a -->\n<!-- b -->\n<head>"):
-            with self.subTest(before=before):
-                self.stop(before + page, "web-page")
-        # Turtle can begin with such a name. And a page that a file only mentions is none.
-        row = self.read(f"<title> a <{OWL}Ontology> .")
-        self.assertEqual(row["ontology_iri"], "https://example.org/releases/title")
-        for body in ("<titles>Trees</titles>", f"<!-- <html> -->\n<r:RDF xmlns:r='{RDF}'><a></r:RDF>"):
-            with self.subTest(body=body):
-                self.stop(body, "parse-failed")
+    def test_xml_is_read_in_the_encoding_that_it_states(self):
+        """By its byte order mark, then by its XML declaration, and otherwise in UTF-8."""
+        name = "https://example.org/Bäume"
+        for stated, mark, codec in (
+            (None, b"", "utf-8"), (None, b"\xef\xbb\xbf", "utf-8"), ("UTF-8", b"\xef\xbb\xbf", "utf-8"),
+            ("utf8", b"", "utf-8"), (None, b"\xff\xfe", "utf-16-le"), (None, b"\xfe\xff", "utf-16-be"),
+            ("UTF-16", b"\xff\xfe", "utf-16-le"), ("UTF-16", b"", "utf-16-be"), ("UTF-16LE", b"\xff\xfe", "utf-16-le"),
+            ("ISO-8859-1", b"", "latin-1"), ("latin1", b"", "latin-1"), ("windows-1252", b"", "cp1252"),
+            ("ISO-8859-1", b"", "utf-8"),
+        ):
+            declaration = f'<?xml version="1.0" encoding="{stated}"?>' if stated else ""
+            for body in (f'<r:RDF xmlns:r="{RDF}" xmlns:o="{OWL}"><o:Ontology r:about="{name}"/></r:RDF>',
+                         f'<Ontology xmlns="{OWL}" ontologyIRI="{name}"/>'):
+                with self.subTest(stated=stated, mark=mark, codec=codec, body=body[:8]):
+                    header = self.read(mark + (declaration + body).encode(codec))
+                    latin = stated in ("ISO-8859-1", "latin1")
+                    garbled = name.encode().decode("latin-1")
+                    self.assertEqual(header["ontology_iri"], garbled if latin and codec == "utf-8" else name)
+                    self.assertEqual(header.get("encoding"), {
+                        "utf-16-le": "UTF-16LE", "utf-16-be": "UTF-16BE", "cp1252": "windows-1252",
+                        "latin-1": "ISO-8859-1"}.get(codec, "ISO-8859-1" if latin else None))
+
+    def fails(self, raw, code, **facts):
+        """The stop, and what the record says of the file beside it."""
+        with self.assertRaises(HeaderError) as result:
+            self.read(raw)
+        self.assertEqual((result.exception.code, result.exception.facts), (code, facts))
+
+    def test_file_that_is_not_in_the_encoding_it_states(self):
+        body = f'<Ontology xmlns="{OWL}" ontologyIRI="https://example.org/Bäume"/>'
+        named = lambda name: f'<?xml version="1.0" encoding="{name}"?>' + body
+        lone = named("UTF-16").replace("ä", "\ud800").encode("utf-16-le", "surrogatepass")
+        for raw, name in (
+            (b"\xef\xbb\xbf" + named("ISO-8859-1").encode(), "ISO-8859-1"),
+            (b"\xef\xbb\xbf" + named("US-ASCII").encode(), "US-ASCII"),
+            (b"\xef\xbb\xbf" + named("GBK").encode(), "GBK"),
+            (b"\xef\xbb\xbf" + named("Shift_JIS").replace("ä", "a").encode(), "Shift_JIS"),
+            (b"\xff\xfe" + named("Shift_JIS").encode("utf-16-le"), "Shift_JIS"),
+            (b"\xff\xfe" + named("UTF-8").encode("utf-16-le"), "UTF-8"),
+            (b"\xff\xfe" + named("UTF-16BE").encode("utf-16-le"), "UTF-16BE"),
+            (named("UTF-16").encode(), "UTF-16"),
+            (named("ISO-8859-1").encode("utf-16-le"), "ISO-8859-1"), (named("UTF-8").encode("latin-1"), "UTF-8"),
+            (b"\xff\xfe" + lone, "UTF-16"), (b"\xff\xfe" + body.encode("utf-16-le") + b"\n", "UTF-16"),
+            (named("windows-1252").encode("latin-1").replace(b"\xe4", b"\x81"), "windows-1252"),
+            (b"\xef\xbb\xbf" + body.encode("latin-1"), "UTF-8"),
+        ):
+            with self.subTest(raw=raw[:60]):
+                self.fails(raw, "encoding-conflict", encoding=name)
+        for raw in (body.encode("utf-16-le"), body.encode("utf-16-be"), body.encode("latin-1"),
+                    ("\n" + body).encode("utf-16-le"), (" " + body).encode("utf-16-be"),
+                    (PREFIX + "<> a o:Ontology . # für").encode("utf-16-le"),
+                    (PREFIX + '<> a o:Ontology ; <#note> "Bäume </b>" .').encode("latin-1"),
+                    "<https://example.org/a> <https://example.org/b> 'ä' .".encode("latin-1"),
+                    "<x><y>für</y></x>".encode("latin-1"), "<!-- für --><x/>".encode("latin-1")):
+            with self.subTest(raw=raw[:60]):
+                self.fails(raw, "encoding-conflict")
+        # A mark states an encoding that Turtle does not have, and the file is in it. So the general stop is the true
+        # one, as it is for what is no text at all.
+        for raw in ((PREFIX + "<> a o:Ontology .").encode("utf-16"), (PREFIX + "<> a o:Ontology .").encode("utf-32"),
+                    "\ufeff<x/>".encode("utf-32-be"), b"PK\x03\x04\x14\0\xe4", b"\x1f\x8b\x08\0\xff"):
+            with self.subTest(raw=raw[:60]):
+                self.fails(raw, "parse-failed")
+
+    def test_zeros_without_a_mark_state_no_encoding(self):
+        """UTF-8 has that sign as well, and a comment in Turtle can hold it."""
+        turtle = f"<https://example.org/a> a <{OWL}Ontology> ."
+        for start in (b"#\0\n", b"#\0 note\n", b"# \0\n", b"\xef\xbb\xbf#\0\n"):
+            with self.subTest(start=start):
+                self.assertEqual(self.read(start + turtle.encode())["ontology_iri"], "https://example.org/a")
+        xml = f'<Ontology xmlns="{OWL}" ontologyIRI="https://example.org/a"/>'
+        for raw in (xml.encode("utf-16-le"), xml.encode("utf-16-be"), turtle.encode("utf-16-le"),
+                    ('<?xml version="1.0"?>' + xml).encode("utf-16-le"), xml.encode("utf-32-le"), b"\0asm\1\0\0\0"):
+            with self.subTest(raw=raw[:60]):
+                # Each byte is UTF-8. So no one can say that the encoding is at fault.
+                self.fails(raw, "parse-failed")
+        # They still tell how to look for a declaration.
+        raw = ('<?xml version="1.0" encoding="UTF-16"?>' + xml).encode("utf-16-le")
+        self.assertEqual(self.read(raw)["encoding"], "UTF-16LE")
+
+    def test_xml_declaration_is_read_to_its_end(self):
+        body = f'<Ontology xmlns="{OWL}" ontologyIRI="https://example.org/Bäume"/>'
+        wide = '<?xml version="1.0"' + " " * 70000
+        for name, codec in (("ISO-8859-1", "latin-1"), ("UTF-16", "utf-16-le"), ("UTF-16", "utf-16")):
+            with self.subTest(codec=codec):
+                header = self.read((f'{wide}encoding="{name}"?>' + body).encode(codec))
+                self.assertEqual(header["ontology_iri"], "https://example.org/Bäume")
+        self.fails(wide + body, "parse-failed")
+
+    def test_mark_and_declaration_agree_under_any_name_of_one_encoding(self):
+        name = "https://example.org/Bäume"
+        for mark, codec, stated in (
+            (b"\xef\xbb\xbf", "utf-8", ("UTF-8", "utf8", "utf-8-sig", "csUTF8", "UTF_8", "u8")),
+            (b"\xff\xfe", "utf-16-le", ("UTF-16", "utf16", "csUTF16", "UTF-16LE", "csUTF16LE")),
+            (b"\xfe\xff", "utf-16-be", ("UTF-16", "UTF-16BE", "csUTF16BE")),
+            (b"", "latin-1", ("ISO-8859-1", "latin1", "csISOLatin1", "l1", "IBM819", "ISO_8859-1")),
+            (b"", "cp1252", ("windows-1252", "cp1252", "cswindows1252")), (b"", "koi8-r", ("KOI8-R", "csKOI8R")),
+        ):
+            for other in stated:
+                with self.subTest(codec=codec, stated=other):
+                    text = f'<?xml version="1.0" encoding="{other}"?><Ontology xmlns="{OWL}" ontologyIRI="{{}}"/>'
+                    letter = name if codec != "koi8-r" else name.replace("ä", "ж")
+                    self.assertEqual(self.read(mark + text.format(letter).encode(codec))["ontology_iri"], letter)
+
+    def test_line_that_looks_like_an_xml_declaration_and_is_none(self):
+        body = f'<Ontology xmlns="{OWL}" ontologyIRI="https://example.org/Bäume"/>'
+        sound = '<?xml version="1.0" encoding="ISO-8859-1"?>'
+        for text, why in (
+            ("\n" + sound, "not-first"), (" " + sound, "not-first"), ("<!-- für -->" + sound, "not-first"),
+            (sound.replace(' version="1.0"', ""), "no-version"), ("<?xml ?>", "no-version"),
+            ('<?xml encoding="ISO-8859-1" version="1.0"?>', "other-form"),
+            ('<?xml version="1.0" standalone="yes" encoding="ISO-8859-1"?>', "other-form"),
+            (sound.replace("ISO-8859-1", "8859-1"), "other-form"), (sound.replace("?>", ">"), "other-form"),
+            (sound.replace("ISO-8859-1", "ISO_8859-1:1987"), "other-form"),
+            (sound.replace("ISO-8859-1", "ISO 8859-1"), "other-form"), (sound.replace("ISO-8859-1", ""), "other-form"),
+            # XML counts none of these as a declaration. So no encoding is stated, and none is told.
+            ('<?XML version="1.0" encoding="UTF-16"?>', "other-form"),
+            ('<?xml VERSION="1.0" ENCODING="GBK"?>', "no-version"),
+            ('<?xml version="1,0" encoding="UTF-16"?>', "other-form"),
+            ('<?xml version="1.0" encoding="GBK" standalone="Yes"?>', "other-form"),
+        ):
+            for codec in ("latin-1", "utf-8", "utf-8-sig", "utf-16", "utf-16-le"):
+                with self.subTest(text=text, codec=codec):
+                    self.fails((text + body).encode(codec), "xml-declaration", xml_declaration=why)
+        # This reader does not ask for the version, so the file is read. It states no encoding by such a line either.
+        for line in ('<?xml version="2.0"?>', '<?xml version="" encoding="ISO-8859-1"?>'):
+            self.assertEqual(self.read(line + body)["ontology_iri"], "https://example.org/Bäume")
+        # A sound declaration is not to blame for a mistake further on.
+        self.fails(sound + '<x:x xmlns:x="urn:example:x">', "parse-failed")
+
+    def test_encoding_that_the_two_readers_do_not_read_alike(self):
+        body = f'<Ontology xmlns="{OWL}" ontologyIRI="https://example.org/木"/>'
+        for name, codec in (("Shift_JIS", "shift_jis"), ("EUC-JP", "euc_jp"), ("GB18030", "gb18030"), ("Big5", "big5"),
+                            ("ISO-2022-JP", "iso2022_jp"), ("UTF-7", "utf-7"), ("UTF-32", "utf-32"),
+                            ("UTF-32", "utf-32-le"), ("UTF-32", "utf-32-be"), ("ISO-10646-UCS-2", "utf-16"),
+                            ("x-mine", "utf-8"), ("hex", "utf-8")):
+            text = f'<?xml version="1.0" encoding="{name}"?>{body}'
+            with self.subTest(name=name):
+                self.fails(text.encode(codec), "encoding-not-read", encoding=name)
+                if name in ("Shift_JIS", "EUC-JP", "GB18030", "Big5"):
+                    # Where every letter is ASCII, it makes no difference.
+                    header = self.read(text.replace("木", "tree").encode(codec))
+                    self.assertEqual(header["ontology_iri"], "https://example.org/tree")
+                    self.assertNotIn("encoding", header)
+        for name, raw in (
+            ("UTF-32", '\ufeff<?xml version="1.0" encoding="UTF-32"?><x/>'.encode("utf-32-be")),
+            # No one can say that this name and the mark mean two encodings.
+            ("x-mine", b'\xef\xbb\xbf<?xml version="1.0" encoding="x-mine"?><x/>'),
+            ("ISO-10646-UCS-2", b'<?xml version="1.0" encoding="ISO-10646-UCS-2"?><x/>'),
+            ("IBM037", b'<?xml version="1.0" encoding="IBM037"?><x/>'),
+            ("hex", b'<?xml version="1.0" encoding="hex"?><x/>'),
+            ("csUTF", b'<?xml version="1.0" encoding="csUTF"?><x/>'),
+            ("unicode_escape", b'<?xml version="1.0" encoding="unicode_escape"?><x/>'),
+        ):
+            with self.subTest(raw=raw[:12]):
+                self.fails(raw, "encoding-not-read", encoding=name)
+        # Python could read this one alone. Java has its own table for it, and nobody has compared the two.
+        text = f'<?xml version="1.0" encoding="macintosh"?>{body}'
+        self.fails(text.replace("木", "Bäume").encode("mac-roman"), "encoding-not-read", encoding="macintosh")
+        # No registered name is so long, and the record does not repeat it.
+        self.fails(f'<?xml version="1.0" encoding="{"n" * 41}"?>{body}', "encoding-not-read")
+
+    def test_web_page_is_called_one_only_where_that_is_certain(self):
+        page = "<!doctype html>\n<title>Nicht gefunden</title><p>Für immer<br>"
+        for text in (page, page.replace("<!doctype html>", "<HTML lang='de'>"), "\n \xa0" + page, "<!-- x -->\n" + page,
+                     '<?xml version="1.0"?>\n<!-- x -->\n'
+                     + page.replace("<!doctype html>", '<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN">'),
+                     '<div xmlns="http://www.w3.org/1999/xhtml"><p>Nicht gefunden</p></div>',
+                     '<x:p xmlns:x="http://www.w3.org/1999/xhtml">gone</x:p>'):
+            for codec in ("utf-8", "utf-8-sig", "utf-16"):
+                with self.subTest(text=text[:40], codec=codec):
+                    self.fails(text.encode(codec), "web-page")
+        for raw in (page.encode("latin-1"), ('<?xml version="1.0" encoding="UTF-16"?>' + page).encode(),
+                    b"\xef\xbb\xbf" + ('<?xml version="1.0" encoding="x-mine"?>' + page).encode()):
+            self.fails(raw, "web-page")
+        for codec in ("utf-8-sig", "utf-16"):
+            self.fails(" \n ".encode(codec), "empty-body")
+        for raw in ("<html><p>gone</p></html>", "<!-- x --><HTML>gone",
+                    '<html xmlns="http://www.w3.org/TR/REC-html40"/>',
+                    '<?xml version="1.0"?><html xmlns="http://www.w3.org/TR/REC-html40"><p>gone<br></html>'):
+            self.fails(raw, "web-page")
+        # An instruction can quote such a tag. The file begins with its root all the same.
+        name = "https://example.org/a"
+        for line in ('<?xml-stylesheet href="a.xsl" title="tree -> <html>"?>', "<?xml-note a > <!DOCTYPE html > ?>"):
+            for body in (f'<r:RDF xmlns:r="{RDF}" xmlns:o="{OWL}"><o:Ontology r:about="{name}"/></r:RDF>',
+                         f'<Ontology xmlns="{OWL}" ontologyIRI="{name}"></Ontology>'):
+                with self.subTest(line=line, body=body[:8]):
+                    self.assertEqual(self.read(line + body)["ontology_iri"], name)
+                    self.fails(line + body[:-4], "parse-failed")
+        # Another vocabulary can have such a name, and a name of Turtle can begin with these letters.
+        for raw in ('<x:html xmlns:x="urn:example:x"/>', '<?xml version="1.0"?><html xmlns="urn:example:x"/>'):
+            self.assertIsNone(self.read(raw)["ontology_iri"])
+        self.assertEqual(self.read(f"<html/tree> a <{OWL}Ontology> .")["ontology_iri"],
+                         "https://example.org/releases/html/tree")
+        self.fails(f"<html/tree> a <{OWL}Ontology> . <a", "parse-failed")
+
+    def test_tags_of_html_are_told_beside_the_stop(self):
+        """The file stays a file, since nobody can be sure. A curator sees what was found."""
+        page = "<!doctype html>\n<title>Nicht gefunden</title><p>Für immer<br>"
+        for raw, code, facts in (
+            ("<h1>Not found</h1>", "parse-failed", {}), ("<p>gone</p>", "parse-failed", {}),
+            ("<div class='x'>Not found</div>", "invalid-iri", {}),
+            ("<head><title>x</title></head>", "parse-failed", {}),
+            ("Warning: x in index.php on line 3\n" + page, "parse-failed", {}),
+            ("<br />\n<b>Warning</b>: x<br />\n" + page, "invalid-iri", {}),
+            ('<div xmlns="http://www.w3.org/1999/xhtml"><p>a<br></div>', "invalid-iri", {}),
+            # Without a mark the bytes of UTF-16 do not say for certain what they are.
+            (page.encode("utf-16-le"), "encoding-conflict", {}),
+            (("\n" + page).encode("utf-16-be"), "encoding-conflict", {}),
+            ("<h1>Not found</h1>".encode("utf-16-le"), "parse-failed", {}),
+            ('<?xml version="1.0" encoding="UTF-16"?><p>gone</p>', "encoding-conflict", {"encoding": "UTF-16"}),
+            ('<?xml version="1.0" encoding="x-mine"?><p>für</p>', "encoding-not-read", {"encoding": "x-mine"}),
+            # An ontology can quote a tag as well.
+            (f"# From the <html> version\n{PREFIX}<> a o:Ontology ; o:imports <file:///c/leaf> .", "invalid-iri", {}),
+        ):
+            with self.subTest(raw=raw[:50]):
+                self.fails(raw, code, html_tags=True, **facts)
+        for raw, code in (
+            ("404 page not found", "parse-failed"), ("<x><y>Oak</y></x>", "parse-failed"),
+            # In Turtle these are names. Nothing closes them.
+            (f"<main> a <{OWL}Ontology> ; <note> 'x", "header-reader-stop"),
+            (f"<title> a <{OWL}Ontology> . <a", "parse-failed"),
+            (PREFIX + '<> a o:Ontology ; <#note> "<p>x</p>" ; .\n<> o:imports', "header-reader-stop"),
+            # To look behind many comments must not take longer than to read them.
+            ("<!-- x -->\n" * 5000 + f'<r:RDF xmlns:r="{RDF}"><broken', "parse-failed"),
+        ):
+            with self.subTest(raw=raw[:50]):
+                self.fails(raw, code)
+        self.fails("<!-- x -->\n" * 5000 + page, "web-page")
+        self.fails("<!-- x -->\n" * 7000 + page, "parse-failed")
 
     def test_untrusted_body(self):
         for body, reason in [
@@ -156,7 +372,7 @@ class HeaderTests(TestCase):
             ('{"@context":{"leaf":"https://example.org/leaf"}}', "unsupported-syntax"),
             (b"\xff", "parse-failed"),
             ("<broken></broken>", "header-reader-stop"),
-            ('<?xml version="1.0" encoding="unknown"?><x/>', "parse-failed"),
+            ('<?xml version="1.0" encoding="unknown"?><x/>', "encoding-not-read"),
             (f'<Ontology xmlns="{OWL}" ontologyIRI="leaf">', "parse-failed"),
             (PREFIX + "<> a o:Ontology .\n<> o:imports", "header-reader-stop"),
         ]:

@@ -325,6 +325,7 @@ class ExchangeTests(unittest.TestCase):
         self.assertIn("previous_iri_stop_at is present, it dates the earlier of the two", limits)
         self.assertIn("If local_names is present on a document", limits)
         self.assertIn("a reference that looks like a path on one computer", limits)
+        self.assertIn("If encoding is present on a document", limits)
         self.assertNotIn("the first unsuccessful retry", limits)
         self.assertIn("pending_iri_stop_at", limits)
         self.assertIn("unchanged when the listed reading is the only one", limits)

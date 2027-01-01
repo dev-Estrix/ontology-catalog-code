@@ -103,6 +103,25 @@ runpy.run_path(sys.argv[1], run_name="__main__")
                 self.read()
             self.assertNotIn("unexpected detail", str(caught.exception))
 
+    def test_facts_beside_a_stop_are_of_a_fixed_kind(self):
+        """The worker has read a hostile file. Its parent takes only what the record can hold."""
+        for code, facts, allowed in (
+            ("encoding-not-read", {"encoding": "Shift_JIS"}, True), ("encoding-not-read", {}, True),
+            ("parse-failed", {"html_tags": True}, True), ("xml-declaration", {"xml_declaration": "not-first"}, True),
+            *(("encoding-not-read", {"encoding": name}, False) for name in ("<b>", "", 7, None, "a b", "x" * 41)),
+            ("parse-failed", {"encoding": "UTF-16"}, False), ("parse-failed", {"html_tags": "yes"}, False),
+            ("parse-failed", {"xml_declaration": "not-first"}, False), ("xml-declaration", {}, False),
+            ("xml-declaration", {"xml_declaration": "<b>"}, False), ("parse-failed", {"title": "x"}, False),
+            ("parse-failed", None, False), ("parse-failed", ["html_tags"], False),
+        ):
+            reply = json.dumps({"stop": code, "facts": facts}).encode()
+            with self.subTest(code=code, facts=facts), patch.object(
+                subprocess, "run", return_value=subprocess.CompletedProcess([], 0, stdout=reply)
+            ), self.assertRaises(HeaderError if allowed else ValueError) as caught:
+                self.read()
+            if allowed:
+                self.assertEqual((caught.exception.code, caught.exception.facts), (code, facts))
+
     def test_linux_limit_never_raises_a_tighter_existing_limit(self):
         unlimited = resource.RLIM_INFINITY
         cap = 2 * 1024**3

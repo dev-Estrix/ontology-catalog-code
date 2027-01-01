@@ -8,7 +8,9 @@ from unittest import TestCase
 from unittest.mock import patch
 
 from ontology_catalog import axioms, evidence
+from ontology_catalog.checks import validate_documents
 from ontology_catalog.reading import collect, inspect
+from ontology_catalog.stops import explain
 from tests.practice import Practice, ROOT, LEAF, ORIGIN, turtle
 
 
@@ -231,6 +233,66 @@ class EvidenceTests(TestCase):
         imported["guessed_examples"] = [name]
         with self.assertRaises(ValueError):
             evidence.validate(result, ROOT)
+
+    def test_encoding_of_a_file_is_recorded_with_what_it_explains(self):
+        def check(raw):
+            source = Practice()
+            source.routes[ROOT] = 200, raw
+            return inspect(ROOT, source)
+
+        says = '<?xml version="1.0" encoding="{}"?>'.format
+        body = f'<Ontology xmlns="http://www.w3.org/2002/07/owl#" ontologyIRI="{ROOT}"/>'
+        self.assertNotIn("encoding", check((says("windows-1252") + body).encode())["documents"][0])
+        headers = check((says("UTF-16") + body).encode("utf-16"))
+        result = evidence.combine(headers, answer(headers["documents"]))
+        self.assertEqual(result["documents"][0]["encoding"], "UTF-16LE")
+        self.assertEqual(evidence.validate(result, ROOT), result)
+        row = result["documents"][0]
+        validate_documents([row], ROOT)
+        for changes in ({"encoding": "UTF-8"}, {"encoding": "Shift_JIS"}, {"encoding": None}, {"syntax": "Turtle"},
+                        {"html_tags": True}, {"xml_declaration": "not-first"}):
+            with self.subTest(changes=changes), self.assertRaises(ValueError):
+                validate_documents([dict(row, **changes)], ROOT)
+
+        turtle = f"<{ROOT}> a <http://www.w3.org/2002/07/owl#Ontology> . # für"
+        conflict = "The file is not in the encoding that it states, or in UTF-8 where it states none."
+        none = "A line of the file looks like an XML declaration and is none by the rules of XML."
+        for raw, facts, code, cause, remedy in (
+            ((says("Shift_JIS") + "<木/>").encode("shift_jis"), {"encoding": "Shift_JIS"}, "encoding-not-read",
+             "The file states the encoding “Shift_JIS”. The catalog’s readers do not read it.", "Review support"),
+            ((says("x" * 41) + body).encode(), {}, "encoding-not-read",
+             "The catalog’s readers do not read the encoding that this file states.",
+             "save the file in UTF-8 and let its XML declaration name UTF-8"),
+            ((says("GBK") + body).encode("utf-8-sig"), {"encoding": "GBK"}, "encoding-conflict",
+             conflict, "let the declaration name UTF-8"),
+            ((body + "<!-- für -->").encode("utf-16-le"), {}, "encoding-conflict", conflict,
+             "let the declaration name UTF-8"),
+            (turtle.encode("latin-1"), {}, "encoding-conflict", conflict, "Save the file in UTF-8."),
+            (("\n" + says("ISO-8859-1") + body).encode(), {"xml_declaration": "not-first"}, "xml-declaration", none,
+             "the very first thing in the file"),
+            (('<?xml encoding="UTF-8"?>' + body).encode(), {"xml_declaration": "no-version"}, "xml-declaration", none,
+             'in the form <?xml version="1.0" encoding="NAME"?>, where NAME is the name of the file’s encoding. It '
+             'begins with a letter and holds only letters, digits, and the signs . _ - . Or remove the declaration if'),
+            (b"<h1>Not found</h1>", {"html_tags": True}, "parse-failed", "The reader could not parse the document.",
+             "Check the file’s syntax"),
+        ):
+            with self.subTest(code=code, facts=facts):
+                stopped = check(raw)
+                row = stopped["documents"][0]
+                self.assertEqual((stopped["stop"]["code"], stopped["stop"]["cause"]), (code, cause))
+                self.assertIn(remedy, stopped["stop"]["remedy"])
+                found = {key: row[key] for key in ("encoding", "xml_declaration", "html_tags") if key in row}
+                self.assertEqual(found, facts)
+                self.assertTrue(evidence.has_file(stopped))
+                self.assertEqual(evidence.validate(stopped, ROOT), stopped)
+                # The row holds only what belongs to its stop, and where the stop repeats a fact both say the same.
+                for other in ({"html_tags": False}, {"encoding": "<b>"}, {"encoding": "x-other"} if code not in (
+                        "encoding-conflict",) else {"xml_declaration": "other-form"}, {"xml_declaration": "none"}):
+                    with self.assertRaises(ValueError):
+                        evidence.validate(dict(stopped, documents=[dict(row, **other)]), ROOT)
+        stop = explain("encoding-not-read", detail={"encoding": "<b>"})
+        with self.assertRaises(ValueError):
+            evidence.validate(dict(stopped, stop=stop, documents=[dict(row, encoding="<b>", stop=stop)]), ROOT)
 
     def test_when_two_files_name_one_ontology(self):
         secure = ROOT.replace("http:", "https:")

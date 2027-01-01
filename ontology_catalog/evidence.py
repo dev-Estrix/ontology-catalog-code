@@ -19,7 +19,7 @@ MAX_RESULT = 1024 * 1024
 MAX_PLAN = 64 * MAX_RESULT
 # 'reader_version' counts what ReadAxioms.java says of a file, as reading.HEADER_READER does for the header reader.
 READER = {
-    "name": "OWL API", "reader_version": 1, "distribution": "ROBOT", "release": "1.9.10",
+    "name": "OWL API", "reader_version": 2, "distribution": "ROBOT", "release": "1.9.10",
     "sha256": READER_SHA256, "network": "disabled", "imports": "supplied files only",
     "base": "final response address", "timeout_seconds": 90,
 }
@@ -28,6 +28,7 @@ XML_STOPS = {"axiom-external-xml", "axiom-xml-limit"}
 HEADER_STOPS = {
     "header-limit", "header-depth", "header-reader-stop", "scope-time",
     "identity-query", "import-query", "xml-entity-limit", "header-time", "header-memory", "web-page", "empty-body", "xml-doctype", "unsupported-syntax", "parse-failed",
+    "encoding-conflict", "encoding-not-read", "xml-declaration",
     "unnamed-ontology", "missing-header", "multiple-headers", "invalid-version", "remote-context",
     "invalid-import", "invalid-iri", "local-reference",
 }
@@ -310,6 +311,8 @@ def _document_stop(last, total_limit=False):
     detail = last.get("detail")
     if code == "too-many-requests":
         detail = {"retry_after_seconds": last.get("retry_after_seconds")}
+    elif code in HEADER_STOPS:
+        detail = {key: last[key] for key in ("encoding", "xml_declaration", "html_tags") if key in last}
     reason = explain(code, imported=last["depth"] > 0, status=last["status"], detail=detail,
                      redirected=bool(last["hops"] and not last["answered"]), total_limit=total_limit)
     require(reason == last["stop"])

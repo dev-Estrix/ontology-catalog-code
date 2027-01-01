@@ -208,12 +208,13 @@ class Limits(TestCase):
         self.assertIn("write the full address", result["stop"]["remedy"])
         self.assertEqual(self.source.asked, [ROOT])
 
-    def test_xml_declaration_behind_an_empty_line_is_a_parse_failure(self):
+    def test_xml_declaration_behind_an_empty_line_has_its_own_stop(self):
         body = f'\n<?xml version="1.0"?>\n<o:Ontology xmlns:o="{OWL}" xmlns:r="{RDF}" r:about="leaf"/>'
-        for raw in (body.encode(), body.lstrip()[:30].encode(), b"<!-- a leaf -->\n<leaf"):
+        for raw, code in ((body.encode(), "xml-declaration"), (body.lstrip()[:30].encode(), "parse-failed"),
+                          (b"<!-- a leaf -->\n<leaf", "parse-failed")):
             with self.assertRaises(header.HeaderError) as stop:
                 header.read_header(first_reader._Source(raw), ROOT, asked=ROOT)
-            self.assertEqual(stop.exception.code, "parse-failed")
+            self.assertEqual(stop.exception.code, code)
 
     def test_direct_command_cannot_evade_the_hosted_plan(self):
         from ontology_catalog.__main__ import parse, run

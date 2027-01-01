@@ -126,6 +126,18 @@ _STOPS = {
     "parse-failed": (
         "The reader could not parse the document.",
         "Check the file’s syntax and encoding in the stated format.", _PUBLISHER),
+    "encoding-conflict": (
+        "The file is not in the encoding that it states, or in UTF-8 where it states none.",
+        "Save the file in UTF-8. If it has an XML declaration, let the declaration name UTF-8.", _PUBLISHER),
+    "xml-declaration": (
+        "A line of the file looks like an XML declaration and is none by the rules of XML.",
+        "Make the declaration the very first thing in the file, in the form <?xml version=\"1.0\" encoding=\"NAME\"?>, "
+        "where NAME is the name of the file’s encoding. It begins with a letter and holds only letters, digits, and "
+        "the signs . _ - . Or remove the declaration if the file is in UTF-8.", _PUBLISHER),
+    "encoding-not-read": (
+        "The catalog’s readers do not read the encoding that this file states.",
+        "Review support for this encoding. The publisher can also save the file in UTF-8 and let its XML declaration "
+        "name UTF-8.", _MAINTAINER),
     "missing-header": (
         "The reader found no ontology declaration.", "Check that the file declares the ontology.", _PUBLISHER),
     "multiple-headers": (
@@ -381,6 +393,8 @@ def explain(code, *, imported=False, status=None, detail=None, redirected=False,
                 cause = f"The host name lookup returned {_NETWORK[word]}."
             else:
                 cause, remedy, actor = _DETAILS[code, word]
+    if code == "encoding-not-read" and type(detail) is dict and detail.get("encoding"):
+        cause = f"The file states the encoding “{detail['encoding']}”. The catalog’s readers do not read it."
     if redirected:
         what = "the redirect destination for " + what
         if code == "host-not-public":

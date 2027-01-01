@@ -7,7 +7,7 @@ import re
 from urllib.parse import urlsplit
 
 from .disclosure import private_iri
-from .reading import ACCEPT, MAX_BYTES, MAX_DEPTH, MAX_DOCUMENTS, MAX_REDIRECTS, MAX_TOTAL
+from .reading import ACCEPT, ENCODINGS, MAX_BYTES, MAX_DEPTH, MAX_DOCUMENTS, MAX_REDIRECTS, MAX_TOTAL, stop_facts
 
 
 _FIELDS = frozenset((
@@ -157,7 +157,14 @@ def validate_documents(documents: list, address: str, *, partial=False):
             _check((stopped or final) and doc.keys() - {"detail", "stop"} in (
                 _FIELDS | {"stage"}, _FIELDS | {"stage", "retry_after_seconds"}))
         else:
-            _check(doc.keys() - {"stop", "import_note", "imports_query_omitted", "local_names"} == _FIELDS)
+            facts = {key: doc[key] for key in ("encoding", "xml_declaration", "html_tags") if key in doc}
+            _check(doc.keys() - facts.keys()
+                   - {"stop", "import_note", "imports_query_omitted", "local_names"} == _FIELDS)
+            if doc["syntax"]:
+                _check(not facts or facts.keys() == {"encoding"} and facts["encoding"] in ENCODINGS
+                       and doc["syntax"] in ("RDF/XML", "OWL/XML"))
+            else:
+                stop_facts(doc["stop"]["code"] if stopped else None, facts)
             if "local_names" in doc:
                 _check(doc["local_names"] is True and doc["syntax"] is not None)
         _check(type(doc["depth"]) is int and doc["depth"] == depth)

@@ -53,7 +53,7 @@ def payload(directory, documents):
             asked, answered = load(extra, 32768)
             require(shown(asked) == doc["asked"] and shown(answered) == doc["answered"])
         lines.append("\t".join([str(path.resolve()), _field(asked), _field(answered),
-                                 doc["syntax"], doc["sha256"]]))
+                                 doc["syntax"], doc["sha256"], doc.get("encoding", "UTF-8")]))
     return ("\n".join(lines) + "\n").encode()
 
 

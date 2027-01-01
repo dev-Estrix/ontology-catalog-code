@@ -63,7 +63,27 @@ class Budget:
 
 # Each reader of the catalog has a version, and every reading names it. A change that makes a reader say something else
 # of the same bytes gives it the next number. tests/test_reader_versions.py pins what each version says of a few files.
-HEADER_READER = 1
+HEADER_READER = 2
+# The encodings besides UTF-8 that Python and Java decode alike, in every byte and every pair of bytes.
+ENCODINGS = ("UTF-16LE", "UTF-16BE", *(f"ISO-8859-{n}" for n in (*range(1, 10), 11, 13, 15, 16)),
+             *(f"windows-{n}" for n in range(1250, 1259)), "KOI8-R", "KOI8-U", "GB2312",
+             *(f"IBM{n}" for n in (437, 775, 850, 852, 855, 857, 860, 861, 862, 863, 865, 866, 869)))
+
+
+# Why a line that looks like an XML declaration is none.
+DECLARATIONS = ("not-first", "no-version", "other-form")
+
+
+def stop_facts(code, facts):
+    """Check what the header reader says of a file beside its stop."""
+    values = {"html_tags": lambda value: value is True,
+              "xml_declaration": lambda value: code == "xml-declaration" and value in DECLARATIONS,
+              "encoding": lambda value: code in ("encoding-conflict", "encoding-not-read") and type(value) is str
+              and re.fullmatch("[A-Za-z][A-Za-z0-9._-]{0,39}", value)}
+    if type(facts) is not dict or any(key not in values or not values[key](value) for key, value in facts.items()):
+        raise ValueError("Invalid facts beside a stop")
+    if code == "xml-declaration" and "xml_declaration" not in facts:
+        raise ValueError("Missing fact beside a stop")
 
 
 def header_settings(version):
@@ -242,7 +262,8 @@ def collect(address, folder, transport, budget=None):
                 document.update(title=None, title_property=None)
         except HeaderError as error:
             code = "scope-time" if error.code == "header-time" and seconds < 30 else error.code
-            document["stop"] = explain(code, imported=depth > 0)
+            document.update(error.facts)
+            document["stop"] = explain(code, imported=depth > 0, detail=error.facts)
             reason = reason or document["stop"]
             continue
         if depth and shown(url) not in {target(n) for n in (document["ontology_iri"], document["version_iri"]) if n}:

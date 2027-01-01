@@ -8,7 +8,7 @@ from unittest import SkipTest, TestCase
 from ontology_catalog import axioms, evidence, header, reading
 from ontology_catalog.fetch import shown
 from tests.practice import LEAF, ORIGIN, ROOT, Practice, turtle
-from tests.test_reader_versions import AXIOM_READER, FILES
+from tests.test_reader_versions import AXIOM_READER, FILES, written
 
 
 # The test command sets this explicitly. Never search the host for a reader.
@@ -75,9 +75,9 @@ class LiveReader(TestCase):
 
     def test_the_axiom_reader_says_what_its_version_says(self):
         said = {}
-        for name, text in FILES.items():
+        for name in FILES:
             transport = Discreet()
-            transport.routes = {ROOT: (200, text.encode())}
+            transport.routes = {ROOT: (200, written(name))}
             with TemporaryDirectory() as temporary:
                 docs = reading.collect(ROOT, Path(temporary), transport)["documents"]
                 if docs[0]["syntax"]:
@@ -297,6 +297,27 @@ class LiveReader(TestCase):
         self.assertEqual(result["documents"][0]["other_headers"], [LEAF])
         self.assertEqual(result["owl"]["documents"][0]["ontology_iri"], LEAF)
         self.assertTrue(evidence.successful(result, ROOT))
+
+    def test_xml_is_read_in_the_encoding_that_it_states(self):
+        """Every letter of every encoding that the catalog reads is a class, and the last one names the ontology."""
+        for encoding in reading.ENCODINGS:
+            wide = encoding.startswith("UTF-16")
+            letters = [chr(n) for n in (0xE4, 0xF6, 0x416, 0x6728, 0x1F333)] if wide else [
+                sign for n in range(0xA1, 0x100) for sign in bytes([n]).decode(encoding, "ignore") if sign.isalpha()]
+            if encoding == "GB2312":
+                letters = [bytes([n, n]).decode(encoding) for n in range(0xB0, 0xD7)]
+            # Other tables have other signs in the two places of GB2312 that hold these.
+            name = ORIGIN + "/" + ("・―" if encoding == "GB2312" else "") + letters[-1]
+            for body in (
+                f'<r:RDF xmlns:r="{_RDF}" xmlns:o="{_OWL}"><o:Ontology r:about="{name}"/>' + "".join(
+                    f'<o:Class r:about="{ROOT}#{sign}"/>' for sign in letters) + "</r:RDF>",
+                f'<Ontology xmlns="{_OWL}" ontologyIRI="{name}">' + "".join(
+                    f'<Declaration><Class IRI="{ROOT}#{sign}"/></Declaration>' for sign in letters) + "</Ontology>",
+            ):
+                with self.subTest(encoding=encoding, body=body[:6]):
+                    raw = f'<?xml version="1.0" encoding="{encoding}"?>{body}'.encode(encoding)
+                    result = self.complete({ROOT: raw}, [(len(letters), 0)], len(letters))
+                    self.assertEqual((result["ontology_iri"], result["documents"][0]["encoding"]), (name, encoding))
 
     def test_utf8_ontology_and_version(self):
         name, version = ORIGIN + "/Bäume", ORIGIN + "/été"

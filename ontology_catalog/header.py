@@ -1,5 +1,7 @@
 """Read the declared header from local bytes. No import is opened here."""
 
+import codecs
+from encodings.aliases import aliases
 import json
 import re
 from pathlib import Path
@@ -16,13 +18,16 @@ from rdflib.plugins.parsers.rdfxml import BASE, RDFXMLHandler, create_parser
 
 from .disclosure import plain, private_iri
 from .fetch import _resolve as resolve_web, shown
+from .reading import ENCODINGS
 
 
 class HeaderError(Exception):
     """A fixed refusal code. Parser messages are never public evidence."""
 
-    def __init__(self, code: str):
+    def __init__(self, code: str, **facts):
         self.code = code
+        # What the record of the file says beside the stop: 'encoding', 'xml_declaration', or 'html_tags'.
+        self.facts = facts
         super().__init__(code)
 
 
@@ -31,6 +36,7 @@ _BAD = re.compile(r'[\s\x00-\x1f\x7f-\x9f\ud800-\udfff<>"{}|^\x60\\]|%(?![0-9a-f
 _HIERARCHICAL = re.compile(r"[a-zA-Z][a-zA-Z0-9+.-]*://")
 _BASE = "http://www.w3.org/XML/1998/namespace base"
 _OWL = str(OWL) + " "
+_XHTML = "http://www.w3.org/1999/xhtml "
 _TITLES = (DCTERMS.title, DC.title, RDFS.label)
 # A reference that is a path on one computer. Joined to a web address, it looks like a public name.
 _DRIVE = re.compile(r"(?i)^/*file:|(?:^|/)(?:file|[a-z]):/")
@@ -351,10 +357,11 @@ def _guard_entities(parser):
 
 def _xml(raw: bytes, base: str, asked: str | None) -> dict:
     """Recognize XML by its root, and read OWL/XML without the RDF parser."""
-    parser = expat.ParserCreate(namespace_separator=" ")
+    # By now the bytes are in UTF-8, whatever their declaration names.
+    parser = expat.ParserCreate("utf-8", namespace_separator=" ")
     definitions = _guard_entities(parser)
     depth = 0
-    rdf = False
+    rdf = page = False
     parts = None
     imports = set()
     prefixes = {"rdfs:": str(RDFS)}
@@ -381,7 +388,7 @@ def _xml(raw: bytes, base: str, asked: str | None) -> dict:
         return local.recorded(local.note(value, inside, _resolve(inside, value)))
 
     def start(name, attrs):
-        nonlocal depth, ontology, version, root_base, parts, child_base, rdf, prop, annotation, local_iri
+        nonlocal depth, ontology, version, root_base, parts, child_base, rdf, page, prop, annotation, local_iri
         if definitions:
             account(1 + sum(len(value) for value in attrs.values()))
         depth += 1
@@ -389,8 +396,9 @@ def _xml(raw: bytes, base: str, asked: str | None) -> dict:
         if depth > 1 and not rdf and not local_iri:
             local_iri = any(local._path(attrs[key]) for key in ("IRI", _BASE) if key in attrs)
         if depth == 1:
-            if name.split(" ")[-1].lower() == "html":
-                raise HeaderError("web-page")
+            if name.startswith(_XHTML):
+                page = True
+                return
             if " " not in name:
                 # A Turtle subject such as <meadow> can look like a start tag.
                 raise _OtherSyntax("Turtle")
@@ -407,7 +415,7 @@ def _xml(raw: bytes, base: str, asked: str | None) -> dict:
             ontology = named(root_base, attrs["ontologyIRI"])
             if "versionIRI" in attrs:
                 version = named(root_base, attrs["versionIRI"])
-        elif rdf:
+        elif rdf or page:
             return
         elif depth == 2:
             child_base = based(root_base, attrs)
@@ -471,6 +479,8 @@ def _xml(raw: bytes, base: str, asked: str | None) -> dict:
             raise HeaderError("parse-failed") from None
         # An angle-bracketed IRI can also be the first token of Turtle.
         return _rdf(raw, base, "Turtle", asked)
+    if page:
+        raise HeaderError("web-page")
     if rdf:
         return _rdf(raw, base, "RDF/XML", asked)
     return _result("OWL/XML", ontology, version, imports, titles=titles, local=local or local_iri)
@@ -488,23 +498,164 @@ def _check_context(pairs):
     return dict(pairs)
 
 
-# What can stand before the first tag of a web page, and the tags that can come first. Many pages leave some out.
-_BEFORE_PAGE = re.compile(rb"(?:\s*<\?xml[^>]*>)?(?:\s*<!--.*?-->)*\s*", re.S)
-_PAGE = re.compile(rb"<(?:!doctype\s+html|html|head|body|title|meta|link|script|style)(?=[\s/>])", re.I)
+# Comments, or nothing. This pattern always fits. With more behind it in one pattern, a file of many comments would
+# take it forever to find that the rest does not fit.
+_COMMENTS = re.compile(r"(?:\s*<!--.*?-->)*\s*", re.S)
+# What can stand before a web page begins. Its first tag then says for certain that it is one.
+_BEFORE_PAGE = re.compile(r"(?:\s*<\?xml\s[^<>]*>)?" + _COMMENTS.pattern, re.S)
+_PAGE = re.compile(r"<(?:!doctype\s+html|html)(?=[\s>])", re.I)
+# Another first tag of HTML is a hint and no more. In Turtle '<main>' is a name, but there nothing closes it.
+_TAGS = re.compile(r"""[^<]*<(?:(?:!doctype\s+)?html(?=[\s>])|(?:head|body|title|meta|link|script|style|noscript
+    |iframe|base|h[1-6]|p|div|span|center|font|a|b|i|u|strong|em|small|br|hr|img|table|form|ul|ol|dl|pre|blockquote
+    |header|footer|main|nav|section|article|aside)(?:[\s/][^<>]*>|>(?=.*</[a-z][a-z0-9]*\s*>)))""", re.I | re.S | re.X)
+
+_CODECS = {codecs.lookup(name).name: name for name in ENCODINGS}
+_MARKS = {b"\xff\xfe\0\0": "utf-32-le", b"\0\0\xfe\xff": "utf-32-be",
+          b"\xff\xfe": "utf-16-le", b"\xfe\xff": "utf-16-be", b"\xef\xbb\xbf": "utf-8"}
+# An XML declaration as XML defines it (XML 1.0, section 2.8). Any other line states nothing, however like it looks.
+_DECLARED = re.compile(r"""<\?xml\s+version\s*=\s*(?:"1\.[0-9]+"|'1\.[0-9]+')"""
+                       r"""(?:\s+encoding\s*=\s*(["'])([A-Za-z][A-Za-z0-9._-]*)\1)?"""
+                       r"""(?:\s+standalone\s*=\s*(?:"(?:yes|no)"|'(?:yes|no)'))?\s*\?>""", re.ASCII)
+_LIKE_ONE = re.compile(r"<\?xml\s[^<>]*>", re.I)
+
+
+def _codec(name):
+    """Python's name for an encoding under any of its names, or None."""
+    plain = lambda text: re.sub("[^a-z0-9]", "", text.lower())
+    names = {plain(alias): module for alias, module in aliases.items()}
+    # Each of these is registered under another name too, which begins with 'cs'.
+    names |= {start + plain(known): known for known in (*ENCODINGS, "UTF-8", "UTF-16") for start in ("", "cs")}
+    try:
+        codec = codecs.lookup(names.get(plain(name), name)).name
+    except LookupError:
+        return None
+    # This one only adds the mark.
+    return "utf-8" if codec == "utf-8-sig" else codec
+
+
+def _mark(raw):
+    """The encoding that a file states by its byte order mark, if any."""
+    return next((codec for lead, codec in _MARKS.items() if raw.startswith(lead)), None)
+
+
+def _start(raw):
+    """How the first signs of a file are written: as its mark says, or as zeros beside them suggest.
+
+    Zeros alone state nothing. A comment in Turtle can hold one. They only tell how to look for a declaration.
+    """
+    if mark := _mark(raw):
+        return mark
+    for lead, codec in ((rb"<\0\0\0", "utf-32-le"), (rb"\0\0\0<", "utf-32-be"),
+                        (rb"[\t\n\r -~]\0", "utf-16-le"), (rb"\0[\t\n\r -~]", "utf-16-be")):
+        if re.match(lead, raw):
+            return codec
+    return None
+
+
+def _only_ascii(raw, codec):
+    """Whether every byte is ASCII and stands for the same sign with this codec."""
+    every = bytes(range(128)) + rb"\u0041"
+    try:
+        return raw.isascii() and b"\x1b" not in raw and every.decode(codec) == every.decode()
+    except (LookupError, UnicodeError):
+        return False
+
+
+def _about_encoding(code, name):
+    # No registered name is longer than 40 signs. The record does not repeat a longer one.
+    return HeaderError(code, **({"encoding": name} if name and len(name) <= 40 else {}))
+
+
+def _stated(raw):
+    """Give Python's name for the encoding that a file states, and the file's own name for it.
+
+    Its byte order mark comes first, then its XML declaration. Without either it is in UTF-8. Where mark and declaration
+    name two encodings, or the bytes contradict them, the file is read in neither (XML 1.0, section 4.3.3).
+    """
+    mark, start = _mark(raw), _start(raw)
+    found = _DECLARED.match(_beginning(raw, start))
+    name = found and found[2]
+    if not name:
+        codec = mark or "utf-8"
+        if codec.startswith("utf-32"):
+            raise HeaderError("parse-failed")
+        return codec, mark and mark.upper()[:6].rstrip("-")
+    codec = _codec(name)
+    if codec and not (start.startswith(codec) if start else not codec.startswith(("utf-16", "utf-32"))):
+        raise _about_encoding("encoding-conflict", name)
+    if codec == "utf-16":
+        codec = start
+    if not codec or codec not in (*_CODECS, "utf-8", "ascii") and not _only_ascii(raw, codec):
+        raise _about_encoding("encoding-not-read", name)
+    return codec, name
+
+
+def _no_declaration(text):
+    """Why a line that looks like an XML declaration is none by XML's rules, or nothing if it is one."""
+    before = _COMMENTS.match(text).end()
+    found = _LIKE_ONE.match(text, before)
+    if not found or not before and _DECLARED.match(text):
+        return None
+    return "not-first" if before else "other-form" if re.search(r"\bversion\s*=", found[0]) else "no-version"
 
 
 def read_header(path: Path, base: str, asked: str | None = None) -> dict:
     """Use the final response address as the fallback base, never the file path."""
     raw = path.read_bytes()
+    name = None
     try:
-        return _read_header(raw, base, asked)
+        codec, name = _stated(raw)
+        plain = codec == "utf-8" or _only_ascii(raw, codec)
+        if not plain:
+            # From here on every check sees the same text, in UTF-8.
+            try:
+                raw = raw.decode(codec).encode()
+            except UnicodeDecodeError:
+                raise _about_encoding("encoding-conflict", name) from None
+        header = _read_header(raw, base, asked)
+        if not plain:
+            if header["syntax"] == "Turtle":
+                # Turtle has no other encoding than UTF-8.
+                raise HeaderError("parse-failed")
+            header["encoding"] = _CODECS[codec]
+        return header
     except HeaderError as error:
-        # Turtle can begin with a name such as '<title>'. So look for a web page only where the reading failed.
-        start = raw.removeprefix(b"\xef\xbb\xbf")[:65536]
-        if (error.code in ("parse-failed", "invalid-iri", "header-reader-stop")
-                and _PAGE.match(start, _BEFORE_PAGE.match(start).end())):
-            raise HeaderError("web-page") from None
-        raise
+        raise _explained(error, raw, name) from None
+
+
+def _beginning(raw, codec):
+    """The text in which a declaration or a tag is looked for. A declaration can be longer than that."""
+    text = raw[:65536].decode(codec or "utf-8", "replace").removeprefix("\ufeff")
+    if text.startswith("<?xml") and "?>" not in text:
+        text = raw.decode(codec or "utf-8", "replace").removeprefix("\ufeff")
+    return text
+
+
+def _page(raw):
+    """Whether the text certainly begins a web page. That shows even where its encoding does not fit."""
+    text = _beginning(raw, _mark(raw))
+    return _PAGE.match(text, _BEFORE_PAGE.match(text).end()) is not None
+
+
+def _explained(error, raw, name):
+    """Say of a file that was not read what else is certain of it."""
+    if error.code in ("web-page", "empty-body"):
+        return error
+    if _page(raw):
+        return HeaderError("web-page")
+    text = _beginning(raw, _start(raw))
+    if error.code == "parse-failed":
+        if fault := _no_declaration(text):
+            error = HeaderError("xml-declaration", xml_declaration=fault)
+        elif _mark(raw) in (None, "utf-8") and re.match(r"\s*(?:[<@#]|prefix\b|base\b)", text, re.I):
+            # It begins like XML or Turtle, so it is text. Perhaps its encoding alone is wrong.
+            try:
+                raw.decode()
+            except UnicodeDecodeError:
+                error = _about_encoding("encoding-conflict", name)
+    if _TAGS.match(text, _BEFORE_PAGE.match(text).end()):
+        error = HeaderError(error.code, **error.facts, html_tags=True)
+    return error
 
 
 def _read_header(raw, base, asked):
@@ -513,6 +664,9 @@ def _read_header(raw, base, asked):
         raise HeaderError("empty-body")
     if re.match(rb"(?:<!doctype\s+html|<html)(?:\s|>)", lead, re.I):
         raise HeaderError("web-page")
+    if lead.startswith(b"<\0"):
+        # No syntax has a zero there. Expat would read the file as UTF-16, which it does not state.
+        raise HeaderError("parse-failed")
     if lead.startswith((b"{", b"[")):
         try:
             json.loads(lead, object_pairs_hook=_check_context)
@@ -529,7 +683,7 @@ def _read_header(raw, base, asked):
         raise HeaderError("unsupported-syntax")
     base = _iri(base)
     try:
-        if lead.startswith((b"<", b"\xff\xfe", b"\xfe\xff", b"\x00<")):
+        if lead.startswith(b"<"):
             return _xml(raw, base, asked)
         return _rdf(raw, base, "Turtle", asked)
     except RecursionError:

@@ -303,6 +303,12 @@ def about():
             "version_iri and sha256.",
             "If local_names is present on a document, the file has a reference that looks like a path on one computer. "
             "The catalog keeps the counts of its axiom reading and leaves out the examples.",
+            "If encoding is present on a document, the file is in that encoding and not in UTF-8. Beside the stop "
+            "encoding-conflict or encoding-not-read it is the encoding that the file states.",
+            "Beside the stop xml-declaration, xml_declaration tells why the line that looks like an XML declaration is "
+            "none: not-first, no-version, or other-form.",
+            "If html_tags is present beside a stop, the first tag in the text is one of HTML. The address may return a "
+            "web page. The catalog says web-page only where that is certain.",
             "In a history event, imports lists the recorded imports. An empty list means that no import request was "
             "recorded. After a catalog error, requests may have been made without a record.",
             "An event may give imports_as_in in place of imports. It is the ordinal of an earlier event in the same "

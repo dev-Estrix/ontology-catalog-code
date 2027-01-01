@@ -1,10 +1,13 @@
 import java.io.*;
 import java.nio.file.*;
 import java.net.URI;
+import java.nio.ByteBuffer;
+import java.nio.charset.Charset;
 import java.security.MessageDigest;
 import java.util.*;
 import javax.xml.XMLConstants;
 import javax.xml.parsers.SAXParserFactory;
+import org.xml.sax.InputSource;
 import org.xml.sax.SAXException;
 import org.xml.sax.ext.DefaultHandler2;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -26,24 +29,27 @@ import static java.nio.charset.StandardCharsets.UTF_8;
 
 /** The caller confines this process to the local files. No parser selects a URL to open. */
 public final class ReadAxioms {
-    private record FileInfo(Path path, String asked, String answered, String syntax, String digest) {
+    private record FileInfo(Path path, String asked, String answered, String syntax, String digest, Charset encoding) {
         static String decode(String field) {
             return new String(Base64.getDecoder().decode(field), UTF_8);
         }
 
         static FileInfo from(String line) {
             String[] f = line.split("\t", -1);
-            if (f.length != 5) throw new IllegalArgumentException();
-            return new FileInfo(Path.of(f[0]), request(decode(f[1])), request(decode(f[2])), f[3], f[4]);
+            if (f.length != 6) throw new IllegalArgumentException();
+            return new FileInfo(Path.of(f[0]), request(decode(f[1])), request(decode(f[2])), f[3], f[4],
+                                Charset.forName(f[5]));
         }
 
+        /** The file's text in UTF-8, as the header reader read it. */
         byte[] verifiedBytes() throws Exception {
             if (!Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS) || Files.size(path) > 256L << 20)
                 throw new IOException();
             byte[] bytes = Files.readAllBytes(path);
             byte[] hash = MessageDigest.getInstance("SHA-256").digest(bytes);
             if (!HexFormat.of().formatHex(hash).equals(digest)) throw new IOException();
-            return bytes;
+            if (encoding.equals(UTF_8)) return bytes;
+            return encoding.newDecoder().decode(ByteBuffer.wrap(bytes)).toString().getBytes(UTF_8);
         }
     }
 
@@ -156,8 +162,10 @@ public final class ReadAxioms {
         parser.setProperty(XMLConstants.ACCESS_EXTERNAL_SCHEMA, "");
         parser.setProperty("http://xml.org/sax/properties/declaration-handler", guard);
         parser.setProperty("http://xml.org/sax/properties/lexical-handler", guard);
+        var source = new InputSource(new ByteArrayInputStream(bytes));
+        source.setEncoding("UTF-8");
         try {
-            parser.parse(new ByteArrayInputStream(bytes), guard);
+            parser.parse(source, guard);
         } catch (SAXException e) {
             String line = e.getMessage();
             if (line != null && line.startsWith("JAXP000100")) throw new XmlLimit();

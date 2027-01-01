@@ -45,13 +45,55 @@ FILES = {
 }
 
 
+def _states(text, name):
+    return text.replace('"1.0"', f'"1.0" encoding="{name}"', 1).replace("Oak", "Bär").replace("Tree", "Bör")
+
+
+for _syntax, _text in (("RDF/XML", _RDF), ("OWL/XML", _XML + "</Ontology>")):
+    FILES[f"{_syntax} in ISO-8859-1"] = _states(_text, "ISO-8859-1").encode("latin-1")
+    FILES[f"{_syntax} in UTF-16"] = _states(_text, "UTF-16").encode("utf-16")
+    FILES[f"{_syntax} that says utf8"] = _states(_text, "utf8").encode()
+    FILES[f"{_syntax} with a mark that says another encoding"] = b"\xef\xbb\xbf" + _states(_text, "ISO-8859-1").encode()
+    FILES[f"{_syntax} in UTF-16 that says nothing"] = _text.replace('<?xml version="1.0"?>', "").encode("utf-16-le")
+    FILES[f"{_syntax} with half a sign"] = b"\xff\xfe" + _states(_text, "UTF-16").replace("ä", "\ud800").encode(
+        "utf-16-le", "surrogatepass")
+    FILES[f"{_syntax} in Shift_JIS"] = _states(_text, "Shift_JIS").replace("ä", "木").replace(
+        "ö", "本").encode("shift_jis")
+_LATIN = _states(_RDF, "ISO-8859-1")
+_PAGE = "<!doctype html><title>Not found</title><p>a<br>b"
+FILES |= {
+    "RDF/XML behind a blank line": ("\n" + _LATIN).encode("latin-1"),
+    "RDF/XML without a version of XML": _LATIN.replace(' version="1.0"', "", 1).encode("latin-1"),
+    "RDF/XML with a mark and a declaration of GBK": b"\xef\xbb\xbf" + _states(_RDF, "GBK").encode(),
+    "RDF/XML that misspells the name of its encoding": _states(_RDF, "ISO 8859-1").encode("latin-1"),
+    "RDF/XML that quotes a tag in its first line": _RDF.replace(
+        '<?xml version="1.0"?>', '<?xml-stylesheet href="trees.xsl" title="tree -> <html>"?>'),
+    "OWL/XML with a long declaration": _states(_XML + "</Ontology>", "ISO-8859-1").replace(
+        " encoding", " " * 70000 + "encoding", 1).encode("latin-1"),
+    "OWL/XML in macintosh": _states(_XML + "</Ontology>", "macintosh").encode("mac-roman"),
+    "Turtle with a zero in its first comment": "#\0\n" + _TURTLE + "<> a owl:Ontology . :Oak a owl:Class .",
+    "Turtle in ISO-8859-1": (_TURTLE + '<> a owl:Ontology ; rdfs:label "Bäume" .').encode("latin-1"),
+    "Turtle that begins with a name like a tag": "<main> a <http://www.w3.org/2002/07/owl#Ontology> ; <note> 'x",
+    "Turtle that quotes a tag":
+        f"# From the <html> version\n{_TURTLE}<> a owl:Ontology ; owl:imports <file:///c/leaf> .",
+    "a web page in UTF-16": _PAGE.encode("utf-16"), "a web page in UTF-16 without a mark": _PAGE.encode("utf-16-le"),
+    "a web page in XHTML": '<div xmlns="http://www.w3.org/1999/xhtml"><p>Not found</p></div>',
+    "a heading of HTML": "<h1>Not found</h1>",
+}
+
+
+def written(name):
+    """The bytes of a file. Where its encoding is not the point, they are in UTF-8."""
+    return FILES[name] if isinstance(FILES[name], bytes) else FILES[name].encode()
+
+
 def answers(name, folder):
     path = Path(folder) / "document"
-    path.write_text(FILES[name], encoding="utf-8")
+    path.write_bytes(written(name))
     try:
         return header.read_header(path, ROOT, ROOT)
     except header.HeaderError as error:
-        return {"stop": error.code}
+        return {"stop": error.code} | error.facts
 
 
 HEADER_READER = {
@@ -62,12 +104,45 @@ HEADER_READER = {
         "RDF/XML": "939a2684d5dea965", "OWL/XML": "28129b25f4747d73",
         "OWL/XML with a misspelt element": "28129b25f4747d73", "functional syntax": "a1959b3a24984980"},
 }
+# Version 2 reads XML in the encoding that the file states. Beside some stops it gives facts. It says 'web page' only
+# where that is certain.
+HEADER_READER[2] = HEADER_READER[1] | {
+    "RDF/XML in ISO-8859-1": "1e8d45d80f1503fb", "OWL/XML in ISO-8859-1": "844c2455cd2a296d",
+    "RDF/XML in UTF-16": "f9da0c5785c659b6", "OWL/XML in UTF-16": "815564657bd4e13b",
+    "RDF/XML that says utf8": "7d04e5288f2f11de", "OWL/XML that says utf8": "28129b25f4747d73",
+    "RDF/XML with a mark that says another encoding": "f564308914101341",
+    "OWL/XML with a mark that says another encoding": "f564308914101341",
+    "RDF/XML with a mark and a declaration of GBK": "a38a21a25a897d0a",
+    "RDF/XML in UTF-16 that says nothing": "8458a985e8b6a7b4",
+    "OWL/XML in UTF-16 that says nothing": "8458a985e8b6a7b4",
+    "RDF/XML with half a sign": "d56823930cf022b9", "OWL/XML with half a sign": "d56823930cf022b9",
+    "RDF/XML in Shift_JIS": "35a19e9695a7f582", "OWL/XML in Shift_JIS": "35a19e9695a7f582",
+    "RDF/XML behind a blank line": "953a53547ea80a52", "RDF/XML without a version of XML": "3d17df74e0843f1e",
+    "Turtle in ISO-8859-1": "14ecf8f236142b1d", "Turtle that begins with a name like a tag": "3889dc3020487072",
+    "Turtle that quotes a tag": "36dc8a8b1fab7e0a", "a web page in UTF-16": "6903c607e8d5cd31",
+    "a web page in UTF-16 without a mark": "e87be69891e0318b", "a web page in XHTML": "6903c607e8d5cd31",
+    "a heading of HTML": "e87be69891e0318b",
+    "RDF/XML that misspells the name of its encoding": "7308828980eebabc",
+    "RDF/XML that quotes a tag in its first line": "939a2684d5dea965",
+    "OWL/XML with a long declaration": "844c2455cd2a296d",
+    "OWL/XML in macintosh": "9237a856fe7d9df2",
+    "Turtle with a zero in its first comment": "e2ce47f69872e43f",
+}
 # The live reader's tests hold these, for the files whose header could be read.
 AXIOM_READER = {
     1: {"names and a title": "e2458f9a63929638", "two headers": "20ab7038a06cbe4d", "no header": "880437eb4947ae6f",
         "a concept scheme": "416bd2f5229da4aa", "a property that nobody declares": "b76679359a1344ec",
         "statements left over": "ebf0f88440902ef1", "RDF/XML": "a1daf0da4187e05f", "OWL/XML": "3b702dbb09f76796",
         "OWL/XML with a misspelt element": "3b702dbb09f76796"},
+}
+# Version 2 reads XML in the encoding that the file states.
+AXIOM_READER[2] = AXIOM_READER[1] | {
+    "RDF/XML in ISO-8859-1": "a1daf0da4187e05f", "OWL/XML in ISO-8859-1": "3b702dbb09f76796",
+    "RDF/XML in UTF-16": "a1daf0da4187e05f", "OWL/XML in UTF-16": "3b702dbb09f76796",
+    "RDF/XML that says utf8": "a1daf0da4187e05f", "OWL/XML that says utf8": "3b702dbb09f76796",
+    "RDF/XML that quotes a tag in its first line": "a1daf0da4187e05f",
+    "OWL/XML with a long declaration": "3b702dbb09f76796",
+    "Turtle with a zero in its first comment": "6fbc299678c02640",
 }
 
 
