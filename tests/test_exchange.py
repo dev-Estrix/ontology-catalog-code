@@ -69,25 +69,30 @@ class ExchangeTests(unittest.TestCase):
         self.assertEqual(result["catalog"]["api_base"], root + "/api/v1/")
         self.assertEqual(result["catalog"]["name"], result["name"])
         self.assertEqual(result["run"], run)
-        summary, = result["artifacts"]
+        self.assertEqual(result["schema_version"], "1.0")
+        self.assertNotIn("artifacts", result)
+        self.assertNotIn("artifacts", result["counts"])
+        summary, = result["ontologies"]
+        for field in ("artifact_url", "artifact_size", "artifact_sha256"):
+            self.assertNotIn(field, summary)
         self.assertEqual(summary["url"], root + "/ontologies/oc-hjm34571/")
-        self.assertEqual(summary["artifact_url"], root + "/api/v1/ontologies/oc-hjm34571.json")
+        self.assertEqual(summary["entry_url"], root + "/api/v1/ontologies/oc-hjm34571.json")
         detail = exchange.listing(row)
         for field in ("name", "ontology_iri", "version_iri"):
             self.assertEqual(summary[field], detail[field]["value"])
         self.assertEqual(summary["added"], detail["added"]["date"])
         self.assertEqual(summary["inspected_at"], detail["inspected_at"])
         encoded = (json.dumps(detail, ensure_ascii=False, indent=2, sort_keys=True) + "\n").encode()
-        self.assertEqual(summary["artifact_size"], len(encoded))
-        self.assertEqual(summary["artifact_sha256"], sha256(encoded).hexdigest())
+        self.assertEqual(summary["entry_size"], len(encoded))
+        self.assertEqual(summary["entry_sha256"], sha256(encoded).hexdigest())
         self.assertEqual(row, original)
 
     def test_practice_entries_stay_in_the_index_but_out_of_all_collection_counts(self):
         real = entry()
         example = dict(entry(), key="oc-xyz78959", number=9, practice=True)
         result = exchange.index([real, example], None, "https://example.org/")
-        self.assertEqual(len(result["artifacts"]), 2)
-        self.assertEqual(result["counts"]["artifacts"], 1)
+        self.assertEqual(len(result["ontologies"]), 2)
+        self.assertEqual(result["counts"]["ontologies"], 1)
         self.assertEqual(result["counts"]["distributions"], 1)
         self.assertEqual(result["counts"]["by_serialization"], {"Turtle": 1})
         self.assertEqual(result["counts"]["by_listing_status"], {"listed": 1, "withdrawn": 0})
@@ -105,7 +110,7 @@ class ExchangeTests(unittest.TestCase):
         self.assertIsNone(item["name"]["property"])
         self.assertIsNone(item["ontology_iri"])
         self.assertIsNone(item["version_iri"])
-        summary, = exchange.index([row], None, "")["artifacts"]
+        summary, = exchange.index([row], None, "")["ontologies"]
         self.assertEqual(summary["absent"], {"ontology_iri": "not_stated", "version_iri": "not_stated"})
         self.assertIsNone(summary["ontology_iri"])
 
@@ -134,7 +139,7 @@ class ExchangeTests(unittest.TestCase):
         self.assertEqual(result["count"], 0)
         self.assertEqual(result["practice_count"], 0)
         self.assertEqual(result["counts"]["by_serialization"], {})
-        for doc in (exchange.listing(row), result["artifacts"][0]):
+        for doc in (exchange.listing(row), result["ontologies"][0]):
             self.assertEqual(doc["status"], "withdrawn")
             self.assertEqual(doc["withdrawn_reason"], row["withdrawn_reason"])
 
@@ -159,6 +164,7 @@ class ExchangeTests(unittest.TestCase):
         for label in ("checks", "indicators", "family", "receipt", "license"):
             self.assertNotIn(label, item)
             self.assertIn(label, info["not_yet_provided"]["entry"])
+        self.assertNotIn("schema_version", info["not_yet_provided"]["index"])
         self.assertNotIn("term_search", index)
         self.assertIn("term_search", info["not_yet_provided"]["index"])
-        self.assertEqual(index["artifacts"], [])
+        self.assertEqual(index["ontologies"], [])

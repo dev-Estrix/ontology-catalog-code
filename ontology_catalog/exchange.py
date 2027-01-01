@@ -154,8 +154,8 @@ def _summary(item, base):
         "status": item["status"], "added": item["added"]["date"],
         "withdrawn_reason": item["withdrawn_reason"],
         "inspected_at": item["inspected_at"], "practice": item["practice"],
-        "url": f"{base}ontologies/{key}/", "artifact_url": f"{base}api/v1/ontologies/{key}.json",
-        "artifact_size": len(encoded), "artifact_sha256": sha256(encoded).hexdigest(),
+        "url": f"{base}ontologies/{key}/", "entry_url": f"{base}api/v1/ontologies/{key}.json",
+        "entry_size": len(encoded), "entry_sha256": sha256(encoded).hexdigest(),
     }
 
 
@@ -167,24 +167,25 @@ def index(rows, run, base_url):
             not (base.startswith("/") and not base.startswith("//") or
                  parsed.scheme in ("http", "https") and parsed.hostname)):
         raise ValueError("Invalid catalog base URL")
-    artifacts = [_summary(listing(row), base) for row in rows]
-    if len({entry["id"] for entry in artifacts}) != len(artifacts):
+    ontologies = [_summary(listing(row), base) for row in rows]
+    if len({entry["id"] for entry in ontologies}) != len(ontologies):
         raise ValueError("Duplicate listing key")
-    actual = [entry for entry in artifacts if not entry["practice"]]
+    actual = [entry for entry in ontologies if not entry["practice"]]
     statuses = Counter(entry["status"] for entry in actual)
     actual = [entry for entry in actual if entry["status"] == "listed"]
     formats = Counter(fmt for entry in actual for fmt in (entry["formats"] or ["not-stated"]))
     return {
+        "schema_version": "1.0",
         "catalog": {"name": NAME, "base_url": base, "api_base": base + "api/v1/"},
         "name": NAME, "notice": NOTICE, "non_endorsement": NOTICE, "count": len(actual),
         "counts": {
-            "artifacts": len(actual), "distributions": len(actual),
+            "ontologies": len(actual), "distributions": len(actual),
             "by_listing_status": {"listed": statuses["listed"], "withdrawn": statuses["withdrawn"]},
             "by_serialization": dict(formats),
         },
-        "practice_count": sum(entry["practice"] for entry in artifacts),
+        "practice_count": sum(entry["practice"] for entry in ontologies),
         "simulated": any(row.get("simulated") for row in rows),
-        "run": deepcopy(run), "artifacts": artifacts, "scope": dict(_SCOPE),
+        "run": deepcopy(run), "ontologies": ontologies, "scope": dict(_SCOPE),
     }
 
 
@@ -209,7 +210,7 @@ def about():
                          "term search", "classification", "reasoning"],
             "index": [
                 "build_id", "build_receipt", "manifest", "receipts", "built_at", "built_from",
-                "tool_versions", "schema_version", "data_license", "attribution", "distribution_fetch",
+                "tool_versions", "data_license", "attribution", "distribution_fetch",
                 "term_search", "term_lookup", "term_search_sha256", "term_lookup_sha256", "glossary",
             ],
             "catalog": ["preview", "repository_url", "contact"],

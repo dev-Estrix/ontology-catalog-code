@@ -96,9 +96,11 @@ class Explanations(TestCase):
 
     def test_no_response_does_not_blame_the_publisher(self):
         for code in ("address-query", "connect-failed", "host-not-found", "open-limit", "status-not-200"):
-            self.assertEqual(explain(code)["where"], "The check stopped before a file arrived.")
+            self.assertEqual(explain(code)["where"], "The catalog received no ontology file.")
         self.assertNotIn("correct the address", explain("open-limit")["actor"])
         reason = explain("status-not-200", status=404)
+        self.assertEqual(reason["where"], "The catalog received no ontology file.")
+        self.assertIn("not found", reason["cause"])
         self.assertIn("cannot tell why", reason["remedy"])
         self.assertIn("submitter", reason["actor"])
         self.assertIn("correct the import", explain("status-not-200", imported=True, status=404)["actor"])

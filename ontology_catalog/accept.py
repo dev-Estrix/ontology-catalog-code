@@ -11,6 +11,7 @@ from .jobs import address_stop, binding, check_plan, plan, secondary
 from .reading import target, utc_now
 from .register import active, pending, recheck, site_url
 from .pages import _outcome
+from .stops import place
 
 _COUNT = re.compile(r"result-(0|[1-9][0-9]{0,5})\.json")
 
@@ -25,9 +26,7 @@ def _checked(value, address, start):
 def _result(path, item, intake, start):
     # A result is bound to its ordinal in the run. Never decode an oversized
     # reply. Keep an explicit catalog fault for that check and continue.
-    require(path.is_file() and not path.is_symlink())
-    if path.stat().st_size > MAX_RESULT and not item["stop"]:
-        return fault(), None
+    # load checks file type and length before opening the result.
     row = load(path, MAX_RESULT)
     check_runner(row)
     require(type(row) is dict and row.keys() == {"ref", "submitted", "alternate"})
@@ -69,6 +68,7 @@ def _package(args):
     require(type(sent) is dict and sent.keys() == wanted.keys())
     require(sent["kind"] == wanted["kind"] and sent["execution"] == wanted["execution"])
     changed = {}
+    form_changed = False
     if args.kind == "check":
         require(sent["only"] == wanted["only"] and type(sent["checks"]) is list)
         planned = sent["checks"]
@@ -81,11 +81,14 @@ def _package(args):
         if sent["kind"] == "none":
             planned = []
         else:
-            require(sent["form"] == wanted["form"] and type(sent["requested"]) is bool)
+            require(type(sent["requested"]) is bool and type(sent["form"]) is str
+                    and re.fullmatch(r"[0-9a-f]{64}", sent["form"]))
             planned = [None] if sent["requested"] else []
-            if sent["before"] != wanted["before"] or (sent["requested"] and not wanted["requested"]):
+            form_changed = sent["form"] != wanted["form"]
+            if sent["before"] != wanted["before"] or (
+                    (sent["requested"] or form_changed) and not wanted["requested"]):
                 changed[str(sent["number"])] = "submission-changed"
-            elif not sent["requested"] and wanted["requested"]:
+            elif not form_changed and not sent["requested"] and wanted["requested"]:
                 # The retry time passed between planning and the reply.
                 expected.update(skip="retry-now", items=[])
     indices = set()
@@ -96,8 +99,12 @@ def _package(args):
         require(match and path.is_file() and not path.is_symlink())
         indices.add(int(match[1]))
     require(indices == set(range(len(indices))) and len(indices) <= len(planned))
+    if form_changed and not changed:
+        # The writer still wants a check, but the reader saw a different
+        # address or daily allowance. Never open its unrelated result.
+        return expected, [(expected["items"][0], fault(), None)], changed, len(indices), {}
     current = {item["ref"]: item for item in expected["items"]}
-    results = []
+    results, faults = [], {}
     for i in range(len(indices)):
         if args.kind == "check":
             ref, listed, before = planned[i]
@@ -111,11 +118,12 @@ def _package(args):
             item = expected["items"][0]
         try:
             first, alternate = _result(folder / f"result-{i}.json", item, args.kind == "intake", start)
-        except (ValueError, KeyError, TypeError, IndexError, OverflowError, AttributeError, RecursionError):
+        except (ValueError, KeyError, TypeError, IndexError, OverflowError, AttributeError, RecursionError) as error:
             # Never accept the suspect item. Bind a fresh service fault to what was
             # planned. Keep the independent results from the rest of the run. A
             # submission's waiting period begins with this record.
             first, alternate = fault(), None
+            faults[str(item["ref"])] = place(error)
         if args.kind == "check" and (first["checked_at"] < item["latest"] or
                 (before != item["before"] and first["checked_at"] == item["latest"])):
             changed[ref] = "same-or-newer-check"
@@ -124,7 +132,7 @@ def _package(args):
     if args.kind == "intake" and planned and not (results or changed):
         # The reading job ended before it could report. The waiting period begins all the same.
         results.append((expected["items"][0], fault(), None))
-    return expected, results, changed
+    return expected, results, changed, len(faults), faults
 
 
 def _link(n):
@@ -142,12 +150,12 @@ def _intake(args, expected, results):
     if skip in ("cooldown", "open-limit", "retry-now"):
         message = "We kept the previous check."
         if skip == "retry-now":
-            message += " The wait has ended. You can reopen this issue now."
+            message += " The wait has ended. Close and reopen this issue now to check again."
         if skip == "open-limit":
             message += " Please wait until you have no more than 25 submissions in the last 24 hours."
         if expected["retry_at"]:
             message += (" We can check this issue once every six hours."
-                        f" Please reopen it at or after {expected['retry_at']}.")
+                        f" Close and reopen this issue at or after {expected['retry_at']}.")
         return f"{message} [Open submission #{n}]({_link(n)})."
     if skip == "listed":
         if submissions(args.data)[n].get("status") == "withdrawn":
@@ -160,6 +168,13 @@ def _intake(args, expected, results):
     require(len(results) == 1)
     item, first, alternate = results[0]
     row = pending(n, item["address"], first, alternate)
+    if first["outcome"] == "error" and item["address"]:
+        previous = submissions(args.data).get(n)
+        if previous and previous["address"] == item["address"]:
+            require(not previous["key"] and not previous.get("duplicate_of"))
+            # Keep both original readings. Only the failed attempt starts the
+            # next wait and determines whether this submission can be listed.
+            row = dict(previous, latest=first)
     save(args.data / "submissions" / f"{n}.json", row)
     latest = row["latest"]
     result = _outcome(latest)
@@ -178,7 +193,7 @@ def _intake(args, expected, results):
 
 
 def accept(args):
-    expected, results, changed = _package(args)
+    expected, results, changed, refused, faults = _package(args)
     if expected["kind"] == "none":
         comment(args.comment, "")
         return {"checked": 0}
@@ -211,4 +226,8 @@ def accept(args):
     report = {"checked": len(results), "not_checked": len(expected["items"]) - len(results)}
     if changed:
         report["skipped"] = changed
+    if refused:
+        report["refused"] = refused
+    if faults:
+        report["faults"] = faults
     return report

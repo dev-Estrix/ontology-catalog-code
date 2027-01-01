@@ -298,3 +298,24 @@ class HeaderTests(TestCase):
         with patch("ontology_catalog.header._rdf", side_effect=RuntimeError):
             with self.assertRaises(RuntimeError):
                 self.read(PREFIX + "<> a o:Ontology .")
+        for fault in (RuntimeError, OSError, MemoryError):
+            with self.subTest(fault=fault), patch("ontology_catalog.header._TurtleReader", side_effect=fault):
+                with self.assertRaises(fault):
+                    self.read(PREFIX + "<> a o:Ontology .")
+
+    def test_broken_files_that_trip_the_parser_are_parse_failures(self):
+        note = PREFIX + "<> a o:Ontology ; o:versionInfo "
+        for name, body in [
+            ("ends inside a string", note + '"leaf'),
+            ("ends inside a long string", note + '"""leaf'),
+            ("variable", note + "?leaf ."),
+            ("escape beyond the last character", PREFIX + "<\\U00110000> a o:Ontology ."),
+            ("second node without a namespace",
+             f'<r:RDF xmlns:r="{RDF}" xmlns:o="{OWL}"><o:Ontology r:about="leaf">'
+             "<o:versionInfo><o:Thing/><leaf/></o:versionInfo></o:Ontology></r:RDF>"),
+        ]:
+            with self.subTest(name=name):
+                self.stop(body, "parse-failed")
+
+    def test_null_in_a_title_is_a_header_limit(self):
+        self.stop(PREFIX + f'<> a o:Ontology ; <{TITLE}> "leaf\\u0000" .', "header-limit")

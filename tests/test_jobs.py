@@ -1,7 +1,9 @@
 """Offline exercises of the job boundaries. No issued keys leave the temporary catalog."""
 
+from contextlib import redirect_stdout
 from datetime import datetime, timedelta
 from hashlib import sha256
+from io import StringIO
 import json
 import os
 from pathlib import Path
@@ -11,12 +13,15 @@ from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import patch
 
-from ontology_catalog.__main__ import parse, run
-from ontology_catalog import catalog, history, process, register
+from ontology_catalog.__main__ import main, parse, run
+from ontology_catalog import catalog, history, jobs, process, reading, register
 from ontology_catalog.evidence import load
 from ontology_catalog.files import save
 from tests.practice import Practice, ROOT, LEAF, ORIGIN, turtle
 from tests.test_evidence import simulated_reader
+
+# What the log of a run may say of a fault: its kind, and lines of this program.
+LINES = r"^ValueError( [a-z_]+[.]py:[0-9]+)+$"
 
 
 class Jobs(TestCase):
@@ -95,7 +100,7 @@ class Jobs(TestCase):
         index = load(once / "api/v1/index.json")
         self.assertEqual(index["count"], 0)
         self.assertEqual(index["practice_count"], 1)
-        self.assertEqual(index["artifacts"][0]["artifact_sha256"], sha256(first).hexdigest())
+        self.assertEqual(index["ontologies"][0]["entry_sha256"], sha256(first).hexdigest())
         self.assertEqual(self.approve(), key)
         self.assertEqual(len(history.load_history(self.data / "history" / f"{key}.jsonl")), 1)
         self.source.routes[LEAF] = 200, turtle(LEAF, version=LEAF + "/v2")
@@ -146,6 +151,24 @@ class Jobs(TestCase):
         page = (self.site("site") / f"ontologies/{key}/index.html").read_text()
         self.assertIn("different bytes", page)
         self.assertIn("different version", page)
+
+    def test_each_reading_of_a_submission_has_its_own_limits(self):
+        self.source.routes[ROOT] = 200, turtle(LEAF)
+        given, fetch = [], self.source.fetch
+
+        def noted(address, **options):
+            given.append((address, options["max_bytes"]))
+            return fetch(address, **options)
+
+        blocked = {}
+        with (patch.object(self.source, "fetch", noted), patch.object(reading, "MAX_TOTAL", 4096),
+              patch.object(process, "_collect", wraps=process._collect) as collect):
+            process._transfer(self.folder / "0", {"address": ROOT, "stop": None}, True, self.source, blocked)
+        self.assertEqual(given, [(ROOT, 4096), (LEAF, 4096)])
+        first, second = (call.args[-1] for call in collect.call_args_list)
+        self.assertIsNot(first, second)
+        self.assertIs(first.blocked, blocked)
+        self.assertIs(second.blocked, blocked)
 
     def test_missing_alternate_and_duplicate_identity(self):
         iri = ORIGIN + "/same"
@@ -282,15 +305,14 @@ class Jobs(TestCase):
             self.command(*self.accept)
         other.unlink()
         original = result.read_bytes()
-        self.body.write_text("### Address\n\n" + LEAF)
-        with self.assertRaises(ValueError):
-            self.command(*self.accept)
-        self.body.write_text("### Address\n\n" + ROOT)
         path = self.data / "submissions/1.json"
         for key, value in (("ref", 8), ("alternate", {}), ("extra", True)):
             with self.subTest(key=key):
                 save(result, {**json.loads(original), key: value})
-                self.command(*self.accept)
+                report = self.command(*self.accept)
+                self.assertRegex(report["faults"].pop("1"), LINES)
+                self.assertEqual(report.pop("faults"), {})
+                self.assertEqual(report, {"checked": 1, "not_checked": 0, "refused": 1})
                 self.assertEqual(load(path)["latest"]["stop"]["code"], "catalog-error")
                 self.assertFalse(load(path)["latest"]["documents"])
                 path.unlink()
@@ -300,6 +322,84 @@ class Jobs(TestCase):
         saved = catalog.submissions(self.data)
         self.assertEqual(self.command(*self.accept)["skipped"], {"1": "submission-changed"})
         self.assertEqual(catalog.submissions(self.data), saved)
+
+    def test_failed_retry_keeps_both_readings_but_starts_a_new_wait(self):
+        self.source.routes[ROOT] = 200, turtle(LEAF, version=LEAF + "/first")
+        self.source.routes[LEAF] = 200, turtle(LEAF, version=LEAF + "/current")
+        self.submit()
+        before = catalog.submissions(self.data)[1]
+        self.assertEqual(before["listed_address"], LEAF)
+        self.assertEqual(before["alternate"]["outcome"], "complete")
+        later = datetime.fromisoformat(before["latest"]["checked_at"]) + timedelta(hours=7)
+        stamp = later.strftime("%Y-%m-%dT%H:%M:%SZ")
+        with patch.dict(os.environ, GITHUB_EVENT_NAME="workflow_dispatch"):
+            self.prepare()
+            save(self.out / "result-0.json", {"untrusted": "must not escape"})
+            with patch.object(reading, "utc_now", return_value=stamp):
+                report = self.command(*self.accept)
+        self.assertRegex(report["faults"].pop("1"), LINES)
+        self.assertEqual(report.pop("faults"), {})
+        self.assertEqual(report, {"checked": 1, "not_checked": 0, "refused": 1})
+        after = catalog.submissions(self.data)[1]
+        self.assertEqual(after["latest"]["stop"]["code"], "catalog-error")
+        self.assertEqual(after["latest"]["checked_at"], stamp)
+        self.assertEqual(after, dict(before, latest=after["latest"]))
+        self.assertNotIn("must not escape", self.reply.read_text())
+        self.assertIsNone(self.approve())
+        self.source.asked.clear()
+        with patch.object(jobs, "utc_now", return_value=stamp):
+            self.assertEqual(self.submit()["checked"], 0)
+        self.assertFalse(self.source.asked)
+        retry = later + timedelta(hours=6)
+        self.assertIn(retry.strftime("%Y-%m-%dT%H:%M:%SZ"), self.reply.read_text())
+
+    def test_edited_form_binds_a_fault_to_the_writers_address_only(self):
+        self.prepare()
+        self.body.write_text("### Address\n\n" + LEAF)
+        with patch("ontology_catalog.accept._result", side_effect=AssertionError("read an unrelated result")):
+            report = self.command(*self.accept)
+        self.assertEqual(report, {"checked": 1, "not_checked": 0, "refused": 1})
+        row = catalog.submissions(self.data)[1]
+        self.assertEqual(row["address"], LEAF)
+        self.assertEqual(row["latest"]["outcome"], "error")
+        self.assertNotIn(ROOT, json.dumps(row))
+        self.assertEqual(self.submit(address=LEAF)["checked"], 0)
+
+    def test_changed_form_cannot_replace_a_skipped_or_newer_submission(self):
+        self.submit()
+        saved = catalog.submissions(self.data)
+        with patch.dict(os.environ, GITHUB_EVENT_NAME="workflow_dispatch"):
+            self.prepare()
+            self.body.write_text("### Address\n\n" + LEAF)
+            self.assertEqual(self.command(*self.accept)["skipped"], {"1": "submission-changed"})
+            self.assertEqual(catalog.submissions(self.data), saved)
+            self.prepare()
+            stale = self.accept
+            self.source.routes[ROOT] = 200, turtle(ROOT, version=ROOT + "/changed")
+            self.submit()
+            newer = catalog.submissions(self.data)
+            self.assertNotEqual(newer, saved)
+            stale[stale.index("--open-by-account") + 1] = 26
+            self.assertEqual(self.command(*stale)["skipped"], {"1": "submission-changed"})
+            self.assertEqual(catalog.submissions(self.data), newer)
+
+    def test_count_change_starts_a_wait_without_accepting_the_other_plan(self):
+        self.prepare(count=26)
+        self.accept[self.accept.index("--open-by-account") + 1] = 25
+        self.assertEqual(self.command(*self.accept)["refused"], 1)
+        row = catalog.submissions(self.data)[1]
+        self.assertEqual(row["address"], ROOT)
+        self.assertEqual(row["latest"]["stop"]["code"], "catalog-error")
+        self.assertEqual(self.submit()["checked"], 0)
+        self.assertFalse(self.source.asked)
+
+    def test_valid_reader_fault_and_file_stop_are_not_writer_refusals(self):
+        self.source.routes[ROOT] = 404, b""
+        self.assertNotIn("refused", self.submit())
+        self.assertEqual(catalog.submissions(self.data)[1]["latest"]["outcome"], "refused")
+        with patch.object(process, "_read", side_effect=ValueError("local fault")):
+            self.assertNotIn("refused", self.submit(2, LEAF))
+        self.assertEqual(catalog.submissions(self.data)[2]["latest"]["outcome"], "error")
 
     def test_reader_time_limit_is_named(self):
         def timeout(*args):
@@ -340,13 +440,9 @@ class Jobs(TestCase):
         with self.assertRaises(ValueError):
             self.approve()
 
-    def test_attempt_can_change_but_not_the_run_or_limit_decision(self):
+    def test_attempt_can_change_but_not_the_run(self):
         with patch.dict(os.environ, GITHUB_RUN_ID="899", GITHUB_RUN_ATTEMPT="1"):
             self.prepare(count=26)
-            self.accept[self.accept.index(26)] = 0
-            with self.assertRaises(ValueError):
-                self.command(*self.accept)
-            self.accept[self.accept.index(0)] = 26
             os.environ["GITHUB_RUN_ATTEMPT"] = "2"
             with patch.dict(os.environ, GITHUB_RUN_ID="900"), self.assertRaises(ValueError):
                 self.command(*self.accept)
@@ -436,7 +532,9 @@ class Jobs(TestCase):
         neighbor, = {left, right} - {damaged}
         original["submitted"]["documents"][0]["sha256"] = "bad digest"
         save(item, original)
-        self.assertEqual(self.command(*self.accept), {"checked": 2, "not_checked": 0})
+        report = self.command(*self.accept)
+        self.assertRegex(report["faults"].pop(damaged), LINES)
+        self.assertEqual(report, {"checked": 2, "not_checked": 0, "refused": 1, "faults": {}})
         rows = register.active(self.records, self.data)
         self.assertEqual(rows[damaged]["latest"]["outcome"], "error")
         self.assertEqual(rows[damaged]["last_successful"], rows[damaged]["listed"])
@@ -444,6 +542,28 @@ class Jobs(TestCase):
         self.assertEqual([len(rows[key]["history"]) for key in (left, right)], [2, 2])
         site = self.site("independent")
         self.assertNotIn("bad digest", (site / f"api/v1/ontologies/{damaged}.json").read_text())
+
+    def test_log_names_the_lines_of_a_fault_and_quotes_nothing(self):
+        job = jobs.intake_plan(self.data, 7, ROOT)
+        work = self.folder / "work"
+        with patch.object(self.source, "fetch", side_effect=ValueError("hidden words")):
+            report = process.fetch(job, work, self.source)
+        self.assertRegex(report["faults"].pop("7"), LINES)
+        self.assertEqual(report, {"started": 1, "not_checked": 0, "faults": {}})
+
+        def unable(folder, documents):
+            raise ValueError("hidden words")
+
+        process.fetch(job, self.folder / "other", self.source)
+        report = process.read(self.folder / "other", None, fixture_reader=unable)
+        self.assertRegex(report["faults"]["7"], LINES)
+
+        out = StringIO()
+        with patch("ontology_catalog.__main__.run", side_effect=ValueError("hidden words")), redirect_stdout(out):
+            self.assertEqual(main(["selfcheck", "tree", "."]), 1)
+        reply = json.loads(out.getvalue())
+        self.assertEqual(reply["error"], "selfcheck-failed")
+        self.assertRegex(reply["at"], LINES)
 
     def test_address_rule_reaches_the_submitter_without_the_input(self):
         address = "https://files.example:8443/forest"
@@ -570,7 +690,7 @@ class Jobs(TestCase):
         from ontology_catalog.evidence import MAX_RESULT
         self.prepare()
         (self.out / "result-0.json").write_bytes(b"x" * (MAX_RESULT + 1))
-        self.command(*self.accept)
+        self.assertEqual(self.command(*self.accept)["refused"], 1)
         self.assertEqual(catalog.submissions(self.data)[1]["latest"]["outcome"], "error")
         self.assertIn("Catalog error", self.reply.read_text())
         self.assertIsNone(self.approve())

@@ -25,9 +25,10 @@ class PageLanguage(unittest.TestCase):
         for render in (pages.submission, pages.listing):
             text = Markup(render(self.entry)).text
             self.assertIn("Latest attempt · No file received", text)
-            self.assertIn("The check stopped before a file arrived.", text)
-            self.assertIn("The submitter can submit the right one.".lower(), text.lower())
-            self.assertIn("Label refused (no axioms were read)", text)
+            self.assertIn("The catalog received no ontology file.", text)
+            self.assertIn("This address returned a file on 2026-01-01", text)
+            self.assertNotIn("submit the right one", text)
+            self.assertIn("Outcome No file received, so no axioms were read", text)
             self.assertIn("Title Not recorded in this check", text)
             self.assertNotIn("Reading refused", text)
             self.assertLess(text.index("The server answered HTTP 404"), text.index("Reading history"))
@@ -45,7 +46,7 @@ class PageLanguage(unittest.TestCase):
         self.entry.update(latest=current, last_successful=current, change="imports")
         for html in (pages.home([self.entry]), pages.submission(self.entry), pages.listing(self.entry)):
             text = Markup(html).text
-            self.assertIn("the curator accepted on 2026-01-02 12:35:00 UTC", text)
+            self.assertIn("chose it on 2026-01-02 12:35:00 UTC", text)
             self.assertIn("One imported file changed since the listed reading of 2026-01-01", text)
             self.assertIn("The main file and its list of imports are the same.", text)
             self.assertIn(address + "/v1", text)
@@ -66,9 +67,9 @@ class PageLanguage(unittest.TestCase):
                           history=[self.entry["listed"], middle, current])
         page = Markup(pages.listing(self.entry))
         self.assertIn("Previous attempt · No file received", page.text)
-        self.assertIn(reason, page.text.split("Reading history")[0])
+        self.assertIn("HTTP 404, which means “not found”", page.text.split("Reading history")[0])
         self.assertIn("HTTP status 404", page.text)
-        self.assertIn("Reading SHA-256 " + "a" * 64, page.text)
+        self.assertIn("SHA-256 of this check’s record " + "a" * 64, page.text)
         for ordinal in range(1, 4):
             anchor = f"check-{ordinal}"
             self.assertIn("#" + anchor, page.links)

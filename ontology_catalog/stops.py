@@ -1,5 +1,9 @@
 """Public explanations. Keep untrusted error messages out of the output."""
 
+from pathlib import Path
+import re
+from traceback import walk_tb
+
 from .fetch import CODES, WORDS
 
 # Each entry contains the observed cause, the next action and the responsible role.
@@ -99,7 +103,7 @@ _STOPS = {
     "open-limit": (
         "This account opened more than 25 submissions in the last 24 hours.",
         "Wait until no more than 25 submissions fall within the last 24 hours.",
-        "The submitter can then reopen the issue."),
+        "The submitter can then close and reopen the issue."),
     "scope-time": (
         "The time allowed for all the files in this check ran out.",
         "Review the response times and schedule another check.", _MAINTAINER),
@@ -297,6 +301,48 @@ _DETAILS = {
 }
 
 
+def place(error):
+    """Report only the exception class and locations in this package.
+
+    Do not read source lines or format the exception, its arguments or its cause.
+    """
+    own = Path(__file__).parent
+    lines = []
+    for frame, number in walk_tb(error.__traceback__):
+        path = Path(frame.f_code.co_filename)
+        if path.parent == own and re.fullmatch(r"[a-z_]+\.py", path.name):
+            lines.append(f"{path.name}:{number}")
+    kind = type(error).__name__
+    if not re.fullmatch(r"[A-Za-z_][A-Za-z_0-9]{0,63}", kind):
+        kind = "Exception"
+    return " ".join([kind, *lines[-8:]])
+
+
+_HTTP_MEANINGS = {
+    204: "no content",
+    400: "bad request",
+    401: "authentication required",
+    403: "access denied",
+    404: "not found",
+    405: "request method not allowed",
+    406: "no acceptable format available",
+    408: "request timed out",
+    410: "gone",
+    451: "unavailable for legal reasons",
+    500: "internal server error",
+    502: "invalid response from another server",
+    503: "service unavailable",
+    504: "no timely response from another server",
+}
+
+
+def http_cause(status):
+    meaning = _HTTP_MEANINGS.get(status)
+    if meaning:
+        return f"The server answered HTTP {status}, which means “{meaning}”."
+    return f"The server answered HTTP {status} for this address."
+
+
 def explain(code, *, imported=False, status=None, detail=None, redirected=False, total_limit=False):
     """Explain a known stop without copying server text or private diagnostics."""
     cause, remedy, actor = _STOPS[code]
@@ -330,7 +376,7 @@ def explain(code, *, imported=False, status=None, detail=None, redirected=False,
         cause = "This file would take the listing over the size limit for all its files together."
         remedy = "Review the number and size of the imported files and the total limit."
     if code == "status-not-200" and type(status) is int and 200 < status <= 599 and status != 429:
-        cause = f"The server answered HTTP {status} for this address."
+        cause = http_cause(status)
         remedy = "Check the address and the server’s response before trying again."
         actor = "The submitter and publisher can check the address together."
         if status == 404:
@@ -361,8 +407,8 @@ def explain(code, *, imported=False, status=None, detail=None, redirected=False,
             where = ("The catalog did not receive the complete imported file." if imported
                      else "The catalog did not receive a complete file.")
         else:
-            where = ("The check stopped before an imported file arrived." if imported
-                     else "The check stopped before a file arrived.")
+            where = ("The catalog did not receive an imported file." if imported
+                     else "The catalog received no ontology file.")
     elif code == "catalog-error":
         where = "The catalog could not record a reliable reading."
     else:

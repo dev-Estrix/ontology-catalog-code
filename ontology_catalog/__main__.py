@@ -10,6 +10,7 @@ import sys
 import unittest
 
 from . import catalog
+from .stops import place
 
 
 class Parser(argparse.ArgumentParser):
@@ -172,8 +173,8 @@ def main(argv=None, *, transport=None):
         logging.disable(logging.CRITICAL)
         with open(os.devnull, "w") as sink, redirect_stdout(sink), redirect_stderr(sink):
             code, report = run(args, transport)
-    except Exception:
-        code, report = 1, {"error": step + "-failed"}
+    except Exception as error:
+        code, report = 1, {"error": step + "-failed", "at": place(error)}
     finally:
         logging.disable(previous)
     print(json.dumps(report, allow_nan=False))

@@ -28,7 +28,7 @@ class PreviewTests(TestCase):
             self.assertEqual(index["practice_count"], 4)
             self.assertEqual(index["unavailable_submissions"], [])
             self.assertTrue(index["simulated"])
-            self.assertIn("4 attempted · 3 read · 1 not received", home)
+            self.assertIn("4 practice entries attempted · 3 read · 1 not received", home)
             self.assertEqual(len(index["run"]["read"]), 3)
             self.assertEqual(len(index["run"]["not_received"]), 1)
             for path in out.rglob("*.html"):

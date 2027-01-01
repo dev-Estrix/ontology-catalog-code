@@ -13,7 +13,7 @@ from .files import save
 from .fetch import check_address
 from .jobs import address_stop, binding, secondary
 from .reading import Budget, collect, reading, utc_now
-from .stops import explain
+from .stops import explain, place
 
 RUN_SECONDS = 100 * 60
 
@@ -36,15 +36,22 @@ def _collect(folder, address, transport, budget):
 def _transfer(folder, item, intake, transport, blocked):
     folder.mkdir(mode=0o700)
     address = item["address"]
-    budget = Budget(blocked)
     alternate = None
     if item["stop"]:
         first = _stopped(item["stop"], item.get("rule"))
     else:
-        first = _collect(folder / "source", address, transport, budget)
+        # Every reading states the limits for a whole check, so each has a budget of its own.
+        first = _collect(folder / "source", address, transport, Budget(blocked))
         if intake and (iri := secondary(address, first)):
-            alternate = _collect(folder / "alternate", iri, transport, budget)
+            alternate = _collect(folder / "alternate", iri, transport, Budget(blocked))
     return {"submitted": first, "alternate": alternate}
+
+
+def _report(name, done, items, faults):
+    report = {name: done, "not_checked": len(items) - done}
+    if faults:
+        report["faults"] = faults
+    return report
 
 
 def fetch(job, work, transport):
@@ -57,7 +64,7 @@ def fetch(job, work, transport):
     save(out / "summary.json", summary)
     save(work / "job.json", job)
     blocked = {k: v for k, v in job.get("wait", {}).items() if v > summary["started"]}
-    count = 0
+    count, faults = 0, {}
     for i, item in enumerate(items):
         if monotonic() - start >= RUN_SECONDS:
             break
@@ -65,11 +72,12 @@ def fetch(job, work, transport):
         try:
             header = _transfer(folder, item, job["kind"] == "intake", transport, blocked)
             require(len(evidence.packed(header)) + 1 <= evidence.MAX_RESULT)
-        except Exception:
+        except Exception as error:
             header = {"submitted": evidence.fault(), "alternate": None}
+            faults[str(item["ref"])] = place(error)
         save(folder / "headers.json", header)
         count += 1
-    return {"started": count, "not_checked": len(items) - count}
+    return _report("started", count, items, faults)
 
 
 def _read(folder, headers, reader):
@@ -95,7 +103,7 @@ def read(work, robot, *, fixture_reader=None):
     summary = load(out / "summary.json")
     require(summary["plan"] == digest(job) and summary["binding"] == binding(job))
     items = job["items"]
-    completed = 0
+    completed, faults = 0, {}
     if items:
         if fixture_reader is None:
             check_isolation()
@@ -111,8 +119,9 @@ def read(work, robot, *, fixture_reader=None):
                     alternate = _read(folder / "alternate", headers["alternate"], reader)
                     result = {"ref": item["ref"], "submitted": first, "alternate": alternate}
                     require(len(evidence.packed(result)) + 1 <= evidence.MAX_RESULT)
-                except Exception:
+                except Exception as error:
                     result = {"ref": item["ref"], "submitted": evidence.fault(), "alternate": None}
+                    faults[str(item["ref"])] = place(error)
                 finally:
                     # Paths are ordinal numbers in this job's temporary directory.
                     for name in ("source", "alternate"):
@@ -122,4 +131,4 @@ def read(work, robot, *, fixture_reader=None):
                 save(out / f"result-{i}.json", result)
                 completed += 1
     save(out / "summary.json", summary)
-    return {"checked": completed, "not_checked": len(items) - completed}
+    return _report("checked", completed, items, faults)

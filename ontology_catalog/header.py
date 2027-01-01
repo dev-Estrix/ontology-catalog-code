@@ -91,7 +91,7 @@ def _result(syntax, ontology=None, version=None, imports=(), others=(), titles=(
         if title is not None:
             source = str(prop)
             break
-    if title and (len(title) > 4096 or re.search(r"[\ud800-\udfff]", title)):
+    if title and (len(title) > 4096 or re.search(r"[\x00\ud800-\udfff]", title)):
         raise HeaderError("header-limit")
     imports, others = sorted(set(imports)), sorted(others)
     if len(imports) > 1024 or len(others) > 1024 or sum(map(len, imports + others)) > 65536:
@@ -127,14 +127,20 @@ class _HeaderGraph(Graph):
 
 def _graph(raw, base, syntax, tied=()):
     graph = _HeaderGraph(tied)
-    if syntax == "Turtle":
-        try:
+    try:
+        if syntax == "Turtle":
             _TurtleReader(RDFSink(graph), baseURI=base, turtle=True).loadBuf(raw)
-        except IndexError:
-            # RDFLib can read beyond the last token on an unfinished statement.
+        else:
+            graph.parse(data=raw, publicID=base, format="xml")
+    except (IndexError, AssertionError, AttributeError, TypeError):
+        # RDFLib trips over some broken files instead of naming the fault: an unfinished statement,
+        # a file that ends inside a string, a variable, a second node without a namespace.
+        raise HeaderError("parse-failed") from None
+    except Exception as error:
+        if type(error) is Exception:
+            # It raises the bare class for an escape beyond the last Unicode character.
             raise HeaderError("parse-failed") from None
-    else:
-        graph.parse(data=raw, publicID=base, format="xml")
+        raise
     return graph
 
 

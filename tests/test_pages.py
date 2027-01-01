@@ -399,8 +399,9 @@ class PageTests(unittest.TestCase):
         for html in (pages.home([item]), pages.listing(item)):
             page = Markup(html)
             self.assertIn("Latest attempt · Catalog error", page.text)
-            self.assertIn("comparison uses the last successful reading on 2026-01-01", page.text)
-            self.assertIn("At that check, the files matched the listed reading.", page.text)
+            self.assertIn("The latest attempt did not give a reliable comparison.", page.text)
+            self.assertIn("At the last successful check, on 2026-01-01", page.text)
+            self.assertIn("the files matched the listed reading.", page.text)
             self.assertNotIn("The checked files match", page.text)
         detail = Markup(pages.listing(item))
         self.assertIn("no reliable result about the file", detail.text)

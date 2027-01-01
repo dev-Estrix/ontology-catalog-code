@@ -4,7 +4,8 @@ from datetime import datetime
 from html import escape
 import re
 
-from .reading import repository
+from .reading import repository, target
+from .stops import explain
 
 
 NAME = "Ontology Catalog"
@@ -117,6 +118,9 @@ def _outcome(reading):
         if reading.get("received") is False or (
                 "documents" in reading and not _main_digest(reading)) or (
                 reading.get("code") == "status-not-200" and not reading.get("root_sha256")):
+            code = reading.get("code") or (reading.get("stop") or {}).get("code")
+            if code in ("body-cut", "too-large", "answer-not-read"):
+                return "No complete file received"
             return "No file received"
     return OUTCOMES[reading["outcome"]]
 
@@ -133,9 +137,9 @@ def _listed_note(row):
     when = ""
     if row.get("listed_at"):
         when = " on " + _date({"checked_at": row["listed_at"]})
-    elif row.get("day_added"):
-        when = " on " + _value(row["day_added"])
-    return f'<p class="muted">The listed reading is the reading that the curator accepted{when}.</p>'
+    return (f'<p class="muted">The listed reading was made on {_date(row["listed"])}. '
+            f'The curator, who decides what the catalog lists, chose it{when} '
+            'as the reference for later checks. The choice does not endorse the ontology.</p>')
 
 
 def _simulation(row):
@@ -162,8 +166,15 @@ def _withdrawal(row):
             '<p>The catalog no longer checks this listing. Its earlier readings remain available below.</p></aside>')
 
 
+def _event_reason(event):
+    if event.get("code") == "status-not-200" and event.get("status"):
+        stop = explain(event["code"], status=event["status"], imported=event.get("imported"))
+        return f'{stop["where"]} {stop["cause"]}'
+    return event.get("reason") or (event.get("stop") or {}).get("cause")
+
+
 def _event_summary(event, ordinal):
-    reason = event.get("reason") or (event.get("stop") or {}).get("cause")
+    reason = _event_reason(event)
     if not reason:
         if event["outcome"] == "complete":
             reason = COMPLETE
@@ -195,15 +206,36 @@ def _event_evidence(row):
         facts = [_fact("Outcome", _outcome(event))]
         for field, label in (("reason", "What happened"), ("status", "HTTP status"),
                              ("code", "Stop code"), ("root_sha256", "Main file SHA-256"),
-                             ("reading_sha256", "Reading SHA-256")):
-            if event.get(field) is not None:
-                facts.append(_fact(label, _value(event[field])))
+                             ("reading_sha256", "SHA-256 of this check’s record")):
+            value = _event_reason(event) if field == "reason" else event.get(field)
+            if value is not None:
+                note = (" This digest changes with the check time, even when the files are the same."
+                        if field == "reading_sha256" else "")
+                facts.append(_fact(label, _value(value) + note))
         sections.append(f'<details><summary id="check-{ordinal}">Check {ordinal} · {_date(event)}</summary>'
                         f'<dl>{"".join(facts)}</dl></details>')
     return '<h3>Check records</h3>' + "".join(sections)
 
 
-def _import_change(listed, current):
+def _first_seen(listed, current, events, single):
+    """A compact event identifies the set, not the digest of each import."""
+    fingerprint = current.get("fingerprint")
+    if not events or not fingerprint or fingerprint == listed.get("fingerprint"):
+        return f"The catalog saw this change at the check on {_date(current)}"
+    known = True
+    for event in events:
+        if event["checked_at"] > current["checked_at"]:
+            break
+        if event.get("fingerprint") == fingerprint:
+            if single and known:
+                return f"The catalog first saw this copy at the check on {_date(event)}"
+            return f"The earliest recorded match for this set of files was on {_date(event)}"
+        if not listed.get("fingerprint") or event.get("fingerprint") != listed["fingerprint"]:
+            known = False
+    return f"The catalog saw this change at the check on {_date(current)}"
+
+
+def _import_change(listed, current, events):
     before, after = listed["documents"], current["documents"]
     old = {doc["asked"]: doc for doc in before[1:]}
     new = {doc["asked"]: doc for doc in after[1:]}
@@ -225,6 +257,7 @@ def _import_change(listed, current):
     text = f"{subject} changed since the listed reading of {_date(listed)}"
     if items:
         text += ". " + "<br>".join(items)
+    text += ". " + _first_seen(listed, current, events, len(changed) == len(items) == 1)
     if moved:
         text += ". The main file has the same bytes but came from a different final address."
     elif listed.get("imports") is not None and listed["imports"] == current.get("imports"):
@@ -239,12 +272,24 @@ def _change(row):
     if code is None:
         return ""
     previous = row.get("last_successful")
-    text = _import_change(row["listed"], previous) if code == "imports" else CHANGES[code]
+    latest = row.get("latest")
+    text = (_import_change(row["listed"], previous, row.get("history", []))
+            if code == "imports" else CHANGES[code])
     if code in ("root", "imports", "address", "unchanged") and previous:
-        if row.get("latest") != previous:
-            text = f'This comparison uses the last successful reading on {_date(previous)}. {text}'
+        if latest != previous:
+            why = {
+                "No file received": "The latest attempt received no file, so nothing could be compared.",
+                "No complete file received": "The latest attempt received no complete file to compare.",
+            }.get(_outcome(latest), "The latest attempt did not give a reliable comparison.")
+            if code == "unchanged":
+                text = f"At the last successful check, on {_date(previous)}, the files matched the listed reading."
+            else:
+                text = f"Last successful check · {_date(previous)}<br>{text}"
+            text = f"{why} {text}"
         else:
             text = f'Last successful check · {_date(previous)}<br>{text}'
+            if code == "unchanged" and latest["outcome"] == "complete" and not latest.get("stop"):
+                text += " Nobody needs to act."
     return f"<p>{text}</p>"
 
 
@@ -278,8 +323,44 @@ def _limitation(reading):
             and report.get("root_alone") and report.get("with_imports"))
 
 
-def _stop_text(stop, *, limitation=False):
+def _prior_file(row, reading, doc):
+    """Only an earlier transfer at this address can rule out a simple typo."""
+    address = doc.get("asked")
+    if not address or doc.get("query_omitted"):
+        return None
+    earlier = []
+    for key in ("listed", "last_successful", "submitted", "alternate"):
+        check = row.get(key)
+        if check and any(d.get("asked") == address and d.get("sha256") and not d.get("query_omitted")
+                         for d in check.get("documents", [])):
+            earlier.append(check)
+    if address == target(row.get("listed_address") or ""):
+        earlier.extend(e for e in row.get("history", []) if e.get("root_sha256"))
+    return max((r for r in earlier if r["checked_at"] < reading["checked_at"]),
+               key=lambda r: r["checked_at"], default=None)
+
+
+def _stop_text(stop, *, row, reading, doc=None, limitation=False):
+    if doc is None:
+        docs = reading.get("documents", [])
+        doc = next((d for d in docs if d.get("stop") == stop), docs[0] if docs else {})
+    status = doc.get("status")
+    # Saved records keep their original words. Display the current explanation
+    # and use only evidence that predates this particular attempt.
+    if stop.get("code") == "status-not-200" and type(status) is int and status > 200:
+        stop = explain("status-not-200", status=status, imported=bool(doc.get("depth")))
+        if status == 404 and (prior := _prior_file(row, reading, doc)):
+            return (
+                f'<p>{_text(stop["where"])} {_text(stop["cause"])}</p>'
+                f'<p>This address returned a file on {_date(prior)}. '
+                f'The catalog cannot tell why it could not get the file on {_date(reading)}. '
+                'The file may have moved or been removed, or the server may have had a temporary problem.</p>'
+                '<p><strong>Next step</strong> · The publisher can check the address.</p>'
+            )
     where = stop["where"]
+    if where in ("The check stopped before a file arrived.", "The check stopped before an imported file arrived."):
+        where = ("The catalog did not receive an imported file." if doc.get("depth")
+                 else "The catalog received no ontology file.")
     if limitation and not where.startswith("The check read every file"):
         where = "Both readers finished, with a limitation."
     if stop.get("code") == "catalog-error":
@@ -300,7 +381,7 @@ def _header_note(data):
     return ""
 
 
-def _affected_files(reading):
+def _affected_files(reading, evidence_url="#evidence"):
     """Name documented stops without inferring who caused them."""
     docs = reading.get("documents", [])
     affected = {i for i, doc in enumerate(docs) if doc.get("stop")}
@@ -338,8 +419,25 @@ def _affected_files(reading):
     if len(affected) > 1:
         message = "The reader reported a limitation" if _limitation(reading) else "The check stopped"
         more = (f'<p>{message} for {len(affected)} files. '
-                '<a href="#evidence">See the evidence for each file</a>.</p>')
+                f'<a href="{evidence_url}">See the evidence for each file</a>.</p>')
     return f"<p><strong>{label}</strong> · {address}</p>{more}"
+
+
+def _stop_summary(row):
+    latest = row["latest"]
+    text = _stop_text(latest["stop"], row=row, reading=latest, limitation=_limitation(latest))
+    if _outcome(latest) in ("No file received", "No complete file received"):
+        waiting = latest["stop"]["code"] in ("retry-later", "too-many-requests")
+        if row.get("key") and waiting:
+            text += "<p>The daily checks respect the recorded waiting period for this server.</p>"
+        elif row.get("key"):
+            text += "<p>The catalog asks this address again at the next daily check.</p>"
+        elif row.get("address"):
+            wait = ("Wait at least six hours and until the server’s waiting period has ended."
+                    if waiting else "Wait six hours after this check.")
+            text += (f"<p>The catalog does not automatically retry unlisted submissions. {wait} "
+                     "Then close and reopen the GitHub issue to check this address again.</p>")
+    return text
 
 
 def _latest(row):
@@ -355,7 +453,7 @@ def _latest(row):
         parts.append(f"<p>{_date(latest)}</p>")
         stop = latest.get("stop")
         if stop:
-            parts.extend([_affected_files(latest), _stop_text(stop, limitation=_limitation(latest))])
+            parts.extend([_affected_files(latest), _stop_summary(row)])
         note = _header_note(latest)
         if note and latest.get("documents"):
             parts.append(f"<p>{note}</p>")
@@ -447,9 +545,11 @@ def _owl_evidence(report, show_examples, document_indices=None, originals=(), *,
             _fact("Guessed declarations", amount(doc.get("guessed"), "declaration")),
             _fact("Additional undeclared annotation properties",
                   amount(doc.get("undeclared_annotations"), "property")),
-            _fact("Local names withheld", amount(doc.get("file_names"), "name")),
             _fact("Unparsed triples", amount(doc.get("unparsed"), "triple")),
         ]
+        if doc.get("file_names"):
+            facts.append(_fact("Local file names", amount(doc["file_names"], "name")
+                               + ". The report omits these names because a path on a computer can reveal private information."))
         if original.get("syntax") == "OWL/XML" and parsed:
             if doc.get("unparsed") is None:
                 facts.append(_fact("Reading limit", "For OWL/XML the reader reports no count of statements "
@@ -550,20 +650,24 @@ def _reader_settings(readers):
     return '<details><summary>Reader settings and limits</summary>' + "".join(sections) + '</details>'
 
 
-def _document_stop(stop):
+def _document_stop(row, reading, doc):
+    stop = doc["stop"]
     if isinstance(stop, str):
         return _text(stop)
-    message = _stop_text(stop)
+    message = _stop_text(stop, row=row, reading=reading, doc=doc)
     if stop.get("code"):
         message += f'<p>Stop code · <code>{_text(stop["code"])}</code></p>'
     return message
 
 
-def _evidence(reading, listed, *, show_title, simulated):
+def _evidence(reading, listed, *, row, show_title, simulated):
     facts = []
     docs = reading.get("documents", [])
     if reading.get("outcome") == "refused":
-        facts.append(_fact("Label", "refused (no axioms were read)"))
+        outcome = _outcome(reading)
+        if outcome in ("No file received", "No complete file received"):
+            outcome += ", so no axioms were read"
+        facts.append(_fact("Outcome", outcome))
     if reading.get("withheld_values"):
         facts.append(_fact("Values withheld", _value(reading["withheld_values"])))
     if docs or reading.get("ontology_iri"):
@@ -573,7 +677,8 @@ def _evidence(reading, listed, *, show_title, simulated):
     if reading.get("not_requested"):
         facts.append(_fact("Imports not requested in this check", _imports(reading["not_requested"])))
     if reading.get("fingerprint"):
-        facts.append(_fact("Fingerprint", f'<code>{_text(reading["fingerprint"])}</code>'))
+        facts.append(_fact("Fingerprint", f'<code>{_text(reading["fingerprint"])}</code> '
+                           'Equal fingerprints mean the same bytes were received for the same requested addresses.'))
     if reading.get("stop"):
         label = "Limitation code" if _limitation(reading) else "Stop code"
         facts.append(_fact(label, f'<code>{_text(reading["stop"]["code"])}</code>'))
@@ -592,7 +697,7 @@ def _evidence(reading, listed, *, show_title, simulated):
         if doc.get("imported_by"):
             items.append(_fact("Imported by", _value(doc["imported_by"])))
         if doc.get("stop"):
-            items.append(_fact("Import stopped" if i else "Check stopped", _document_stop(doc["stop"])))
+            items.append(_fact("Import stopped" if i else "Check stopped", _document_stop(row, reading, doc)))
         items.extend(_header_facts(doc, show_title and i > 0))
         items.extend(_responses(doc))
         for label, name in (("Request started", "started"), ("Request finished", "finished"),
@@ -658,7 +763,7 @@ def _file_comparison(submitted, alternate):
     return f"<p>{data} {version}</p>"
 
 
-def _alternate_note(alternate, submitted):
+def _alternate_note(row, alternate, submitted):
     parts = [
         '<aside class="notice"><h2>Check at the ontology IRI</h2>',
         f'<p>{_outcome(alternate)} · {_date(alternate)}</p>',
@@ -674,7 +779,7 @@ def _alternate_note(alternate, submitted):
             parts.append(f'<p>Ontology IRI as read at that address · {_value(alternate["ontology_iri"])}</p>')
     parts.append(_file_comparison(submitted or {}, alternate))
     if alternate.get("stop"):
-        parts.append(_stop_text(alternate["stop"], limitation=_limitation(alternate)))
+        parts.append(_stop_text(alternate["stop"], row=row, reading=alternate, limitation=_limitation(alternate)))
     parts.append('<p><a href="#evidence-check-at-the-ontology-iri">Evidence from the ontology IRI</a></p>')
     return "".join(parts) + "</aside>"
 
@@ -754,7 +859,7 @@ def _detail(row, is_listing):
         readings.insert(0, ("First reading at the submitted address", submitted))
     alternate = row.get("alternate")
     if alternate:
-        body += _alternate_note(alternate, submitted)
+        body += _alternate_note(row, alternate, submitted)
         readings.insert(0, ("Check at the ontology IRI", alternate))
     if any(r and _plain_http(r) for _, r in readings):
         body += '<p class="notice warning">A request used plain HTTP. The connection did not verify the server’s identity.</p>'
@@ -767,7 +872,7 @@ def _detail(row, is_listing):
             summary = f'{name} · {_outcome(reading)} · {_date(reading)}'
             listed = bool(key and reading == row.get("listed"))
             body += (f'<details{opened}><summary id="{_anchor(name)}">{summary}</summary>'
-                     f'{_evidence(reading, listed, show_title=bool(key), simulated=row.get("simulated"))}</details>')
+                     f'{_evidence(reading, listed, row=row, show_title=bool(key), simulated=row.get("simulated"))}</details>')
     if key:
         body += _event_evidence(row)
     return _frame(label, "../../", body + "</section>", noindex=not is_listing)
@@ -794,12 +899,16 @@ def _entries(rows):
         if _withdrawn(row):
             status = f'<p><strong>Withdrawn</strong> · {_value(row["withdrawn_reason"])}</p>'
             status += f'<p>Last recorded check · {_outcome(latest)} · {_date(latest)}</p>'
+            status += '<p>The catalog no longer checks this listing.</p>'
         else:
             status = f'<p>Latest attempt · {_outcome(latest)} · {_date(latest)}</p>'
         status += _explanation(latest)
-        if (latest or {}).get("stop"):
-            status += f'<p>{_text(latest["stop"]["cause"])}</p>'
         if not _withdrawn(row):
+            if (latest or {}).get("stop"):
+                address = _affected_files(latest, f"ontologies/{key}/index.html#evidence")
+                if not address:
+                    address = f'<p>Listing address · {_value(row.get("listed_address") or row["address"])}</p>'
+                status += address + _stop_summary(row)
             status += _listed_note(row) + _change(row)
         cards.append(f"""
 <li class="panel">
@@ -813,11 +922,15 @@ def _entries(rows):
     return '<ul class="entries">' + "".join(cards) + "</ul>"
 
 
-def _run_summary(run):
+def _run_summary(run, practice):
     if not run:
         return '<p class="muted">No catalog run recorded yet.</p>'
     values = []
-    for field, label in (("checked", "attempted"), ("read", "read"),
+    checked = run.get("checked")
+    attempts = "attempted"
+    if isinstance(checked, list) and checked and set(checked) <= {r["key"] for r in practice}:
+        attempts = "practice entry attempted" if len(checked) == 1 else "practice entries attempted"
+    for field, label in (("checked", attempts), ("read", "read"),
                          ("not_received", "not received"), ("other", "other attempts"),
                          ("not_checked", "not attempted")):
         value = run.get(field)
@@ -853,7 +966,9 @@ def home(rows, run=None, submit_url=None):
             else:
                 listings.append(row)
     count = len(listings)
-    cards = _entries(listings) if listings else '<p class="muted">No real ontologies are listed yet.</p>'
+    cards = _entries(listings) if listings else ""
+    if not listings and not withdrawn:
+        cards = '<p class="muted">No real ontologies are listed yet.</p>'
     past = ""
     if withdrawn:
         past = f"""
@@ -874,7 +989,7 @@ def home(rows, run=None, submit_url=None):
 <div class="flow">
   <h1>{NAME}</h1>
   <p class="intro">Find ontologies and see which files the catalog read, when it checked them and what changed.</p>
-  {_run_summary(run)}
+  {_run_summary(run, practice)}
   <div class="links"><a href="#submit">How to submit an ontology</a>
     <a href="api/v1/index.json">View the catalog as JSON</a></div>
 </div>
@@ -916,7 +1031,11 @@ def about(*, preview=False):
 </section>
 <section class="flow">
   <h2>Reading a listing</h2>
-  <p>The listed reading is the one a curator chose. A later check cannot change it.
+  <p>The catalog uses two programs. One reads each file’s header for its identifiers and imports.
+  The other reads its axioms, the statements in the ontology.</p>
+  <p>The curator is the person who decides what the catalog lists.
+  The curator chooses a reading as the reference for later checks. This is the listed reading.
+  A later check cannot change it.
   The latest attempt records what happened even if the check stopped.</p>
   <p>The last successful reading is the latest check in which both readers loaded all the files
   and agreed on their identifiers and imports. The main file’s ontology identifier must match
@@ -940,7 +1059,7 @@ def about(*, preview=False):
     <dd>{COMPLETE} See the evidence for limits on what each reader understood.</dd>
     <dt>Incomplete as read</dt>
     <dd>The reader reported some axioms. A check stopped, the readers disagreed or the reading has a recorded limitation.</dd>
-    <dt>No file received or no axioms read</dt>
+    <dt>No file received, no complete file received or no axioms read</dt>
     <dd>The check returned no usable axiom reading. The record gives the reason and a next step.</dd>
     <dt>Catalog error</dt>
     <dd>The catalog could not produce a reliable result. This tells you nothing about the file.</dd>
