@@ -10,9 +10,11 @@ from xml.sax import SAXException
 from rdflib import Graph, Literal, OWL, RDF, RDFS, URIRef
 from rdflib.exceptions import ParserError
 from rdflib.namespace import DC, DCTERMS
+from rdflib.parser import create_input_source
 from rdflib.plugins.parsers.notation3 import RDFSink, SinkParser
+from rdflib.plugins.parsers.rdfxml import RDFXMLHandler, create_parser
 
-from .disclosure import PRIVATE_IRI
+from .disclosure import plain, private_iri
 from .fetch import _resolve as resolve_web, shown
 
 
@@ -29,6 +31,8 @@ _BAD = re.compile(r'[\s\x00-\x1f\x7f-\x9f\ud800-\udfff<>"{}|^\x60\\]|%(?![0-9a-f
 _BASE = "http://www.w3.org/XML/1998/namespace base"
 _OWL = str(OWL) + " "
 _TITLES = (DCTERMS.title, DC.title, RDFS.label)
+# A reference that begins like a path on one computer. Joined to a web address, it looks like a public name.
+_BARE_PATH = re.compile(r"(?i)/*(?:file:|[a-z]:/)|/+(?:users|home)/")
 
 
 def _iri(value: str) -> str:
@@ -38,7 +42,7 @@ def _iri(value: str) -> str:
         raise HeaderError("invalid-iri")
     try:
         parsed = urlsplit(value)
-        if PRIVATE_IRI.match(value) or parsed.username is not None:
+        if private_iri(value) or parsed.username is not None:
             raise HeaderError("invalid-iri")
         if parsed.scheme in ("http", "https") and not parsed.hostname:
             raise HeaderError("invalid-iri")
@@ -61,6 +65,21 @@ def _resolve(base: str, value: str) -> str:
     return result
 
 
+def _bare_path(base, value):
+    """Recognize a local path without a scheme. A web site that has the same folder itself may name it."""
+    if _SCHEME.match(value):
+        return False
+    start = _BARE_PATH.match(plain(value))
+    return bool(start) and not plain(urlsplit(base).path).lower().startswith(start[0].lower())
+
+
+def _name(base, value):
+    """Resolve an identifier that the catalog will record."""
+    if _bare_path(base, value):
+        raise HeaderError("invalid-iri")
+    return _iri(_resolve(base, value))
+
+
 class _TurtleReader(SinkParser):
     """Let the Turtle grammar identify IRI tokens, then resolve relative ones."""
 
@@ -78,7 +97,17 @@ class _TurtleReader(SinkParser):
                 )
             if not _SCHEME.match(value):
                 result[-1] = URIRef(_resolve(self._baseURI, value))
+                if _bare_path(self._baseURI, value):
+                    self._store.graph.local.add(result[-1])
         return end
+
+
+class _XmlReader(RDFXMLHandler):
+    def absolutize(self, uri):
+        name = super().absolutize(uri)
+        if _bare_path(self.current.base, uri):
+            self.store.local.add(name)
+        return name
 
 
 def _result(syntax, ontology=None, version=None, imports=(), others=(), titles=()):
@@ -108,11 +137,24 @@ def _result(syntax, ontology=None, version=None, imports=(), others=(), titles=(
 
 
 class _HeaderGraph(Graph):
-    """Keep statements needed for selection, plus all facts about tied nodes."""
+    """Keep statements needed for selection, plus all facts about tied nodes.
+
+    `local` holds the names made of a bare local path. They matter only if the catalog would record one.
+    """
 
     def __init__(self, tied=()):
         super().__init__()
         self.tied = tied
+        self.local = set()
+
+    def parse(self, *, data, publicID, format):
+        # RDFLib's own RDF/XML parser, with the handler that notes bare local paths.
+        source = create_input_source(data=data, publicID=publicID, format=format)
+        parser, handler = create_parser(source, self), _XmlReader(self)
+        handler.setDocumentLocator(source)
+        parser.setContentHandler(handler)
+        parser.parse(source)
+        return self
 
     def add(self, triple):
         subject, predicate, obj = triple
@@ -155,7 +197,13 @@ def _rdf(raw: bytes, base: str, syntax: str, asked: str | None) -> dict:
         return _result(syntax)
     if any(not isinstance(h, URIRef) for h in headers):
         raise HeaderError("unnamed-ontology")
-    names = {h: _iri(h) for h in headers}
+
+    def recorded(node):
+        if node in graph.local:
+            raise HeaderError("invalid-iri")
+        return _iri(node)
+
+    names = {h: recorded(h) for h in headers}
     imported = set(graph.objects(None, OWL.imports))
     candidates = headers - imported if len(headers) > 1 else headers
     if not candidates:
@@ -185,7 +233,7 @@ def _rdf(raw: bytes, base: str, syntax: str, asked: str | None) -> dict:
                 continue
             if not isinstance(obj, URIRef):
                 raise HeaderError(code)
-            names.append(_iri(obj))
+            names.append(recorded(obj))
         return sorted(names)
 
     versions = targets(OWL.versionIRI, "invalid-version")
@@ -306,9 +354,9 @@ def _xml(raw: bytes, base: str, asked: str | None) -> dict:
             if "ontologyIRI" not in attrs:
                 raise HeaderError("unnamed-ontology")
             root_base = _resolve(base, attrs.get(_BASE, ""))
-            ontology = _iri(_resolve(root_base, attrs["ontologyIRI"]))
+            ontology = _name(root_base, attrs["ontologyIRI"])
             if "versionIRI" in attrs:
-                version = _iri(_resolve(root_base, attrs["versionIRI"]))
+                version = _name(root_base, attrs["versionIRI"])
         elif rdf:
             return
         elif depth == 2:
@@ -346,7 +394,7 @@ def _xml(raw: bytes, base: str, asked: str | None) -> dict:
             if depth == 2:
                 if not value.strip():
                     raise HeaderError("invalid-import")
-                imports.add(_iri(_resolve(child_base, value.strip())))
+                imports.add(_name(child_base, value.strip()))
             elif depth == 3:
                 titles.append((prop, value))
             parts = None
@@ -368,7 +416,8 @@ def _xml(raw: bytes, base: str, asked: str | None) -> dict:
             expat.errors.codes[expat.errors.XML_ERROR_RECURSIVE_ENTITY_REF],
         ):
             raise HeaderError("xml-entity-limit") from None
-        if ontology is not None or rdf or definitions:
+        if ontology is not None or rdf or definitions or raw.lstrip(b"\xef\xbb\xbf \t\r\n")[:2] in (b"<?", b"<!"):
+            # Turtle never begins with '<?' or '<!'. An XML declaration behind an empty line ends here too.
             raise HeaderError("parse-failed") from None
         # An angle-bracketed IRI can also be the first token of Turtle.
         return _rdf(raw, base, "Turtle", asked)

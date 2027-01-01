@@ -1,6 +1,7 @@
 """Keep each server's requested pause across independent catalog runs."""
 
 from datetime import datetime, timedelta
+from heapq import nlargest
 import os
 from pathlib import Path
 import re
@@ -14,6 +15,8 @@ from .reading import MAX_WAIT_SECONDS, utc_now
 
 # One reading can name a hundred hosts. Keep the waits of the first few, so that no submission fills the later plans.
 MOST_HOSTS = 4
+# A plan names every host that waits. This many take less than a quarter of the largest plan.
+MOST_WAITS = 50_000
 
 
 def _host(name):
@@ -79,6 +82,8 @@ def current(data):
                 until = _until(row)
                 require(folder.name == digest(row["host"]) and path.name == digest(row) + ".json")
                 include(row["host"], until)
+    if len(result) > MOST_WAITS:
+        result = dict(nlargest(MOST_WAITS, result.items(), key=lambda wait: (wait[1], wait[0])))
     return result
 
 
@@ -102,8 +107,10 @@ def _append(data, row):
 def record(data, readings):
     """Append explicit HTTP 429 waits from the checked readings, including imports."""
     for reading in readings:
-        hosts = set()
-        for doc in reading["documents"]:
+        docs, hosts = reading["documents"], set()
+        # Every later check asks the submission's own host first. Always keep its wait, and never count it.
+        own = {urlsplit(docs[0].get(field) or "").hostname for field in ("asked", "answered")} if docs else set()
+        for doc in docs:
             seconds = doc.get("retry_after_seconds")
             if doc["status"] != 429 or seconds is None:
                 continue
@@ -112,9 +119,9 @@ def record(data, readings):
                 continue
             _address(doc["answered"], 8000)
             host = urlsplit(doc["answered"]).hostname
-            if host not in hosts and len(hosts) == MOST_HOSTS:
+            if host not in (own | hosts) and len(hosts) == MOST_HOSTS:
                 continue
-            hosts.add(host)
+            hosts |= {host} - own
             row = {"host": host,
                    "finished": doc["finished"], "seconds": seconds}
             _until(row)

@@ -10,7 +10,7 @@ from unittest.mock import patch
 
 from ontology_catalog import reading, waits
 from tests.practice import Practice, ROOT
-from ontology_catalog.evidence import digest
+from ontology_catalog.evidence import MAX_PLAN, digest, packed
 
 
 _FINISHED = "2026-01-01T00:00:00Z"
@@ -109,11 +109,29 @@ class Waits(TestCase):
             self.assertEqual(waits.current(self.data), {})
 
     def test_one_reading_adds_the_waits_of_only_a_few_hosts(self):
+        root = {"status": 200, "asked": "https://source.example.org/x", "answered": "https://store.example.org/x"}
         many = [_response(60, f"h{i}.example.org") for i in range(99)]
-        waits.record(self.data, _readings(*many, _response(90, "h0.example.org")))
+        waits.record(self.data, _readings(root, *many, _response(90, "h0.example.org")))
         current = waits.current(self.data)
-        self.assertEqual(sorted(current), [f"h{i}.example.org" for i in range(waits.MOST_HOSTS)])
+        few = [f"h{i}.example.org" for i in range(waits.MOST_HOSTS)]
+        self.assertEqual(sorted(current), few)
         self.assertEqual(current["h0.example.org"], "2026-01-01T00:01:30Z")
+        # The hosts of the submission itself are asked at every check. Their waits never fall away.
+        other = self.home / "other"
+        first, last = _response(70, "source.example.org"), _response(80, "store.example.org")
+        waits.record(other, _readings(root, first, *many, last))
+        self.assertEqual(sorted(waits.current(other)), [*few, "source.example.org", "store.example.org"])
+
+    def test_plan_names_only_the_hosts_whose_waits_end_last(self):
+        for i in range(7):
+            waits.record(self.data, _readings(_response(60 + i % 5, f"h{i}.example.org")))
+        with patch.object(waits, "MOST_WAITS", 3):
+            self.assertEqual(waits.current(self.data), {
+                "h4.example.org": "2026-01-01T00:01:04Z", "h3.example.org": "2026-01-01T00:01:03Z",
+                "h2.example.org": "2026-01-01T00:01:02Z"})
+        self.assertEqual(len(waits.current(self.data)), 7)
+        longest = {"h" * 249 + str(1000 + i)[1:]: "2026-01-01T00:00:00Z" for i in range(100)}
+        self.assertLess(len(packed(longest)) * waits.MOST_WAITS // 100, MAX_PLAN // 4)
 
     def test_no_explicit_pause_needs_no_file(self):
         self.assertEqual(waits.current(self.data), {})

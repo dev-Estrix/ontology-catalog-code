@@ -6,9 +6,14 @@ from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import patch
 
-from ontology_catalog import accept, catalog, evidence, jobs, reading
+from ontology_catalog import accept, catalog, evidence, first_reader, header, jobs, reading
 from ontology_catalog.stops import explain
 from tests.practice import LEAF, ROOT, Practice, turtle, ORIGIN
+
+
+# Written in pieces, so that no source file holds the path of a computer.
+HOME, USERS = "/" + "home/", "/" + "Users/"
+OWL, RDF = "http://www.w3.org/2002/07/owl#", "http://www.w3.org/1999/02/22-rdf-syntax-ns#"
 
 
 def names(count, padding=0):
@@ -33,8 +38,8 @@ class Limits(TestCase):
             self.assertEqual(protect(dict(doc, documents=[doc]))["title"], title)
 
     def test_stored_email_identifiers_are_rejected_by_both_validators(self):
-        from ontology_catalog import checks, header
-        for scheme in ("mailto", "mAiLtO"):
+        from ontology_catalog import checks
+        for scheme in ("mailto", "mAiLtO", "acct", "xmpp", "sip", "SIPS", "im"):
             value = scheme + ":user@example.org"
             with self.assertRaises(header.HeaderError):
                 header._iri(value)
@@ -42,16 +47,24 @@ class Limits(TestCase):
                 checks._iri(value)
 
     def test_identifiers_of_one_computer_are_rejected_by_both_validators(self):
-        from ontology_catalog import checks, header
+        from ontology_catalog import checks
         for value in ("C:/" + "Users/a/x.owl", "d:/x.owl", "C:%5Cx.owl", "file:x", "jar:file:/C:/x.jar!/x.owl",
-                      "ZIP:File:/x", "jar:C:/x.owl", "git+file:///x.owl", "jar:file:%2Fx.owl"):
+                      "ZIP:File:/x", "jar:C:/x.owl", "git+file:///x.owl", "jar:file:%2Fx.owl", "x:y",
+                      "C:Users/a/x.owl", "c:%5CUsers%5Ca%5Cx.owl", "zip:C:" + USERS + "a/x.owl", "urn:c:" + USERS + "a",
+                      "urn:c:%5CUsers%5Ca", "urn:example:file:%2Fa", "jar:nested:/C:" + USERS + "a/x.jar",
+                      "jar:nested:/d:/x.jar", "vfs:" + HOME + "a/x.owl", "vfs:%252Fhome%252Fa%252Fx.owl",
+                      "vscode-file://x" + USERS + "a/x.owl"):
             with self.subTest(value=value):
                 with self.assertRaises(header.HeaderError):
                     header._iri(value)
                 with self.assertRaises(ValueError):
                     checks._iri(value)
-        for value in ("urn:x:y", "x:y", ORIGIN + "/C:/x", ORIGIN + "/profile:/x", "tag:example.org,2026:x",
-                      "urn:example:file:formats", "urn:example:File:1", "profile:x", ORIGIN + "/a#file:x"):
+        for value in ("urn:x:y", ORIGIN + "/C:/x", ORIGIN + "/profile:/x", "tag:example.org,2026:x",
+                      "urn:example:file:formats", "urn:example:File:1", "profile:x", ORIGIN + "/a#file:x",
+                      "urn:example:a:b", "urn:lsid:example.org:home:42", "tag:user@example.org,2026:x",
+                      "tag:example.org,2026:users/x", "doi:10.1000/182", "doi:10.1000/etc/x", "info:lc/users/x",
+                      "ark:/12148/x", "ftp://ftp.example.org/pub/x.owl", ORIGIN + HOME + "x", ORIGIN + USERS + "x",
+                      "url:" + ORIGIN + HOME + "x", "git+https://example.org" + USERS + "x"):
             with self.subTest(value=value):
                 self.assertEqual(header._iri(value), value)
                 checks._iri(value)
@@ -60,11 +73,52 @@ class Limits(TestCase):
         from ontology_catalog.disclosure import protect, WITHHELD
         for text, hidden in (("source:/" + "home/a/x", True), ("[/tmp/x]", True), ("Trees, user@example.org", True),
                              ("user@example.org-2026", True), ("<us\u00e9r@example.xn--p1ai>", True),
+                             ("\u201c" + HOME + "a\u201d", True), ("trees-" + HOME + "a", True),
+                             ("(1)" + USERS + "a", True), ("/c" + USERS + "a", True), ("/D:/a", True),
+                             ("\\Users\\a", True), ("C:Users\\a", True), ("caf\u00e9" + HOME + "x", False),
+                             ("TCP/IP, and/or N/A", False), ("Trees /homes/", False),
+                             ("https://example.org/" + HOME + "x", False), ("Fri, 02 Jan 2026 00:00:00 GMT", False),
+                             ("http://example.org:80" + USERS + "x", False),
                              ("Trees @ 2026", False), ("See https://example.org/home/x", False), ("v1.0@beta", False),
                              ("See https://example.org/shapes@next.dist/x", False), ('"Trees"@en', False)):
             with self.subTest(text=text):
                 doc = {"title": text}
                 self.assertEqual(protect(dict(doc, documents=[doc]))["title"], WITHHELD if hidden else text)
+
+    def test_bare_local_path_is_refused_where_the_catalog_would_record_it(self):
+        base = "https://example.org/onto"
+        sound = [base, base + "/v1", "leaf", "#Tree"]
+        for template in (
+            "@prefix o: <{0}> . <{2}> a o:Ontology ; o:versionIRI <{3}> ; o:imports <{4}> . <{5}> a o:Class .",
+            '<r:RDF xmlns:r="{1}" xmlns:o="{0}"><o:Ontology r:about="{2}"><o:versionIRI r:resource="{3}"/>'
+            '<o:imports r:resource="{4}"/></o:Ontology><o:Class r:about="{5}"/></r:RDF>',
+            '<Ontology xmlns="{0}" ontologyIRI="{2}" versionIRI="{3}"><Import>{4}</Import>'
+            '<Declaration><Class IRI="{5}"/></Declaration></Ontology>',
+        ):
+            def read(*names, at=base):
+                body = template.format(OWL, RDF, *names).encode()
+                return header.read_header(first_reader._Source(body), at, asked=at)["imports"]
+
+            for path in (USERS + "a/x.owl", HOME + "a/x.owl", "/C:" + USERS + "a/x.owl", "/" + USERS + "a/x.owl",
+                         "file%3A//" + USERS + "a/x.owl", "%2Fhome%2Fa%2Fx.owl"):
+                for place in range(3):
+                    with self.subTest(template=template[:9], path=path, place=place):
+                        with self.assertRaises(header.HeaderError) as stop:
+                            read(*sound[:place], path, *sound[place + 1:])
+                        self.assertEqual(stop.exception.code, "invalid-iri")
+                # No record names a class, so the same path does no harm there.
+                self.assertEqual(read(*sound[:3], path), ["https://example.org/leaf"])
+            # A full web address stays. So does a short one on a site that has this folder itself.
+            full, own = "https://example.org" + USERS + "x", "https://example.org" + HOME + "onto"
+            self.assertEqual(read(*sound[:2], full, "#Tree"), [full])
+            self.assertEqual(read(own, own + "/v1", HOME + "x", "#Tree", at=own), ["https://example.org" + HOME + "x"])
+
+    def test_xml_declaration_behind_an_empty_line_is_a_parse_failure(self):
+        body = f'\n<?xml version="1.0"?>\n<o:Ontology xmlns:o="{OWL}" xmlns:r="{RDF}" r:about="leaf"/>'
+        for raw in (body.encode(), body.lstrip()[:30].encode(), b"<!-- a leaf -->\n<leaf"):
+            with self.assertRaises(header.HeaderError) as stop:
+                header.read_header(first_reader._Source(raw), ROOT, asked=ROOT)
+            self.assertEqual(stop.exception.code, "parse-failed")
 
     def test_direct_command_cannot_evade_the_hosted_plan(self):
         from ontology_catalog.__main__ import parse, run

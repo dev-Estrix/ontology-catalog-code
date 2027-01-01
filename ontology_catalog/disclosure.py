@@ -3,21 +3,45 @@
 import os
 from pathlib import Path
 import re
+from urllib.parse import unquote
 
 WITHHELD = "[Value withheld for privacy]"
 _TEXT = ("title", "etag", "last_modified")
 _SAMPLES = ("guessed_examples", "unparsed_examples", "undeclared_examples")
-# A file's path on one computer, also behind another scheme as in 'jar:file:/' or 'git+file:/', or a mailbox.
+# The folders in which a computer keeps the files of its people and programs.
+_ROOTS = r"(?:home|root|tmp|var|private|__w|github/workspace|users|opt|etc|mnt|volumes)"
+# Schemes of a file, a mailbox or an account. A scheme of one letter is a drive.
+_PRIVATE = re.compile(r"(?i)(?:file|mailto|acct|xmpp|sips?|im|[a-z]):")
+# A file or a drive behind another scheme, as in 'jar:file:/', 'git+file:/' or 'urn:c:/'.
 # A name that only has the word 'file' in it, such as 'urn:example:file:formats', is neither.
-PRIVATE_IRI = re.compile(r"(?i)(?:file|mailto):|"
-                         r"(?:[a-z][a-z0-9+.-]*:)*(?:(?:[a-z0-9.-]+\+)?file|[a-z]):(?:/|%2f|%5c)")
+_NESTED = re.compile(r"(?i)[:+]file:/|[:/][a-z]:/")
+_FOLDER = re.compile(rf"(?i)/{_ROOTS}/")
+_WEB = re.compile(r"(?i)https?://")
 _LOCAL = re.compile(
-    r"(?i)(?:^|[\s(<\"'\x60=:,;\[{|>])(?:[~][\\/]|[a-z]:[\\/]|\\\\|"
-    r"/(?:home|root|tmp|var|private|__w|github/workspace|users|opt|etc|mnt|volumes)(?:/|$))"
+    # Behind a letter, a digit or a slash, the same words belong to a web address or to ordinary text.
+    rf"(?i)(?<![^\W_])(?<!/)/?(?:~[\\/]|[a-z]:(?:{_ROOTS})?[\\/]|\\\\|[\\/](?:[a-z]/)?{_ROOTS}(?:[\\/]|$))"
     r"|(?:file:/|mailto:)"
     # A mail address in any script, but no '@' inside the path of a web address.
     r"|(?<![/#\w.%+-])[\w.%+-]{1,64}@(?:[\w-]{1,63}\.){1,8}(?:xn--[a-z0-9-]{1,59}|[^\W\d_]{2,24})(?![^\W_])"
 )
+
+
+def plain(text):
+    """Undo percent signs, also repeated ones, and write both kinds of slash alike."""
+    for _ in range(3):
+        text = unquote(text)
+    return text.replace("\\", "/")
+
+
+def private_iri(value):
+    """Tell whether an identifier names a place on one computer, or a person's mailbox or account.
+
+    A web address shows only what its publisher put there, also inside another identifier, as in
+    'url:http://'. Elsewhere a folder counts behind ':/', where a location begins, so that a name
+    such as 'doi:10.1000/etc/x' stays a name.
+    """
+    text = _WEB.split(plain(value), 1)[0]
+    return bool(_PRIVATE.match(text) or _NESTED.search(text) or ":/" in text and _FOLDER.search(text))
 
 
 def check_runner(value):
