@@ -220,9 +220,8 @@ def about():
             "A null sha256 means the catalog did not confirm that the whole file arrived. "
             "If header_read is false, the version is unknown. If true, a null version_iri means the reader "
             "recorded no version IRI. It may have skipped a header that declares one.",
-            "In history, reason gives the current explanation of the stop code. The digest event_sha256 covers "
-            "all stored fields except itself. Only the earliest events stored a reason, even when it was null. "
-            "The API replaces that value, so the API alone may not suffice to verify those digests.",
+            "In history, reason gives the current explanation of the stop code. The records do not store it. "
+            "The digest event_sha256 covers all stored fields except itself.",
             "The listed reading supplies formats, distributions, imports and available axiom counts as read.",
             "An absent count gives no evidence that the count is zero.",
             "An absent import load result gives no evidence that the import loaded.",

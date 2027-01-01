@@ -178,8 +178,7 @@ class ExchangeTests(unittest.TestCase):
         self.assertIn("skipped a header that declares one", limits)
         self.assertIn("reason gives the current explanation", limits)
         self.assertIn("event_sha256 covers all stored fields except itself", limits)
-        self.assertIn("earliest events stored a reason, even when it was null", limits)
-        self.assertIn("The API replaces that value", limits)
+        self.assertIn("The records do not store it", limits)
 
     def test_withdrawal_is_explicit_in_both_records(self):
         row = dict(entry(), status="withdrawn", withdrawn_reason="The publisher retired this address.")
