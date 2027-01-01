@@ -129,13 +129,17 @@ class WorkflowCommands(unittest.TestCase):
         text = workflow("intake")
         record = text[text.index("\n  record:\n"):text.index("\n  publish:\n")]
         self.assertIn("      recorded: ${{ steps.place.outputs.recorded }}\n", record)
-        self.assertLess(record.index(' push "$remote" HEAD:refs/heads/data; then'), record.index('echo "recorded=yes" >> "$GITHUB_OUTPUT"'))
-        self.assertEqual(record.count('echo "recorded=yes"'), 1)
+        push = record.index(' push "$remote" HEAD:refs/heads/data; then')
+        self.assertIn('echo "recorded=yes" >> "$GITHUB_OUTPUT"', record[push:record.index("exit 0", push)])
+        self.assertEqual(record.count('echo "recorded=yes"'), 2)
         publish = text[text.index("\n  publish:\n"):text.index("\n  answer:\n")]
         self.assertIn("    if: always() && needs.record.result == 'success' && needs.record.outputs.recorded == 'yes'\n", publish)
         answer = text[text.index("\n  answer:\n"):text.index("\n  fault:\n")]
-        for words in ('elif [ ! -e "$RUNNER_TEMP/answer/comment.md" ] && [ "$RECORDED" = "yes" ]; then', "failure)", "cancelled)"):
+        for words in ('elif [ ! -e "$RUNNER_TEMP/answer/comment.md" ]; then', "recorded nothing new", "failure)", "cancelled)"):
             self.assertIn(words, answer)
+        # A push whose answer was lost is found recorded at the next try, and is then published.
+        nothing = record[record.index('echo "Nothing to record."'):record.index("git -C \"$data\" commit")]
+        self.assertIn('if [ "$attempt" -gt 1 ]; then echo "recorded=yes" >> "$GITHUB_OUTPUT"; fi', nothing)
 
     def test_reading_jobs_take_both_branches_in_one_fetch(self):
         # A listing moves both branches in one push. Two separate checkouts can catch one branch before it and one after.
@@ -154,7 +158,13 @@ class WorkflowCommands(unittest.TestCase):
         withdrawal = workflow("withdraw")
         fault = withdrawal[withdrawal.index("\n  fault:\n"):]
         self.assertIn("needs.withdraw.outputs.curator == 'yes'", fault)
-        self.assertIn("(needs.withdraw.outputs.recorded == 'yes' && needs.publish.result != 'success')", fault)
+        # A publication that a newer one replaced is no failure, and the program's own refusal of a key opens no page.
+        self.assertIn("(needs.withdraw.outputs.recorded == 'yes' && needs.publish.result == 'failure')", fault)
+        self.assertIn("needs.withdraw.outputs.refused != 'yes'", fault)
+        self.assertIn('title="A withdrawal did not finish: $KEY"', fault)
+        first = withdrawal[withdrawal.index("CURATORS:"):withdrawal.index("actions/checkout")]
+        self.assertLess(first.index('echo "passed=yes"'), first.index("/permission"))
+        self.assertLess(first.index('echo "passed=no"'), first.index("exit 1", first.index('echo "passed=no"')))
         self.assertIn("      issues: write\n", fault)
         self.assertNotIn("contents:", fault)
         self.assertIn("  group: check-${{ github.event_name }}\n", workflow("check"))

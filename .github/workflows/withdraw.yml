@@ -36,6 +36,7 @@ jobs:
     outputs:
       recorded: ${{ steps.record.outputs.recorded }}
       curator: ${{ steps.curator.outputs.passed }}
+      refused: ${{ steps.record.outputs.refused }}
     steps:
       - name: See whether the account which started this run is a curator, and hold the key and the reason to their forms
         id: curator
@@ -58,14 +59,16 @@ jobs:
           # and the one that started this attempt, which is another when somebody runs an old run again.
           named=no
           case " $CURATORS " in *" $ACCOUNT "*) case " $CURATORS " in *" $STARTER "*) named=yes ;; esac ;; esac
+          # Of several values written for one name, the last counts. A named curator's run that fails from here on opens the fault page.
+          if [ "$named" = yes ]; then echo "passed=yes" >> "$GITHUB_OUTPUT"; fi
           level="$(gh api "repos/$GITHUB_REPOSITORY/collaborators/$STARTER/permission" --jq .permission)"
           case "$named/$level" in
             yes/admin|yes/write)
               echo "The account is a curator's and has write access."
-              echo "passed=yes" >> "$GITHUB_OUTPUT"
               ;;
             *)
               echo "Only the catalog's curator can withdraw a listing. Nothing is withdrawn."
+              echo "passed=no" >> "$GITHUB_OUTPUT"
               exit 1
               ;;
           esac
@@ -122,6 +125,7 @@ jobs:
                 continue
               fi
               echo "The program withdrew nothing: no listing has this key, the listing was withdrawn for another reason, or the catalog's records could not be read. Its own line above names the kind of fault."
+              echo "refused=yes" >> "$GITHUB_OUTPUT"
               exit "$code"
             fi
             git -C "$data" add --all
@@ -164,9 +168,10 @@ jobs:
 
   fault:
     needs: [withdraw, publish]
-    # For a curator's run that did not finish, or whose withdrawal is recorded and not published.
-    # A run that was refused because its starter is no curator, or its key has not a key's form, opens no page.
-    if: always() && needs.withdraw.outputs.curator == 'yes' && (needs.withdraw.result == 'failure' || needs.withdraw.result == 'cancelled' || (needs.withdraw.outputs.recorded == 'yes' && needs.publish.result != 'success'))
+    # For a curator's run that did not finish, or whose withdrawal is recorded and whose publication failed.
+    # No page is opened for a run that was refused because its starter is no curator or its key has not a key's form,
+    # for a key or a reason that the program refused, or for a publication that a newer one replaced.
+    if: always() && needs.withdraw.outputs.curator == 'yes' && needs.withdraw.outputs.refused != 'yes' && (needs.withdraw.result == 'failure' || needs.withdraw.result == 'cancelled' || (needs.withdraw.outputs.recorded == 'yes' && needs.publish.result == 'failure'))
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -178,7 +183,8 @@ jobs:
           RECORDED: ${{ needs.withdraw.outputs.recorded }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
-          title="A withdrawal did not finish"
+          # The key has a key's form whenever this job runs, and each listing gets a page of its own.
+          title="A withdrawal did not finish: $KEY"
           open="$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --author "app/github-actions" --search "in:title \"$title\"" --json number --jq length)"
           if [ "$open" != "0" ]; then
             echo "A page for this fault is already open."

@@ -187,10 +187,12 @@ jobs:
             echo "A page for this fault is already open."
             exit 0
           fi
-          if [ "$RECORDED" = "success" ] && [ "$PUBLISHED" != "success" ]; then
-            body="A check of the listed ontologies recorded its results, and the pages could not be published. The listings' pages show the state of the last publication. The fault is the catalog's, not an ontology's. The run: $RUN_URL"
+          if [ "$RECORDED" = "success" ] && [ "$READ" != "success" ]; then
+            pages="The pages follow with the next publication."
+            if [ "$PUBLISHED" = "success" ]; then pages="The pages show them."; fi
+            body="A check of the listed ontologies stopped early (the reading ended as '$READ'). The results that were finished are recorded. $pages A listing that was not reached keeps the date of its last check. The fault is the catalog's, not an ontology's. The run: $RUN_URL"
           elif [ "$RECORDED" = "success" ]; then
-            body="A check of the listed ontologies stopped early (the reading ended as '$READ'). The results that were finished are recorded and published; a listing that was not reached keeps the date of its last check. The fault is the catalog's, not an ontology's. The run: $RUN_URL"
+            body="A check of the listed ontologies recorded its results, and the pages could not be published. The listings' pages show the state of the last publication. The fault is the catalog's, not an ontology's. The run: $RUN_URL"
           else
             body="A check of the listed ontologies stopped before it had recorded all its results. The dates on the listings' pages show the last check that finished. The fault is the catalog's, not an ontology's. The run: $RUN_URL"
           fi

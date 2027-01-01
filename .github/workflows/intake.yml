@@ -214,6 +214,8 @@ jobs:
             git -C "$data" add --all
             if git -C "$data" diff --cached --quiet; then
               echo "Nothing to record."
+              # After a push that seemed refused, the record may stand all the same. Publishing once more does no harm.
+              if [ "$attempt" -gt 1 ]; then echo "recorded=yes" >> "$GITHUB_OUTPUT"; fi
               exit 0
             fi
             git -C "$data" commit --quiet --message "Record submission $NUMBER"
@@ -266,9 +268,13 @@ jobs:
         run: |
           if [ -s "$RUNNER_TEMP/answer/comment.md" ]; then
             gh issue comment "$NUMBER" --repo "$GITHUB_REPOSITORY" --body-file "$RUNNER_TEMP/answer/comment.md"
-          elif [ ! -e "$RUNNER_TEMP/answer/comment.md" ] && [ "$RECORDED" = "yes" ]; then
-            # The answer's text did not arrive. The record did.
-            gh issue comment "$NUMBER" --repo "$GITHUB_REPOSITORY" --body "The catalog recorded the check of this submission. The submission's page on the catalog shows the result."
+          elif [ ! -e "$RUNNER_TEMP/answer/comment.md" ]; then
+            # The answer's text did not arrive.
+            if [ "$RECORDED" = "yes" ]; then
+              gh issue comment "$NUMBER" --repo "$GITHUB_REPOSITORY" --body "The catalog recorded the check of this submission. The submission's page on the catalog shows the result after the next publication."
+            else
+              gh issue comment "$NUMBER" --repo "$GITHUB_REPOSITORY" --body "The catalog's answer for this run was lost, and the run recorded nothing new. The submission's page on the catalog shows the last recorded check. The fault is the catalog's."
+            fi
           fi
           if [ "$RECORDED" = "yes" ]; then
             case "$PUBLISHED" in
