@@ -964,7 +964,11 @@ def _header_note(data):
     if data.get("import_note") == "no-header":
         return "The imported file has no ontology header, as read."
     if data.get("other_headers"):
-        return "The file has several ontology headers. The evidence identifies the header used and the others, as read."
+        note = "The file has several ontology headers. The evidence identifies the header used and the others, as read."
+        reports = (data.get("owl") or {}).get("documents")
+        if data.get("ontology_iri") and reports and reports[0].get("ontology_iri") in data["other_headers"]:
+            note += " The axiom reader took another one. So the identifier and version rest on the header reader alone."
+        return note
     if data.get("syntax") and not data.get("ontology_iri"):
         return "The file has no ontology header, as read."
     return ""
@@ -1524,6 +1528,41 @@ def november_notice(records, row, assigned=None):
                      "describes the same ontology."))
 
 
+def header_notice(records, row, assigned=None):
+    """Tell the curator if another header of the file names a listing or a November entry.
+
+    The key follows the chosen header alone. A file can also type an ontology that it imports, which is no news.
+    """
+    from . import earlier, keys
+    latest = row["latest"]
+    if records is None or row.get("key") or not successful(latest, latest["ontology_iri"]):
+        return ""
+
+    def plain(iri):
+        try:
+            return keys.normalized(iri)
+        except keys.Incomparable:
+            return iri
+
+    others = {plain(iri) for iri in latest["documents"][0].get("other_headers") or ()}
+    others -= {plain(iri) for iri in (latest["ontology_iri"], *latest["documents"][0]["imports"]) if iri}
+    if not others:
+        return ""
+    named = ""
+    for listing in (assigned or {}).values():
+        if plain(listing["listed"]["ontology_iri"]) in others:
+            state = "withdrawn listing" if _withdrawn(listing) else "listing"
+            named = f"the ontology of the {state} for submission #{_number(listing)} ({_key(listing)})"
+            break
+    else:
+        for entry in earlier._load(records):
+            if plain(entry["ontology_iri"]) in others:
+                named = f"the November entry ‘{entry['former_id']}’ ({entry['key']})"
+                break
+    return named and (f"Another ontology header in this file names {named}. "
+                      "The curator must check that this submission is a different ontology.")
+
+
 def _detail(row, is_listing, other=None, records=None, assigned=None):
     number = _number(row)
     key = _key(row) if is_listing or row.get("key") else None
@@ -1566,7 +1605,8 @@ def _detail(row, is_listing, other=None, records=None, assigned=None):
     if not key:
         banner += " · Not listed"
     notice = november_notice(records, row, assigned)
-    warning = f'<p class="notice">{_text(notice)}</p>' if notice else ""
+    warning = "".join(f'<p class="notice">{_text(words)}</p>'
+                      for words in (notice, header_notice(records, row, assigned)) if words)
     body = f"""
 <div class="flow">
   {_simulation(row)}

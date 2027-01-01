@@ -251,7 +251,7 @@ class LiveReader(TestCase):
                 self.assertGreater(result["owl"]["documents"][0]["axioms"], 0)
 
     def test_file_that_declares_two_ontologies(self):
-        """OWL API takes the first in the file, and the header reader the one at the address. Each reads the whole file."""
+        """OWL API takes the first here, and the header reader the one at the address. Each reads the whole file."""
         text = (f"@prefix owl: <{_OWL}> .\n<{LEAF}> a owl:Ontology .\n"
                 f"<{ROOT}> a owl:Ontology ; owl:versionIRI <{ROOT}/1> .\n<{ROOT}#Tree> a owl:Class .\n")
         result = self.inspect({ROOT: text.encode()})

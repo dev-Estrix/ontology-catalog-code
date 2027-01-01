@@ -174,13 +174,17 @@ class EvidenceTests(TestCase):
                 self.assertEqual(result["outcome"], "incomplete" if code else "complete")
                 self.assertEqual(result["ontology_iri"], chosen)
                 self.assertEqual(evidence.successful(result, chosen), not code)
-        # An earlier rule let a limit hide a disagreement. Such a record supports no listing either.
+        # A record whose stop names only a limit can still hold a disagreement. It supports no listing either.
         report = deepcopy(self.report)
         report["code"], report["documents"][0]["undeclared_annotations"] = "axiom-guessed", 1
         hidden = evidence.combine(self.headers, report)
         self.assertTrue(evidence.successful(hidden, main["ontology_iri"]))
         hidden["owl"]["documents"][0]["ontology_iri"] = stranger
         self.assertFalse(evidence.successful(hidden, main["ontology_iri"]))
+        # Another header of the same file hides nothing.
+        hidden["documents"][0]["other_headers"] = [another]
+        hidden["owl"]["documents"][0]["ontology_iri"] = another
+        self.assertTrue(evidence.successful(hidden, main["ontology_iri"]))
 
     def test_header_and_import_disagreements(self):
         for field, value in [("ontology_iri", LEAF), ("version_iri", None), ("imports", [])]:

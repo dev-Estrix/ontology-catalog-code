@@ -13,7 +13,7 @@ from .files import comment, save
 from .jobs import address_stop, binding, check_plan, next_check, plan, secondary
 from .reading import target, utc_now
 from .register import active, candidate, pending, recheck, site_url
-from .pages import address_change, attempt_outcome, issue_stop, november_notice, separate_result
+from .pages import address_change, attempt_outcome, header_notice, issue_stop, november_notice, separate_result
 from .process import _stopped
 from .stops import place
 
@@ -313,7 +313,8 @@ def _intake(args, expected, results):
     assigned = {r["key"]: r for r in saved.values() if r.get("key") and not r.get("duplicate_of")}
     notice = november_notice(args.records, row, assigned)
     detail = issue_stop(row, notice=notice) if latest["stop"] else notice or "A curator can now review the reading."
-    detail = " ".join(filter(None, (detail, separate_result(row), address_change(row, notice=notice))))
+    detail = " ".join(filter(None, (detail, header_notice(args.records, row, assigned), separate_result(row),
+                                    address_change(row, notice=notice))))
     message = f"{result}. {detail}\n\n[Open submission #{n}]({_link(n)})."
     if item["address"]:
         for prior in sorted(saved.values(), key=lambda p: p["number"]):

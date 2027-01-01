@@ -86,6 +86,8 @@ class EarlierAddress(TestCase):
                 self.source.routes = {address: (200, turtle(address) + f"<{NAME}> a owl:Ontology .\n".encode())}
                 self.submit(n, address, reader=reader)
                 self.assertTrue(self.reply.read_text().startswith("Complete as read."))
+                page = (self.site(f"waiting-{n}") / f"submissions/{n}/index.html").read_text()
+                self.assertIn("the identifier and version rest on the header reader alone", page)
                 key = self.approve(n, address)
                 self.assertTrue(key)
                 self.assertNotEqual(key, another)
@@ -93,6 +95,29 @@ class EarlierAddress(TestCase):
                 row = register.active(self.records, self.data)[key]
                 self.assertEqual(row["listed"]["ontology_iri"], address)
                 self.assertEqual(row["former_ids"], ["trees"] if entry else [])
+
+    def test_another_header_that_names_something_known_is_told_to_the_curator(self):
+        """The key does not follow that header. But one file must not become two listings without a word."""
+        self.entries(("another", NAME, NAME, None))
+        second = f"<{NAME}> a owl:Ontology .\n".encode()
+        places = [f"{ORIGIN}/copy-{n}" for n in range(5)]
+
+        def told(n, address, body):
+            self.source.routes = {address: (200, body), NAME: (200, turtle(NAME))}
+            self.submit(n, address)
+            page = (self.site(f"told-{n}") / f"submissions/{n}/index.html").read_text()
+            answer = self.reply.read_text()
+            self.assertEqual("Another ontology header" in answer, "Another ontology header" in page)
+            self.assertNotIn("rest on the header reader alone", page)
+            return answer
+
+        self.assertIn("names the November entry ‘another’", told(1, places[1], turtle(places[1]) + second))
+        self.assertNotIn("Another ontology header", told(2, NAME, turtle(NAME)))
+        key = self.approve(2, NAME)
+        self.assertIn(f"names the ontology of the listing for submission #2 ({key})",
+                      told(3, places[3], turtle(places[3]) + second))
+        # A file that imports an ontology can type it as one.
+        self.assertNotIn("Another ontology header", told(4, places[4], turtle(places[4], [NAME]) + second))
 
     def test_file_elsewhere_that_declares_the_iri_is_told_to_the_curator(self):
         key, = self.entries(("trees", NAME, NAME, MIRROR))

@@ -87,9 +87,9 @@ def _missing_annotation_type(row, doc):
 
 
 def headers_disagree(row, doc):
-    """A file can declare several ontologies, and OWL API takes the first of them.
+    """A file can declare several ontologies. OWL API takes the first of them that no other one names.
 
-    The header reader has a rule for its choice. Both read the same statements, so another choice is no disagreement.
+    The header reader has another rule for its choice. Both read the same statements, so another choice is no disagreement.
     The axiom reader reports the imports of every header, and the catalog asks only for those of the chosen one.
     """
     another = doc.get("ontology_iri") and row.get("ontology_iri") in (doc.get("other_headers") or ())
