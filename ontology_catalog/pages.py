@@ -14,6 +14,8 @@ from .stops import ONLY_TOGETHER, TOGETHER_REMEDY, explain
 
 NAME = "Ontology Catalog"
 NOTICE = "Inclusion in the catalog does not imply NCOR endorsement or certification."
+CC0_NAME = "CC0 1.0 Universal"
+CC0_URL = "https://creativecommons.org/publicdomain/zero/1.0/"
 COMPLETE = "Every file was retrieved and read. This says nothing about the ontology’s quality or consistency."
 RUN_ENDED = "The daily check ended before it asked for this file."
 ANNOTATION_LIMIT = explain("axiom-guessed")["cause"]
@@ -1962,6 +1964,13 @@ def about(*, preview=False):
   Each reading describes an ontology file at the time of a check. A publisher can change that file later.</p>
   <a href="../api/v1/about.json">View the catalog information as JSON</a>
 </div>
+<section class="flow">
+  <h2>Using the catalog’s records</h2>
+  <p>The catalog’s own records are under <a href="{CC0_URL}">{CC0_NAME}</a>.
+  To the extent possible under law, all copyright and related or neighboring rights to them are waived.
+  Words that a record quotes from an ontology’s file, such as its title
+  and its identifiers, remain its publisher’s.</p>
+</section>
 <section class="flow">
   <h2>Request a correction or removal</h2>
   <p>The catalog maintainers are the people who run the checks and look into reported problems.</p>

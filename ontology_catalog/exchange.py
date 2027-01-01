@@ -8,7 +8,7 @@ import re
 from urllib.parse import urlsplit
 
 from .evidence import headers_disagree
-from .pages import NAME, NOTICE
+from .pages import CC0_NAME, CC0_URL, NAME, NOTICE
 
 
 # The input readings have already been checked for public display.
@@ -209,6 +209,7 @@ def index(rows, run, base_url):
     return {
         "schema_version": "1.0",
         "catalog": {"name": NAME, "base_url": base, "api_base": base + "api/v1/"},
+        "data_license": f"{CC0_NAME} (CC0-1.0) {CC0_URL}",
         "name": NAME, "notice": NOTICE, "non_endorsement": NOTICE, "count": len(actual),
         "counts": {
             "ontologies": len(actual), "distributions": len(actual),
@@ -315,7 +316,7 @@ def about():
                          "term search", "classification", "reasoning"],
             "index": [
                 "build_id", "build_receipt", "manifest", "receipts", "built_at", "built_from",
-                "tool_versions", "data_license", "attribution", "distribution_fetch",
+                "tool_versions", "attribution", "distribution_fetch",
                 "term_search", "term_lookup", "term_search_sha256", "term_lookup_sha256", "glossary",
             ],
             "catalog": ["preview", "repository_url", "contact"],

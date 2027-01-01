@@ -85,6 +85,15 @@ def failure():
 
 
 class PageTests(unittest.TestCase):
+    def test_about_distinguishes_the_catalogs_records_from_quoted_words(self):
+        page = Markup(pages.about())
+        self.assertIn("The catalog’s own records are under CC0 1.0 Universal", page.text)
+        self.assertIn("To the extent possible under law, all copyright and related or neighboring rights "
+                      "to them are waived.", page.text)
+        self.assertNotIn("has waived", page.text)
+        self.assertIn("its title and its identifiers, remain its publisher’s", page.text)
+        self.assertIn("https://creativecommons.org/publicdomain/zero/1.0/", page.links)
+
     def test_about_tells_when_two_identifiers_count_as_one(self):
         about = Markup(pages.about()).text
         for words in ("HTTP or HTTPS at the start is dropped", "host name is put in lowercase", "at the end is dropped"):
@@ -117,6 +126,10 @@ class PageTests(unittest.TestCase):
             self.assertIn("does not imply NCOR endorsement", parsed.text)
             self.assertIn("main", parsed.ids)
             for target in parsed.links:
+                if path == "about/index.html" and target == "https://creativecommons.org/publicdomain/zero/1.0/":
+                    self.assertIn(f'<a href="{target}">CC0 1.0 Universal</a>', html)
+                    self.assertEqual(parsed.links.count(target), 1)
+                    continue
                 self.assertFalse(urlsplit(target).scheme or target.startswith("/"))
                 linked = urljoin(prefix + path, target)
                 self.assertTrue(linked.startswith(prefix))
@@ -386,7 +399,8 @@ class PageTests(unittest.TestCase):
             self.assertIn("maintainers are the people who run the checks", Markup(pages.about()).text)
         for value in ("", "example-org/..", "example-org/collection#secret"):
             with patch.dict(os.environ, GITHUB_REPOSITORY=value):
-                self.assertFalse(any(urlsplit(url).scheme for url in Markup(pages.about()).links))
+                external = [url for url in Markup(pages.about()).links if urlsplit(url).scheme]
+                self.assertEqual(external, ["https://creativecommons.org/publicdomain/zero/1.0/"])
 
     def test_withdrawn_listings_keep_evidence_and_are_counted_separately(self):
         item = dict(row(), status="withdrawn", withdrawn_reason="The publisher withdrew the file.",

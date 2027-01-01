@@ -56,6 +56,14 @@ def stopped_entry():
 
 
 class ExchangeTests(unittest.TestCase):
+    def test_data_license_is_text_on_the_index_alone(self):
+        index = exchange.index([entry()], None, "")
+        self.assertEqual(index["data_license"],
+                         "CC0 1.0 Universal (CC0-1.0) https://creativecommons.org/publicdomain/zero/1.0/")
+        self.assertNotIn("data_license", exchange.about()["not_yet_provided"]["index"])
+        self.assertNotIn("data_license", index["ontologies"][0])
+        self.assertNotIn("data_license", exchange.listing(entry()))
+
     def test_listing_and_main_file_comparison_limits(self):
         info = exchange.about()
         for phrase in ("valid catalog record", "web page", "empty response", "interrupted transfer"):
