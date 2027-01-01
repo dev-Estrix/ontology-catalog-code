@@ -8,7 +8,7 @@ import re
 from .reading import MAX_TOTAL, MAX_BYTES, header_settings, reading, target
 from .checks import _name, validate_documents
 from .disclosure import counted
-from .stops import explain
+from .stops import ONLY_TOGETHER, explain
 from .fetch import WORDS, RULES
 
 READER_SHA256 = "16a73c074f3df359a7338a84b4e0788785fe06117f931bb9796e9619ea776105"
@@ -236,6 +236,8 @@ def _reader_stop(code, report, docs):
         stop["where"] = f"The check read every file and found this in {subject}."
     elif combined:
         stop["where"] = "The check stopped while examining the submitted file and its imports."
+        if code == "axiom-parse" and all_read:
+            stop["cause"] = ONLY_TOGETHER
     return stop
 
 

@@ -198,6 +198,14 @@ class LiveReader(TestCase):
                 text = f"@prefix owl: <{_OWL}> .\n@prefix : <#> .\n{name} a owl:Ontology .\n:Tree a owl:Class .\n"
                 self.assertEqual(self.complete({ROOT: text.encode()}, [(1, 0)], 1)["ontology_iri"], iri)
 
+    def test_ill_formed_name_in_the_body_is_no_fault_of_the_catalog(self):
+        head = f"@prefix owl: <{_OWL}> .\n<> a owl:Ontology .\n"
+        # The first escape brings in a backslash. With it, the rest looks like an escape for a sign that does not exist.
+        self.complete({ROOT: (head + f"<{ROOT}#a\\u005CU00110000> a owl:Class .").encode()}, [(1, 0)], 1)
+        half = head + f'<#Tree> a owl:Class ; <{ROOT}#a\\uD83C> "Green" .'
+        row = self.inspect({ROOT: half.encode()})["owl"]["documents"][0]
+        self.assertEqual((row["undeclared_annotations"], row["undeclared_examples"]), (1, ["[name omitted]"]))
+
     def test_relative_import_keeps_its_query(self):
         """Without it the second pass would not find the file that the catalog supplied for this import."""
         name = LEAF.rpartition("/")[2] + "?part=1"
@@ -237,6 +245,7 @@ class LiveReader(TestCase):
                 text = turtle(ROOT, [LEAF]) + more.encode()
                 result = self.inspect({ROOT: text, LEAF: leaf[LEAF].encode()})
                 self.assertEqual((result["outcome"], result["stop"]["code"]), ("incomplete", "axiom-parse"))
+                self.assertEqual("each file by itself" in result["stop"]["cause"], leaf is together)
                 self.assertTrue(result["owl"]["root_alone"])
                 self.assertFalse(result["owl"]["with_imports"])
                 self.assertGreater(result["owl"]["documents"][0]["axioms"], 0)

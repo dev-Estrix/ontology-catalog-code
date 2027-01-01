@@ -132,6 +132,20 @@ class HeaderTests(TestCase):
         self.assertEqual(result["imports"], ["https://example.org/tree/roots/nut"])
         self.assertIsNone(result["version_iri"])
 
+    def test_web_page_without_its_first_tags_is_still_a_web_page(self):
+        page = "<title>Trees</title>\n<p>a<br>b"
+        for before in ("", '<meta charset="utf-8">\n', "<!-- a -->\n<!doctype html>\n", "<BODY>",
+                       '\n<?xml version="1.0"?>\n<!DOCTYPE html>\n', "<script>var a = 1 < 2;</script>\n<html>",
+                       "<!-- a -- b --><!DOCTYPE html>", "\ufeff<!-- a -->\n<!-- b -->\n<head>"):
+            with self.subTest(before=before):
+                self.stop(before + page, "web-page")
+        # Turtle can begin with such a name. And a page that a file only mentions is none.
+        row = self.read(f"<title> a <{OWL}Ontology> .")
+        self.assertEqual(row["ontology_iri"], "https://example.org/releases/title")
+        for body in ("<titles>Trees</titles>", f"<!-- <html> -->\n<r:RDF xmlns:r='{RDF}'><a></r:RDF>"):
+            with self.subTest(body=body):
+                self.stop(body, "parse-failed")
+
     def test_untrusted_body(self):
         for body, reason in [
             (b"", "empty-body"),
@@ -336,11 +350,13 @@ class HeaderTests(TestCase):
                '<o:versionIRI r:resource="#v1"/><o:imports r:resource="#a"/></o:Ontology></r:RDF>')
         owl = (f'<Ontology xmlns="{OWL}" xml:base="urn:example:onto#old" ontologyIRI="" versionIRI="#v1">'
                "<Import>#a</Import></Ontology>")
-        for body in (PREFIX + turtle, rdf, owl):
-            with self.subTest(body=body[:9]):
-                row = self.read(body)
-                self.assertEqual((row["ontology_iri"], row["version_iri"]), ("urn:example:onto", "urn:example:onto#v1"))
-                self.assertEqual(row["imports"], ["urn:example:onto#a"])
+        # Two slashes later in the name do not make it a web address.
+        for base in ("urn:example:onto", "urn:example:a//b"):
+            for body in (PREFIX + turtle, rdf, owl):
+                with self.subTest(base=base, body=body[:9]):
+                    row = self.read(body.replace("urn:example:onto", base))
+                    self.assertEqual((row["ontology_iri"], row["version_iri"]), (base, base + "#v1"))
+                    self.assertEqual(row["imports"], [base + "#a"])
 
     def test_names_of_a_header_not_chosen_are_held_to_the_same_rules(self):
         """The axiom reader reports the imports of every header, and it can choose another one."""

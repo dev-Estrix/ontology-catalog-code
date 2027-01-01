@@ -357,6 +357,10 @@ def http_cause(status):
     return f"The server answered HTTP {status} for this address."
 
 
+# For 'axiom-parse' if only the files together stopped the axiom reader. The record shows what it read in each.
+ONLY_TOGETHER = "The axiom reader read each file by itself, but it could not load them together."
+
+
 def explain(code, *, imported=False, status=None, detail=None, redirected=False, total_limit=None):
     """Explain a known stop without copying server text or private diagnostics."""
     cause, remedy, actor = _STOPS[code]

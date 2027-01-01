@@ -128,7 +128,8 @@ public final class ReadAxioms {
         return out + query + fragment;
     }
 
-    private static final Pattern LONG_ESCAPE = Pattern.compile("\\\\U([0-9A-Fa-f]{8})");
+    // No sign has a number above 10FFFF. What looks like an escape for one stays as it is, like any other ill-formed name.
+    private static final Pattern LONG_ESCAPE = Pattern.compile("\\\\U(000[0-9A-Fa-f]{5}|0010[0-9A-Fa-f]{4})");
     private static final Pattern ESCAPED_SIGN = Pattern.compile("\\\\([-_~.!$&'()*+,;=/?#@%])");
 
     /** Write out the escapes that OWL API's lexer leaves in a name, and complete a name in angle brackets. */
@@ -269,6 +270,8 @@ public final class ReadAxioms {
         private String example(IRI iri) {
             String value = name(iri);
             if (value == null || value.toLowerCase(Locale.ROOT).contains("file:")) return "[local name omitted]";
+            // Half of a sign cannot be written into any record.
+            if (value.codePoints().anyMatch(c -> Character.getType(c) == Character.SURROGATE)) return "[name omitted]";
             try {
                 URI uri = URI.create(value);
                 if (!uri.isAbsolute() || uri.getRawUserInfo() != null || uri.getRawQuery() != null

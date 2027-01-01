@@ -28,6 +28,7 @@ class HeaderError(Exception):
 
 _SCHEME = re.compile(r"^[a-zA-Z][a-zA-Z0-9+.-]*:")
 _BAD = re.compile(r'[\s\x00-\x1f\x7f-\x9f\ud800-\udfff<>"{}|^\x60\\]|%(?![0-9a-fA-F]{2})')
+_HIERARCHICAL = re.compile(r"[a-zA-Z][a-zA-Z0-9+.-]*://")
 _BASE = "http://www.w3.org/XML/1998/namespace base"
 _OWL = str(OWL) + " "
 _TITLES = (DCTERMS.title, DC.title, RDFS.label)
@@ -62,7 +63,7 @@ def _resolve(base: str, value: str) -> str:
     if _BAD.search(value):
         raise HeaderError("invalid-iri")
     # A base's fragment is never inherited, even for an empty reference.
-    if re.match(r"^[a-zA-Z][a-zA-Z0-9+.-]*://", base):
+    if _HIERARCHICAL.match(base):
         return resolve_web(base.partition("#")[0], value)
     if value.startswith("#"):
         # Python's urljoin leaves the base out if its scheme is one such as 'urn:'.
@@ -140,7 +141,7 @@ class _XmlReader(RDFXMLHandler):
 
     def absolutize(self, uri):
         base, name = self.current.base, super().absolutize(uri)
-        if uri.startswith("#") and "//" not in base:
+        if uri.startswith("#") and not _HIERARCHICAL.match(base):
             name = URIRef(_resolve(base, uri))
         return self.store.local.note(uri, base, name)
 
@@ -487,9 +488,26 @@ def _check_context(pairs):
     return dict(pairs)
 
 
+# What can stand before the first tag of a web page, and the tags that can come first. Many pages leave some out.
+_BEFORE_PAGE = re.compile(rb"(?:\s*<\?xml[^>]*>)?(?:\s*<!--.*?-->)*\s*", re.S)
+_PAGE = re.compile(rb"<(?:!doctype\s+html|html|head|body|title|meta|link|script|style)(?=[\s/>])", re.I)
+
+
 def read_header(path: Path, base: str, asked: str | None = None) -> dict:
     """Use the final response address as the fallback base, never the file path."""
     raw = path.read_bytes()
+    try:
+        return _read_header(raw, base, asked)
+    except HeaderError as error:
+        # Turtle can begin with a name such as '<title>'. So look for a web page only where the reading failed.
+        start = raw.removeprefix(b"\xef\xbb\xbf")[:65536]
+        if (error.code in ("parse-failed", "invalid-iri", "header-reader-stop")
+                and _PAGE.match(start, _BEFORE_PAGE.match(start).end())):
+            raise HeaderError("web-page") from None
+        raise
+
+
+def _read_header(raw, base, asked):
     lead = raw.removeprefix(b"\xef\xbb\xbf").lstrip()
     if not lead:
         raise HeaderError("empty-body")

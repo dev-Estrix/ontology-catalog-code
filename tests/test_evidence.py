@@ -51,6 +51,24 @@ class EvidenceTests(TestCase):
         self.assertFalse(evidence.successful(result, result["ontology_iri"]))
         self.assertEqual(evidence.validate(result, ROOT), result)
 
+    def test_files_that_stop_the_axiom_reader_only_together_are_told_so(self):
+        self.report.update(with_imports=False, closure_axioms=None, code="axiom-parse")
+        for doc in self.report["documents"]:
+            doc.update(undeclared_annotations=None)
+        result = evidence.combine(self.headers, self.report)
+        self.assertIn("read each file by itself", result["stop"]["cause"])
+        self.assertIn("the submitted file and its imports", result["stop"]["where"])
+        self.assertEqual(evidence.validate(result, ROOT), result)
+        # Here the import failed by itself, and then the main file too. The sentence would be false.
+        for i, where in ((1, "an imported file"), (0, "the submitted file and its imports")):
+            self.report["documents"][i].update(axioms=None, logical_axioms=None, file_names=None, unparsed=None,
+                                               guessed=None, guessed_annotations=None)
+            self.report["root_alone"] = bool(i)
+            result = evidence.combine(self.headers, self.report)
+            self.assertNotIn("each file by itself", result["stop"]["cause"])
+            self.assertIn(where, result["stop"]["where"])
+            self.assertEqual(evidence.validate(result, ROOT), result)
+
     def test_rdf_reading_requires_the_statement_diagnostics(self):
         for key in ("unparsed", "guessed", "guessed_annotations"):
             self.report["documents"][1][key] = None
