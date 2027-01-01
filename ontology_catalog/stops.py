@@ -20,8 +20,8 @@ _STOPS = {
         "The submitted address contains a query.",
         "Use a stable document address without the question mark and query.", _SUBMITTER),
     "retry-later": (
-        "The catalog paused requests to this host after HTTP 429.",
-        "Retry after the server’s waiting period.", _MAINTAINER),
+        "The server of this address, or of one it leads to, asked the catalog to wait.",
+        "Check again when that pause is over.", "The file and its address need no change."),
     "xml-entity-limit": (
         "The XML uses an unsupported entity or exceeds the expansion limit.",
         "Reduce the number and nesting of internal entities.", _PUBLISHER),

@@ -33,6 +33,13 @@ class Explanations(TestCase):
                     self.assertIn("maintainers", result["actor"])
                     self.assertNotIn("publisher", result["actor"])
 
+    def test_pause_names_the_server_and_no_status(self):
+        for imported in (False, True):
+            stop = explain("retry-later", imported=imported)
+            self.assertIn("asked the catalog to wait", stop["cause"])
+            # The pause can follow HTTP 503, and it can lack a named end.
+            self.assertNotRegex(" ".join(stop.values()), "429|period")
+
     def test_fetch_vocabulary(self):
         for code in CODES:
             generic = explain(code)

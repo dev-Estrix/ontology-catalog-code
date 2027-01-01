@@ -504,6 +504,12 @@ def _stop_words(stop, row, reading, doc, limitation=False):
     return where, cause, prior, remedy, actor
 
 
+def _paused(reading, doc):
+    """Tell whether a server asked for a pause. HTTP 503 can do so too, and a pause can lack a named end."""
+    delay = doc.get("retry_after_seconds")
+    return reading["stop"]["code"] == "retry-later" or (type(delay) is int and delay > 0)
+
+
 def _retry_advice(row):
     if row.get("key") or not row.get("address"):
         return ""
@@ -511,11 +517,13 @@ def _retry_advice(row):
     if _limitation(latest):
         return ""
     doc = _stopped_document(latest, latest["stop"])
-    delay = doc.get("retry_after_seconds")
-    code = latest["stop"]["code"]
-    waiting = code == "retry-later" or (code == "too-many-requests" and type(delay) is int and delay > 0)
-    wait = ("Wait at least six hours and until the server’s waiting period has ended."
-            if waiting else "Wait six hours after this check.")
+    wait = "Wait six hours after this check."
+    if _paused(latest, doc):
+        wait = "Wait at least six hours and until the server’s pause is over."
+        if (latest["stop"]["code"] == "retry-later" and not doc.get("depth")
+                and doc.get("asked") == target(row["address"])):
+            # No server was asked for the submitted file itself. Only the pause counts.
+            wait = "Wait until the server’s pause is over."
     return (f"The catalog does not automatically retry unlisted submissions. {wait} "
             "Then close and reopen the GitHub issue to check the same address again.")
 
@@ -620,11 +628,8 @@ def _stop_summary(row, other=None):
         if advice:
             text += f"<p>{_text(advice)}</p>"
     elif missing_import or _outcome(latest) in ("No file received", "No complete file confirmed"):
-        code = latest["stop"]["code"]
-        delay = stopped.get("retry_after_seconds")
-        waiting = code == "retry-later" or (code == "too-many-requests" and type(delay) is int and delay > 0)
-        if waiting:
-            text += "<p>Daily checks respect the recorded waiting period for this server.</p>"
+        if _paused(latest, stopped):
+            text += "<p>A later daily check asks for this file again, once the server’s pause is over.</p>"
         else:
             text += ("<p>The catalog schedules this address for daily checks. "
                      "A server’s request to wait or a time limit can delay the next attempt.</p>")

@@ -404,8 +404,25 @@ class Jobs(TestCase):
                         self.assertEqual(self.submit(n, address)["checked"], checked)
                         if not checked:
                             self.assertIn(end, self.reply.read_text())
+                            self.assertIn("asked the catalog to wait", self.reply.read_text())
+                            self.assertNotIn("six hours", self.reply.read_text())
                 # The first submission was asked and answered. Its six hours stay.
                 self.assertEqual(self.submit(1, OTHER)["checked"], 0)
+
+    def test_pause_at_the_ontology_iri_alone_keeps_the_six_hours(self):
+        self.source = Patient()
+        self.source.routes.update({ROOT: (200, turtle(OTHER)), OTHER: (200, turtle(OTHER))})
+        self.submit()
+        waiting = {"other.example.net": "2099-01-01T00:00:00Z"}
+        with patch.dict(os.environ, GITHUB_EVENT_NAME="workflow_dispatch"), \
+                patch("ontology_catalog.waits.current", return_value=waiting):
+            self.submit()
+        row = catalog.submissions(self.data)[1]
+        # The submitted address was asked and read. Only the separate request was held back.
+        self.assertEqual(row["latest"]["stop"]["code"], "retry-later")
+        self.assertEqual(row["retry_submitted"]["outcome"], "complete")
+        checked = datetime.fromisoformat(row["latest"]["checked_at"])
+        self.assertEqual(datetime.fromisoformat(jobs.next_check(row, self.data)), checked + timedelta(hours=6))
 
     def test_submission_held_back_by_a_pause_that_left_no_record_is_free(self):
         self.source = Patient()
@@ -814,6 +831,72 @@ class Jobs(TestCase):
                             self.assertEqual(row["latest"]["stop"]["code"], "catalog-error")
                             self.assertEqual(row["latest"]["checked_at"], now)
                             self.assertEqual(self.submit(n)["checked"], 0)
+
+    def test_skip_during_a_server_pause_must_match_the_end_of_that_pause(self):
+        """A pause shorter or longer than six hours can end between the two jobs."""
+        self.source = Patient()
+        anywhere = staticmethod(lambda address, submitted=True: None)
+        with patch.dict(os.environ, GITHUB_EVENT_NAME="issues"), patch.object(Patient, "check_address", anywhere):
+            for n, (hours, offset) in enumerate(((1, -1), (20, -1), (1, 0), (20, 0)), 1):
+                with self.subTest(hours=hours, offset=offset):
+                    address, finished = f"http://h{n}.example.net/file", utc_now()
+                    waits.record(self.data, [{"documents": [{"status": 429, "answered": address, "finished": finished,
+                                                             "retry_after_seconds": hours * 3600}]}])
+                    self.submit(n, address)
+                    saved = catalog.submissions(self.data)[n]
+                    self.assertEqual(saved["latest"]["stop"]["code"], "retry-later")
+                    start = datetime.fromisoformat(finished) + timedelta(hours=hours, seconds=offset)
+                    stamp = start.strftime("%Y-%m-%dT%H:%M:%SZ")
+                    now = (start + timedelta(minutes=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
+                    with patch.object(jobs, "utc_now", return_value=stamp), \
+                            patch.object(process, "utc_now", return_value=stamp):
+                        self.prepare(n, address)
+                    summary = load(self.out / "summary.json")
+                    self.assertEqual(summary["binding"]["requested"], offset == 0)
+                    if offset == 0:
+                        # The pause was over. The reader only claims that it was not.
+                        summary["binding"]["requested"] = False
+                        save(self.out / "summary.json", summary)
+                        (self.out / "result-0.json").unlink()
+                    with patch.object(jobs, "utc_now", return_value=now), \
+                            patch.object(reading, "utc_now", return_value=now), \
+                            patch("ontology_catalog.accept.utc_now", return_value=now):
+                        report = self.command(*self.accept)
+                    row = catalog.submissions(self.data)[n]
+                    if offset:
+                        self.assertEqual(report, {"checked": 0, "not_checked": 0})
+                        self.assertEqual(row, saved)
+                        self.assertIn("reopen this issue now", self.reply.read_text())
+                    else:
+                        self.assertEqual(report, {"checked": 1, "not_checked": 0, "missing": 1})
+                        self.assertEqual(row["latest"]["stop"]["code"], "catalog-error")
+
+    def test_skip_needs_a_pause_on_record_and_a_start_after_the_saved_check(self):
+        self.source = Patient()
+        finished = utc_now()
+        for n, recorded in enumerate((True, False), 1):
+            with self.subTest(recorded=recorded), patch.dict(os.environ, GITHUB_EVENT_NAME="issues"):
+                address = ORIGIN + f"/{n}"
+                with patch("ontology_catalog.waits.current", return_value={"example.org": "2099-01-01T00:00:00Z"}):
+                    self.submit(n, address)
+                checked = datetime.fromisoformat(catalog.submissions(self.data)[n]["latest"]["checked_at"])
+                if recorded:
+                    waits.record(self.data, [{"documents": [{"status": 429, "answered": address, "finished": finished,
+                                                             "retry_after_seconds": 600}]}])
+                with patch.object(jobs, "retry_at", return_value="2099-01-01T00:00:00Z"):
+                    self.prepare(n, address)
+                summary = load(self.out / "summary.json")
+                if recorded:
+                    summary["started"] = (checked - timedelta(seconds=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
+                    save(self.out / "summary.json", summary)
+                now = (checked + timedelta(minutes=11)).strftime("%Y-%m-%dT%H:%M:%SZ")
+                with patch.object(jobs, "utc_now", return_value=now), patch.object(reading, "utc_now", return_value=now), \
+                        patch("ontology_catalog.accept.utc_now", return_value=now):
+                    self.assertEqual(self.command(*self.accept), {"checked": 1, "not_checked": 0, "missing": 1})
+                self.assertEqual(catalog.submissions(self.data)[n]["latest"]["stop"]["code"], "catalog-error")
+                # No pause stays on record for the next case.
+                for path in (self.data / "runs").rglob("*.json"):
+                    path.unlink()
 
     def test_wait_in_a_discarded_result_only_counts_in_the_log(self):
         from ontology_catalog import waits

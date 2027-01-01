@@ -246,7 +246,7 @@ class VisitorFollowup(unittest.TestCase):
                          pages.submission(register.pending(12, self.address, limited))):
                 page = text(html)
                 self.assertIn("429", page)
-                self.assertNotIn("waiting period", page)
+                self.assertNotIn("pause is over", page)
                 self.assertNotIn("again at the next daily check", page)
 
     def test_a_missing_import_needs_its_own_previous_success_and_retry_advice(self):
@@ -272,9 +272,33 @@ class VisitorFollowup(unittest.TestCase):
         self.assertIn("returned a file on 2026-01-03", text(html))
         self.assertIn('The same as at <a href="#check-1">check 1</a>.', html)
         doc["stop"] = latest["stop"] = stops.explain("retry-later", imported=True)
-        self.assertIn("recorded waiting period", text(pages.listing(self.item)))
+        self.assertIn("once the server's pause is over", text(pages.listing(self.item)))
         pending = register.pending(12, self.address, latest)
         self.assertIn("close and reopen", text(pages.submission(pending)))
+        # Its own server was asked. So the six hours stay, and the pause of the import's server counts too.
+        self.assertIn("six hours and until the server's pause is over", text(pages.submission(pending)))
+
+    def test_address_that_was_held_back_waits_for_the_server_alone(self):
+        held = missing(self.address, status=None)
+        held["documents"][0]["stop"] = held["stop"] = stops.explain("retry-later")
+        row = register.pending(12, self.address, held)
+        page = text(pages.submission(row))
+        self.assertIn("wait until the server's pause is over", page)
+        self.assertNotIn("six hours", page)
+        self.assertNotIn("429", page)
+        # The submitted address was asked here. The pause held back only the ontology's own IRI.
+        row["address"] = self.address + "/entered"
+        self.assertIn("six hours and until the server's pause is over", text(pages.submission(row)))
+
+    def test_503_that_names_a_time_is_a_wait(self):
+        both = "six hours and until the server's pause is over"
+        for delay, wait in ((600, both), (None, "wait six hours after")):
+            busy = missing(self.address, status=503)
+            if delay:
+                busy["documents"][0]["retry_after_seconds"] = delay
+            sequence(self.item, self.first, busy)
+            self.assertEqual(bool(delay), "once the server's pause is over" in text(pages.listing(self.item)))
+            self.assertIn(wait, text(pages.submission(register.pending(12, self.address, busy))))
 
     def test_history_extension_cannot_override_received_evidence(self):
         record = dict(outcome="refused", received=True, code="status-not-200",
@@ -300,10 +324,10 @@ class VisitorFollowup(unittest.TestCase):
         sequence(self.item, self.first, limited)
         page = text(pages.listing(self.item))
         self.assertIn("172800 seconds", page)
-        self.assertIn("waiting period", page)
+        self.assertIn("once the server's pause is over", page)
         self.assertNotIn("asks this address again at the next daily check", page)
         page = text(pages.submission(register.pending(12, self.address, limited)))
-        self.assertIn("six hours and until the server's waiting period has ended", page)
+        self.assertIn("six hours and until the server's pause is over", page)
 
     def test_a_cut_transfer_cannot_be_compared(self):
         for code in ("body-cut", "too-large", "answer-not-read"):
@@ -421,12 +445,14 @@ class VisitorFollowup(unittest.TestCase):
 
     def test_replies_to_open_issues_explain_both_steps(self):
         later = "2026-01-04T16:00:00Z"
-        for reason, when in (("retry-now", None), ("cooldown", later)):
-            expected = dict(number=12, skip=reason, retry_at=when)
+        for reason, when, held in (("retry-now", None, False), ("cooldown", later, False), ("cooldown", later, True)):
+            expected = dict(number=12, skip=reason, retry_at=when, held_back=held)
             reply = accept._intake(None, expected, []).lower()
             self.assertIn("close and reopen", reply)
             if when:
                 self.assertIn(when.lower(), reply)
+                self.assertEqual("the server asked the catalog to wait" in reply, held)
+                self.assertEqual("once every six hours" in reply, not held)
 
     def test_new_issue_reply_says_what_happened(self):
         with patch.object(accept, "save") as save, patch.object(accept, "submissions", return_value={}):

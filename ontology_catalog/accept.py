@@ -9,7 +9,7 @@ from . import history, keys, waits
 from .disclosure import check_runner, protect
 from .evidence import MAX_RESULT, fault, load, packed, require, successful, utc, validate
 from .files import comment, save
-from .jobs import address_stop, binding, check_plan, plan, secondary
+from .jobs import address_stop, binding, check_plan, next_check, plan, secondary
 from .reading import target, utc_now
 from .register import active, pending, recheck, site_url
 from .pages import _outcome, issue_stop
@@ -23,7 +23,7 @@ class CheckBatchTooOld(ValueError):
     """A new Check run is needed. Repeating the record job cannot refresh this batch."""
 
 
-def _could_have_skipped(previous, start, form_changed):
+def _could_have_skipped(previous, data, start, form_changed):
     if not previous or not previous["address"]:
         return False
     if os.getenv("GITHUB_EVENT_NAME") == "workflow_dispatch":
@@ -31,8 +31,8 @@ def _could_have_skipped(previous, start, form_changed):
         return form_changed
     # An issue job cannot establish that no check was due by its own account
     # of the form or count. Verify the pause against the saved reading.
-    checked = datetime.fromisoformat(utc(previous["latest"]["checked_at"]))
-    return checked <= datetime.fromisoformat(start) < checked + timedelta(hours=6)
+    until = next_check(previous, data)
+    return bool(until) and utc(previous["latest"]["checked_at"]) <= start < until
 
 
 def _checked(value, address, start):
@@ -132,7 +132,7 @@ def _package(args):
                 changed[str(expected["number"])] = "submission-changed"
             elif not sent["requested"] and not row_changed and not late:
                 previous = submissions(args.data).get(expected["number"])
-                if _could_have_skipped(previous, start, form_changed):
+                if _could_have_skipped(previous, args.data, start, form_changed):
                     expected.update(skip="retry-now", items=[])
             else:
                 # For an issue event a concurrent check of this address
@@ -245,8 +245,9 @@ def _intake(args, expected, results):
             if not expected["retry_at"]:
                 message += " Then close and reopen this issue."
         if expected["retry_at"]:
-            message += (" We can check this issue once every six hours."
-                        f" Close and reopen this issue at or after {expected['retry_at']}.")
+            message += (" The server asked the catalog to wait." if expected.get("held_back")
+                        else " We can check this issue once every six hours.")
+            message += f" Close and reopen this issue at or after {expected['retry_at']}."
         return f"{message} [Open submission #{n}]({_link(n)})."
     if skip == "listed":
         if submissions(args.data)[n].get("status") == "withdrawn":

@@ -59,10 +59,11 @@ def binding(job):
                 before=job["before"], requested=bool(job["items"]))
 
 
-def held_back(reading):
-    """Tell whether a server's pause kept the catalog from asking for the main file at all."""
-    docs = reading["documents"]
-    return bool(docs) and (docs[0].get("stop") or {}).get("code") == "retry-later"
+def held_back(row):
+    """Tell whether a server's pause kept the catalog from asking for the submitted address itself."""
+    docs = row["latest"]["documents"]
+    return bool(docs and docs[0]["asked"] == target(row["address"])
+                and (docs[0].get("stop") or {}).get("code") == "retry-later")
 
 
 def next_check(row, data):
@@ -70,9 +71,9 @@ def next_check(row, data):
     if not row or not row["address"] or row["key"]:
         return None
     checked = utc(row["latest"]["checked_at"])
-    if held_back(row["latest"]):
-        # It can be checked when that pause has ended. If a pause holds back only an import,
-        # other servers were asked as usual, and the six hours stay.
+    if held_back(row):
+        # It can be checked when that pause has ended. If a pause holds back only an import or
+        # the ontology's own IRI, other servers were asked as usual, and the six hours stay.
         return waits.end(data, waits.way(row["latest"]["documents"][0])[-1], checked)
     return (datetime.fromisoformat(checked) + timedelta(hours=6)).strftime("%Y-%m-%dT%H:%M:%SZ")
 
@@ -119,7 +120,7 @@ def intake_plan(data, n, address, over=False):
             reason = "cooldown"
     return {
         "execution": execution(), "kind": "intake", "number": n, "skip": reason,
-        "retry_at": retry,
+        "retry_at": retry, "held_back": bool(retry) and held_back(row),
         "before": digest(row), "wait": waits.current(data),
         "form": digest([address, code, detail, over]),
         "items": [] if reason else [{"ref": n, "address": None if over else address,
