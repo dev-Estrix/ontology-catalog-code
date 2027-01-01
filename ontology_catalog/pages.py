@@ -2192,7 +2192,14 @@ def _entries(rows):
     cards = []
     for row in rows:
         key = _key(row)
-        title = row.get("name") or row["listed"].get("ontology_iri") or key
+        listed = row["listed"]
+        title = row.get("name") or listed.get("ontology_iri") or key
+        if listed.get("version_iri"):
+            version = "Version IRI as read · " + _value(listed["version_iri"])
+        elif listed.get("ontology_iri"):
+            version = "No version IRI recorded"
+        else:
+            version = "Version IRI unknown"
         latest = row.get("latest")
         if _withdrawn(row):
             status = f'<p><strong>Withdrawn</strong> · {_value(row["withdrawn_reason"])}</p>'
@@ -2216,6 +2223,7 @@ def _entries(rows):
     <h3><a href="ontologies/{key}/index.html">{_value(title)}</a></h3>
     <span class="label">{_practice(row)}{key}</span>
   </div>
+  <p>Listed reading · {version}</p>
   {status}
   <p><a href="ontologies/{key}/index.html#evidence">Check the evidence for {key}</a></p>
 </li>""")
