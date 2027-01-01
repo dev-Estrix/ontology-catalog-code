@@ -2,7 +2,7 @@
 
 from unittest import TestCase
 
-from ontology_catalog import jobs, register
+from ontology_catalog import jobs, pages, register
 from tests.practice import ORIGIN, turtle
 from tests.test_as_entered import Forest, NAME, NEW
 from tests.test_pages import Markup
@@ -37,13 +37,26 @@ class DuplicateAddress(Forest, TestCase):
             self.assertNotIn("This address is already listed", text)
         self.assertIsNone(jobs.intake_plan(self.data, 3, NEW)["skip"])
 
-    def withdraw_other_listing(self, reason):
+    def list_other_ontology(self):
         self.listed()
         self.assertIsNone(self.on(2, self.approve, 2, NEW))
         self.source.routes[NEW] = 200, turtle(ORIGIN + "/meadow")
         self.on(3, self.submit, 3, NEW)
-        other = self.on(4, self.approve, 3, NEW)
-        register.withdraw(other, reason, self.records, self.data)
+        return self.on(4, self.approve, 3, NEW)
+
+    def withdraw_other_listing(self, reason):
+        register.withdraw(self.list_other_ontology(), reason, self.records, self.data)
+
+    def test_the_daily_check_at_the_duplicate_address_is_for_another_listing(self):
+        other = self.list_other_ontology()
+        for text in self.messages(NEW):
+            self.assertIn("submission #1", text)
+            self.assertIn("This address is already listed. The daily check uses this address "
+                          f"for submission #3 ({other}).", text)
+            self.assertNotIn("new form", text)
+        self.assertEqual(jobs.intake_plan(self.data, 4, NEW)["skip"], 3)
+        pending = dict(register.submissions(self.data)[2], duplicate_of=None)
+        self.assertIn(f"submission #3 ({other})", pages.duplicate_advice(pending, [self.row(other)]))
 
     def test_retired_address_accepts_neither_a_new_form_nor_a_daily_check(self):
         self.withdraw_other_listing("retired")

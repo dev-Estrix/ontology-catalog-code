@@ -845,7 +845,8 @@ def _stop_words(stop, row, reading, doc, limitation=False):
         if not main.get("query_omitted") and main.get("asked") == target(row["listed_address"]):
             where = where.replace("the submitted file", "the file at the listing address")
     prior = _prior_file(row, reading, doc) if code in _ADDRESS_STOPS else None
-    if prior and not transient:
+    # Reopening a duplicate cannot request another check. Keep the publisher's remedy.
+    if prior and not transient and not row.get("duplicate_of"):
         events = row.get("history", [])
         before = events[-2] if len(events) >= 2 else {}
         once = (_import_was_read(events, before, doc["asked"]) if imported else before.get("read"))
@@ -918,14 +919,30 @@ def address_change(row, *, notice=""):
     return ""
 
 
-def _check_advice(row, reading):
+def _check_advice(row, reading, *, issue):
     stop = reading["stop"]
-    where, cause, _, remedy, actor = _stop_words(
+    where, cause, prior, remedy, actor = _stop_words(
         stop, row, reading, _stopped_document(reading, stop), _limitation(reading))
-    return " ".join(filter(None, (where, cause, remedy, actor)))
+    show = _plain if issue else _text
+    parts = []
+    # A duplicate has no evidence panel. Use the same file numbers as the waiting page.
+    docs = reading.get("documents", [])
+    imports = sorted(i for i in _affected_indices(reading) if i and docs[i].get("asked"))
+    for i in imports[:3] if issue else imports:
+        address = _requested(docs[i], issue=issue)
+        parts.append(f"Imported file {i} · {address.rstrip('.')}.")
+    if issue and len(imports) > 3:
+        parts.append(f"Other affected imports · {len(imports) - 3}.")
+    parts.extend((show(where), show(cause)))
+    if prior:
+        then = _text(prior["checked_at"]) if issue else _date(prior)
+        now = _text(reading["checked_at"]) if issue else _date(reading)
+        parts.append(f"This address returned a file on {then}. The result changed on {now}.")
+    parts.extend(show(word) for word in (remedy, actor) if word)
+    return " ".join(parts)
 
 
-def _submission_context(row):
+def _submission_context(row, *, issue=False):
     retry = row.get("retry_submitted")
     if retry:
         first = "The catalog read the file at the submitted address."
@@ -936,7 +953,7 @@ def _submission_context(row):
                 first = "The submitted file arrived. Both readers finished."
             else:
                 first = "The file at the submitted address arrived, but its check also stopped."
-            first += " " + _check_advice(row, retry)
+            first += " " + _check_advice(row, retry, issue=issue)
         latest = row["latest"]
         if latest["stop"]["code"] == "retry-later":
             paused = ("A server pause prevented the next request after a redirect."
@@ -1140,15 +1157,12 @@ def _progress(reading):
 def issue_stop(row, *, notice=""):
     """Give the same advice on GitHub, without quoting titles or examples from the files."""
     reading = row["latest"]
-    stop = reading["stop"]
+    context = _submission_context(row, issue=True)
     if opening := _limitation_opening(row, issue=True):
         followup = notice or (_review_step(row, LIMITED_REVIEW) if _reviewable(row) else "")
-        return "\n\n".join(filter(None, (_submission_context(row), opening, followup)))
-    where, cause, prior, remedy, actor = _stop_words(stop, row, reading, _stopped_document(reading, stop))
-    previous = "This address returned a file at an earlier check." if prior else ""
+        return "\n\n".join(filter(None, (context, opening, followup)))
     followup = notice or (_review_step(row, REVIEW) if _reviewable(row) else _retry_advice(row))
-    return " ".join(filter(None, (_submission_context(row), _progress(reading), where, cause, previous,
-                                  remedy, actor, followup)))
+    return " ".join(filter(None, (context, _progress(reading), _check_advice(row, reading, issue=True), followup)))
 
 
 def _stop_text(stop, *, row, reading, doc=None, limitation=False):
@@ -1182,7 +1196,7 @@ def _header_note(data):
     return ""
 
 
-def _affected_files(reading, evidence_url="#evidence"):
+def _affected_indices(reading):
     """Name documented stops without inferring who caused them."""
     docs = reading.get("documents", [])
     affected = {i for i, doc in enumerate(docs) if doc.get("stop")}
@@ -1209,12 +1223,16 @@ def _affected_files(reading, evidence_url="#evidence"):
         ):
             affected.add(i)
     # Older checks recorded the axiom limitation even when another file caused a disagreement.
-    affected = _disagreements(reading) or affected
+    return _disagreements(reading) or affected
+
+
+def _affected_files(reading, evidence_url="#evidence"):
+    affected = _affected_indices(reading)
     if not affected:
         return ""
     first = min(affected)
     label = "Main file" if first == 0 else f"Imported file {first}"
-    address = _requested(docs[first])
+    address = _requested(reading["documents"][first])
     more = ""
     if len(affected) > 1:
         message = "The check stopped for"
@@ -1264,7 +1282,7 @@ def _latest(row, other=None, *, retained, notice=""):
                 parts.append("<p>Only one check is shown for this submission.</p>")
         if change := address_change(row, notice=notice):
             parts.append(f"<p>{change}</p>")
-        context = _text(_submission_context(row))
+        context = _submission_context(row)
         if context:
             if row.get("retry_submitted"):
                 context += ' <a href="#evidence-submitted-address-on-retry">See the new reading at the submitted address</a>.'
@@ -1677,6 +1695,9 @@ def duplicate_advice(row, listings):
         if _withdrawn(listing):
             return (f"The earlier listing at this address (submission #{_number(listing)}) was withdrawn. "
                     "The catalog no longer accepts this address.")
+        if row.get("duplicate_of") != _number(listing):
+            return ("This address is already listed. The daily check uses this address "
+                    f"for submission #{_number(listing)} ({_key(listing)}).")
         return "This address is already listed. The daily check requests the file at this address."
     return "If the file now describes a different ontology, submit its address on a new form."
 
@@ -1879,8 +1900,7 @@ def version_choice(records, row, assigned, notice, *, issue=False, book=None):
         # A duplicate has no latest-attempt panel. Elsewhere that panel and the issue
         # already explain the latest stop and any submitted file kept beside a failed retry.
         if check.get("stop") and (row.get("duplicate_of") or check not in (row["latest"], row.get("retry_submitted"))):
-            advice = _check_advice(row, check)
-            words += " " + (_plain(advice) if issue else _text(advice))
+            words += " " + _check_advice(row, check, issue=issue)
         return words
 
     parts = [f"Ontology IRI as read at the submitted address · {name(iri)}."]
