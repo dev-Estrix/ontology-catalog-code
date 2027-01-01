@@ -26,7 +26,7 @@ Every result carries one of four labels.
 
 - **Complete as read.** Both readers finished the ontology's file and its imports. The evidence says what limits remain on what they understood.
 - **Incomplete as read.** The axiom reader reported some axioms, and something stayed open: a check stopped, the two readers disagreed, a statement was left unread, or the reader had to guess what an undeclared annotation property is. The result says which.
-- **Reading refused.** The check gave no usable reading of the axioms. The result says why.
+- **No file received, or no axioms read.** The check gave no usable reading of the axioms, either because no file arrived or because the axiom reader read none of the file that did. The result says why. The catalog's records name this outcome `refused`.
 - **Catalog error.** The catalog could not produce a reliable result. This says nothing about the file.
 
 A listing's page keeps three readings apart, each with its date.

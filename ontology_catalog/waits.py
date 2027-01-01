@@ -12,6 +12,9 @@ from .evidence import digest, load, packed, require, utc
 from .fetch import check_address
 from .reading import MAX_WAIT_SECONDS, utc_now
 
+# One reading can name a hundred hosts. Keep the waits of the first few, so that no submission fills the later plans.
+MOST_HOSTS = 4
+
 
 def _host(name):
     # Check the name using the transport's rules without making a request.
@@ -99,6 +102,7 @@ def _append(data, row):
 def record(data, readings):
     """Append explicit HTTP 429 waits from the checked readings, including imports."""
     for reading in readings:
+        hosts = set()
         for doc in reading["documents"]:
             seconds = doc.get("retry_after_seconds")
             if doc["status"] != 429 or seconds is None:
@@ -107,7 +111,11 @@ def record(data, readings):
             if seconds == 0:
                 continue
             _address(doc["answered"], 8000)
-            row = {"host": urlsplit(doc["answered"]).hostname,
+            host = urlsplit(doc["answered"]).hostname
+            if host not in hosts and len(hosts) == MOST_HOSTS:
+                continue
+            hosts.add(host)
+            row = {"host": host,
                    "finished": doc["finished"], "seconds": seconds}
             _until(row)
             _append(data, row)

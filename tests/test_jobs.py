@@ -203,6 +203,35 @@ class Jobs(TestCase):
         self.assertFalse(self.source.asked)
         self.assertEqual(catalog.submissions(self.data)[1], previous)
 
+    def test_reply_that_cannot_be_accepted_also_starts_the_wait(self):
+        self.prepare()
+        save(self.out / "result-0.json", {"ref": 1})
+        self.command(*self.accept)
+        self.assertIn("Catalog error", self.reply.read_text())
+        self.source.asked.clear()
+        self.assertEqual(self.submit()["checked"], 0)
+        self.assertIn("six hours", self.reply.read_text())
+        self.assertFalse(self.source.asked)
+
+    def test_run_started_by_hand_repeats_a_check_at_once(self):
+        self.source.routes[ROOT] = 404, b""
+        self.submit()
+        self.source.routes[ROOT] = 200, turtle(ROOT)
+        self.assertEqual(self.submit()["checked"], 0)
+        with patch.dict(os.environ, GITHUB_EVENT_NAME="workflow_dispatch"):
+            self.assertEqual(self.submit()["checked"], 1)
+        self.assertEqual(catalog.submissions(self.data)[1]["latest"]["outcome"], "complete")
+
+    def test_many_waiting_hosts_do_not_stop_the_runs(self):
+        from ontology_catalog.evidence import MAX_RESULT
+        name = ".".join(["x" * 60] * 4)
+        waiting = {f"{name}.h{i}.example.org": "2099-01-01T00:00:00Z" for i in range(4200)}
+        with patch("ontology_catalog.waits.current", return_value=waiting):
+            self.assertEqual(self.submit()["checked"], 1)
+            self.assertGreater((self.folder / "1/job.json").stat().st_size, MAX_RESULT)
+            self.assertTrue(self.approve())
+            self.assertEqual(self.submit(None)["checked"], 1)
+
     def test_unlisted_failures_also_wait_but_another_issue_can_be_checked(self):
         self.source.routes[ROOT] = 404, b""
         self.submit()
@@ -251,10 +280,14 @@ class Jobs(TestCase):
         with self.assertRaises(ValueError):
             self.command(*self.accept)
         self.body.write_text("### Address\n\n" + ROOT)
+        path = self.data / "submissions/1.json"
         for key, value in (("ref", 8), ("alternate", {}), ("extra", True)):
-            save(result, {**json.loads(original), key: value})
-            with self.assertRaises(ValueError):
+            with self.subTest(key=key):
+                save(result, {**json.loads(original), key: value})
                 self.command(*self.accept)
+                self.assertEqual(load(path)["latest"]["stop"]["code"], "catalog-error")
+                self.assertFalse(load(path)["latest"]["documents"])
+                path.unlink()
         result.write_bytes(original)
         self.assertEqual(catalog.submissions(self.data), {})
         self.command(*self.accept)
@@ -510,6 +543,22 @@ class Jobs(TestCase):
                     contents = path.read_bytes()
                     for private in (b"/tmp/seed", b"/tmp/absent", b"/" + b"home/plants"):
                         self.assertNotIn(private, contents)
+
+    def test_withheld_title_is_kept_when_the_reader_runs_out_of_time(self):
+        def slow(folder, documents):
+            raise subprocess.TimeoutExpired("reader", 90)
+
+        self.source.routes[ROOT] = 200, turtle(ROOT) + (
+            f'<{ROOT}> <http://purl.org/dc/terms/title> "Trees /tmp/seed" .\n').encode()
+        self.submit(reader=slow)
+        latest = catalog.submissions(self.data)[1]["latest"]
+        self.assertEqual((latest["stop"]["code"], latest["withheld_values"]), ("axiom-time", 1))
+        self.submit(2)
+        key = self.approve(2)
+        self.submit(None, reader=slow)
+        row = register.active(self.records, self.data)[key]
+        self.assertEqual(row["latest"]["stop"]["code"], "axiom-time")
+        self.assertEqual((row["name"], row["name_source"]), ("grove", "Address"))
 
     def test_oversized_result_at_the_writer_is_never_opened_as_json(self):
         from ontology_catalog.evidence import MAX_RESULT

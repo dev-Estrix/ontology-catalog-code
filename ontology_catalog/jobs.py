@@ -61,6 +61,9 @@ def binding(job):
 
 def retry_at(row):
     """Return the first UTC retry time while an unlisted issue is cooling down."""
+    # Only an account with write access can start a run by hand. It may repeat a check at once.
+    if os.getenv("GITHUB_EVENT_NAME") == "workflow_dispatch":
+        return None
     if not row or not row["address"] or row["key"]:
         return None
     checked = datetime.fromisoformat(utc(row["latest"]["checked_at"]))

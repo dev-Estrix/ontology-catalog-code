@@ -137,9 +137,9 @@ def run(args, transport):
         except ImportError:
             return 1, {"error": "transport-unavailable"}
     if args.command == "fetch":
-        from .evidence import load
+        from .evidence import MAX_PLAN, load
         from .process import fetch
-        return 0, fetch(load(args.job), args.work, transport)
+        return 0, fetch(load(args.job, MAX_PLAN), args.work, transport)
     if args.command == "check":
         from tempfile import TemporaryDirectory
         from .accept import accept

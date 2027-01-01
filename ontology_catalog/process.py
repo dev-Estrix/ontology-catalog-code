@@ -90,7 +90,7 @@ def _read(folder, headers, reader):
 
 def read(work, robot, *, fixture_reader=None):
     """The injected reader exists only for offline tests. No CLI flag selects it."""
-    job = load(work / "job.json")
+    job = load(work / "job.json", evidence.MAX_PLAN)
     out = work / "out"
     summary = load(out / "summary.json")
     require(summary["plan"] == digest(job) and summary["binding"] == binding(job))

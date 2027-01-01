@@ -12,6 +12,7 @@ from rdflib.exceptions import ParserError
 from rdflib.namespace import DC, DCTERMS
 from rdflib.plugins.parsers.notation3 import RDFSink, SinkParser
 
+from .disclosure import PRIVATE_IRI
 from .fetch import _resolve as resolve_web, shown
 
 
@@ -37,7 +38,7 @@ def _iri(value: str) -> str:
         raise HeaderError("invalid-iri")
     try:
         parsed = urlsplit(value)
-        if parsed.scheme in ("file", "mailto") or parsed.username is not None:
+        if PRIVATE_IRI.match(value) or parsed.username is not None:
             raise HeaderError("invalid-iri")
         if parsed.scheme in ("http", "https") and not parsed.hostname:
             raise HeaderError("invalid-iri")

@@ -108,6 +108,13 @@ class Waits(TestCase):
             self.now.return_value = f"2026-01-{day}T00:00:00Z"
             self.assertEqual(waits.current(self.data), {})
 
+    def test_one_reading_adds_the_waits_of_only_a_few_hosts(self):
+        many = [_response(60, f"h{i}.example.org") for i in range(99)]
+        waits.record(self.data, _readings(*many, _response(90, "h0.example.org")))
+        current = waits.current(self.data)
+        self.assertEqual(sorted(current), [f"h{i}.example.org" for i in range(waits.MOST_HOSTS)])
+        self.assertEqual(current["h0.example.org"], "2026-01-01T00:01:30Z")
+
     def test_no_explicit_pause_needs_no_file(self):
         self.assertEqual(waits.current(self.data), {})
         waits.record(self.data, _readings({"status": 200}, {"status": 429},

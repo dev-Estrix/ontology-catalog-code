@@ -6,6 +6,7 @@ from ipaddress import ip_address
 import re
 from urllib.parse import urlsplit
 
+from .disclosure import PRIVATE_IRI
 from .reading import ACCEPT, MAX_BYTES, MAX_DEPTH, MAX_DOCUMENTS, MAX_REDIRECTS, MAX_TOTAL
 
 
@@ -36,7 +37,7 @@ def _iri(value, limit=2000):
     _check(type(value) is str and 0 < len(value) <= limit and not _UNSAFE.search(value))
     _check(value.count("#") <= 1)
     parts = urlsplit(value)
-    _check(parts.scheme and parts.scheme not in ("file", "mailto") and parts.username is None)
+    _check(parts.scheme and not PRIVATE_IRI.match(value) and parts.username is None)
     if parts.scheme in ("http", "https"):
         _check(parts.hostname)
     return parts

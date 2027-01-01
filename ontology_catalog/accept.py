@@ -112,10 +112,9 @@ def _package(args):
         try:
             first, alternate = _result(folder / f"result-{i}.json", item, args.kind == "intake", start)
         except (ValueError, KeyError, TypeError, IndexError, OverflowError, AttributeError, RecursionError):
-            # Never accept the suspect item. Bind a fresh service fault to the
-            # planned key. Keep the independent results from the rest of the run.
-            if args.kind != "check":
-                raise
+            # Never accept the suspect item. Bind a fresh service fault to what was
+            # planned. Keep the independent results from the rest of the run. A
+            # submission's waiting period begins with this record.
             first, alternate = fault(), None
         if args.kind == "check" and (first["checked_at"] < item["latest"] or
                 (before != item["before"] and first["checked_at"] == item["latest"])):

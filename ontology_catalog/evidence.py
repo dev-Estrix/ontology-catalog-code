@@ -13,6 +13,8 @@ from .fetch import WORDS, RULES
 
 READER_SHA256 = "16a73c074f3df359a7338a84b4e0788785fe06117f931bb9796e9619ea776105"
 MAX_RESULT = 1024 * 1024
+# The catalog writes the plan itself. It names every host that still waits and can outgrow one result.
+MAX_PLAN = 64 * MAX_RESULT
 READER = {
     "name": "OWL API", "distribution": "ROBOT", "release": "1.9.10",
     "sha256": READER_SHA256, "network": "disabled", "imports": "supplied files only",
@@ -273,7 +275,7 @@ def validate(value, address, *, headers_allowed=False):
         result = fault()
     elif "previous_stop" in value:
         require(docs and docs[0]["syntax"] and address)
-        headers = reading(docs, stop=value["previous_stop"], reader=HEADER)
+        headers = counted(reading(docs, stop=value["previous_stop"], reader=HEADER))
         headers["checked_at"] = stamp
         validate(headers, address, headers_allowed=True)
         result = reader_limit(headers, value["stop"]["code"])

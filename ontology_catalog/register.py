@@ -6,6 +6,7 @@ from urllib.parse import unquote, urlsplit
 
 from . import history, keys
 from .catalog import number, submissions
+from .disclosure import WITHHELD
 from .evidence import MAX_RESULT, digest, load, packed, require, successful, utc, validate
 from .files import comment, replace, save
 from .pages import NOTICE
@@ -70,7 +71,7 @@ def pending(n, address, submitted, alternate=None):
 
 def _name(row):
     listed = row["listed"]
-    if listed["title"]:
+    if listed["title"] and listed["title"] != WITHHELD:
         return listed["title"], listed["title_property"]
     parts = urlsplit(row["listed_address"])
     return parts.path.rstrip("/").split("/")[-1] or parts.hostname, "Address"
