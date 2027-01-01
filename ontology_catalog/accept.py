@@ -340,6 +340,9 @@ def _intake(args, expected, results):
                                     address_change(row, notice=notice))))
     if choice:
         detail += "\n\n" + choice
+    # Markdown hides a bare XML declaration and can read underscores in an encoding name as emphasis.
+    detail = re.sub(r"<\?xml [^<>`\n]*\?>", r"`\g<0>`", detail)
+    detail = re.sub(r"(?<=encoding “)[A-Za-z][A-Za-z0-9._-]*(?=”)", r"`\g<0>`", detail)
     message = f"{result}. {detail}\n\n[Open submission #{n}]({_link(n)})."
     if item["address"]:
         for prior in sorted(saved.values(), key=lambda p: p["number"]):
