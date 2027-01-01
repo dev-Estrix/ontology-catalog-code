@@ -1821,8 +1821,10 @@ def about(*, preview=False):
   <p>The catalog uses two programs. The header reader looks for identifiers and imports in each file.
   It reads RDF/XML, Turtle and OWL/XML. Files in other formats go unread.
   The other program reads the axioms, the statements in the ontology.</p>
-  <p>If a file declares an ontology IRI, the catalog can compare it and list the ontology only if the IRI is
-  an HTTP or HTTPS address with an ASCII host name, no query, at most one # sign and no port other than the default.</p>
+  <p>Two ontology IRIs count as the same if they are equal after three changes: HTTP or HTTPS at the start is dropped,
+  the host name is put in lowercase, and any / or # at the end is dropped. The catalog cannot compare some forms yet,
+  such as an IRI with a question mark, with more than one # sign, or with a host name beyond ASCII.
+  It cannot list a file that declares such an IRI.</p>
   <p>The catalog can finish reading a submission before the curator decides whether to list it.
   In its JSON record,
   <code>latest</code> gives the result. Until listing, <code>listed_address</code> is a candidate address

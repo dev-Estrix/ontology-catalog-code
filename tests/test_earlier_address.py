@@ -176,9 +176,31 @@ class EarlierAddress(TestCase):
         self.assertEqual(catalog.submissions(self.data)[4]["listed_address"], ROOT)
         self.assertNotIn("another way than the submitted file", self.reply.read_text())
 
+    def test_name_that_is_no_address_gets_a_listing_of_its_own(self):
+        """Nobody can request such a name, so the entered address is the listed one. The name keeps out a second key."""
+        self.entries(("trees", NAME, NAME, None))
+        for n, (name, other) in enumerate((
+            ("urn:example:trees", "URN:example:trees#"), ("doi:10.1000/1", "doi:10.1000/1/"),
+            ("https://files.example.org:8443/trees", "http://FILES.example.org:8443/trees/"),
+            ("ftp://Files.example.org/trees", "ftp://files.example.org/trees"),
+        ), 1):
+            with self.subTest(name=name):
+                first, second = ORIGIN + f"/{n}", ORIGIN + f"/copy{n}"
+                self.source.routes = {first: (200, turtle(name)), second: (200, turtle(other))}
+                self.submit(n, first)
+                self.assertNotIn("cannot compare", self.reply.read_text())
+                key = self.approve(n, first)
+                row = register.active(self.records, self.data)[key]
+                self.assertEqual((row["listed"]["ontology_iri"], row["listed_address"]), (name, first))
+                self.assertEqual(row["former_ids"], [])
+                self.submit(n + 10, second)
+                self.assertIn(f"already has a listing under submission #{n}", self.reply.read_text())
+                self.assertIsNone(self.approve(n + 10, second))
+                self.assertIn(f"Review the existing listing at #{n}", self.reply.read_text())
+
     def test_name_that_cannot_be_compared_is_no_fault(self):
         self.entries(("trees", NAME, NAME, None))
-        for n, name in enumerate(("urn:example:trees", "https://files.example.org:8443/trees", "doi:10.1000/1"), 1):
+        for n, name in enumerate(("https://bäume.example.org/trees", "http://[2001:db8::1]/trees"), 1):
             self.source.routes = {ORIGIN + f"/{n}": (200, turtle(name))}
             self.submit(n, ORIGIN + f"/{n}")
             self.assertIsNone(self.approve(n, ORIGIN + f"/{n}"))
@@ -289,7 +311,7 @@ class EarlierAddress(TestCase):
 
     def test_incomparable_identifier_is_not_a_conflict(self):
         self.entries(("trees", NAME, None, ROOT))
-        self.source.routes = {ROOT: (200, turtle("urn:example:trees"))}
+        self.source.routes = {ROOT: (200, turtle("https://bäume.example.org/trees"))}
         self.submit()
         page = (self.site("before") / "submissions/1/index.html").read_text()
         for reply in (self.reply.read_text(), page):

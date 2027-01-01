@@ -64,10 +64,38 @@ class KeyTests(TestCase):
         for iri in ("https://example.org:443/Leaf", "HTTP://example.org:80/Leaf#", "https://example.org:443/Leaf/"):
             self.assertEqual(normalized(iri), normalized("https://example.org/Leaf"))
         self.assertEqual(normalized("https://example.org:443"), normalized("https://example.org"))
+        # A full stop after the host names the same host.
+        self.assertEqual(normalized("https://example.org./Leaf"), normalized("https://example.org/Leaf"))
+
+    def test_any_other_port_is_a_part_of_the_name(self):
+        base = normalized("http://EXAMPLE.org:8443/Leaf#")
+        self.assertEqual(base, normalized("https://example.org:8443/Leaf"))
+        for iri in ("https://example.org/Leaf", "https://example.org:4430/Leaf", "https://example.org:08443/Leaf",
+                    "https://example.org/8443/Leaf"):
+            self.assertNotEqual(base, normalized(iri))
+        # The port of the other scheme is not the one that the scheme means.
+        for one, other in (("https://example.org:80/Leaf", "http://example.org:80/Leaf"),
+                           ("http://example.org:443/Leaf", "https://example.org:443/Leaf")):
+            self.assertNotEqual(normalized(one), normalized(other))
+
+    def test_name_of_another_scheme_is_compared_as_written(self):
+        for one, other in (("urn:example:Leaf", "URN:example:Leaf/#"), ("doi:10.1000/1", "doi:10.1000/1/"),
+                           ("ftp://FILES.example.org/Leaf", "ftp://files.example.org/Leaf#"),
+                           ("tag:me@example.org,2026:Leaf", "tag:me@example.org,2026:Leaf")):
+            self.assertEqual(normalized(one), normalized(other))
+        for one, other in (("urn:example:Leaf", "urn:example:leaf"), ("urn:example:Leaf", "urn:Example:Leaf"),
+                           ("ftp://example.org/Leaf", "https://example.org/Leaf"),
+                           ("ftp://example.org:21/Leaf", "ftp://example.org/Leaf"),
+                           # Without its scheme, the web address would read like the name of another scheme.
+                           ("urn:81/Leaf", "http://urn:81/Leaf")):
+            self.assertNotEqual(normalized(one), normalized(other))
 
     def test_unsupported_inputs_do_not_bypass_review(self):
-        for iri in ("", None, "urn:leaf", "https://example.org:80/Leaf", "http://example.org:443/Leaf",
-                    "https://example.org:8443/Leaf", "https://example.org:4430/Leaf", "https://example.org:/Leaf",
-                    "https://example.org/Leaf?q=1", "https://a:443@example.org/Leaf", "https://example.org/a#b#c"):
+        for iri in ("", None, "leaf", "urn:", "urn:/#", "http:", "http:leaf", "http:///leaf",
+                    "https://example.org:/Leaf", "https://example.org/Leaf?q=1", "urn:leaf?q",
+                    "https://a:443@example.org/Leaf",
+                    "ftp://me@example.org/Leaf", "https://example.org/a#b#c", "urn:a#b#c", "https://example.org/a b",
+                    "urn:a b", "https://bäume.example.org/Leaf", "ftp://bäume.example.org/Leaf", "http://[::1]/Leaf",
+                    "https://ex%61mple.org/Leaf"):
             with self.subTest(iri=iri), self.assertRaises(Incomparable):
                 normalized(iri)

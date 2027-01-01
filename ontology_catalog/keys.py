@@ -8,9 +8,11 @@ from pathlib import Path
 BFO = "oc-bf000088"
 _ALPHABET = "0123456789abcdefghjkmnpqrstvwxyz"
 _SPELLING = re.compile(rf"oc-([{_ALPHABET}]{{6}})[0-9]{{2}}")
-_WEB = re.compile(r"https?://([A-Za-z0-9.-]+)([/#][^?#]*(?:#[^?#]*)?)?", re.ASCII | re.I)
-_DEFAULT_PORT = re.compile(r"(?i)(http(?=://[^/#:]*:80(?:[/#]|$))|https(?=://[^/#:]*:443(?:[/#]|$)))"
-                           r"(://[^/#:]*):[0-9]+")
+# The scheme, the host and the port if the name has a host, and the rest. A name with a query, a second '#', or a
+# space does not fit, nor does a host in brackets, with a percent sign, with a user's name, or beyond ASCII.
+_IRI = re.compile(r"([A-Za-z][A-Za-z0-9+.-]*):(?://([A-Za-z0-9._~!$&'()*+,;=-]*)(:[0-9]+)?(?=[/#]|$)|(?!//))"
+                  r"([^?#\s]*(?:#[^?#\s]*)?)")
+_DEFAULT_PORT = {"http": ":80", "https": ":443"}
 
 
 class RegisterFault(RuntimeError):
@@ -18,7 +20,7 @@ class RegisterFault(RuntimeError):
 
 
 class Incomparable(ValueError):
-    """A name of a form that the catalog cannot compare with others yet, such as 'urn:' or one with a query."""
+    """A name of a form that the catalog cannot compare with others yet, such as one with a query."""
 
 
 def _key(body):
@@ -65,12 +67,22 @@ def draw(used_keys: Iterable[str], choose=secrets.choice) -> str:
 
 
 def normalized(iri: str) -> str:
-    """Flag potential conflicts for HTTP(S) IRIs with an ASCII host and no query.
+    """Return the form in which two IRIs are equal if they count as the same.
 
-    Keep the original IRI in the record. A written default port says nothing new. Unsupported
-    forms raise an error so a curator can review the identity before a key is issued.
+    The scheme is dropped if it is http or https. The host is put in lowercase. Any '/' or '#' at the end is dropped.
+    Any other scheme stays, since it is a part of the name, but its case says nothing. A port stays too, unless it is
+    the one that the scheme means anyway. A full stop after the host says nothing. Keep the original IRI in the record.
+    The forms that no rule covers raise an error, so that nobody takes two names for one or one for two.
     """
-    match = _WEB.fullmatch(_DEFAULT_PORT.sub(r"\1\2", iri, count=1)) if isinstance(iri, str) else None
-    if not match or iri.count("#") > 1 or any(c.isspace() for c in iri):
+    match = _IRI.fullmatch(iri) if isinstance(iri, str) else None
+    if not match:
         raise Incomparable("Cannot compare this ontology IRI")
-    return match[1].lower().removesuffix(".") + (match[2] or "").rstrip("/#")
+    scheme, host, port, rest = match[1].lower(), match[2], match[3] or "", match[4].rstrip("/#")
+    web = scheme in _DEFAULT_PORT
+    if not host and (web or not rest):
+        raise Incomparable("Cannot compare this ontology IRI")
+    if host is not None:
+        port = "" if port == _DEFAULT_PORT.get(scheme) else port
+        # No scheme begins with a slash. So 'http://urn:81/a' without its scheme is never taken for 'urn:81/a'.
+        rest = "//" + host.lower().removesuffix(".") + port + rest
+    return rest if web else f"{scheme}:{rest}"

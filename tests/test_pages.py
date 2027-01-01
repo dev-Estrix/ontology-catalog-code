@@ -87,7 +87,8 @@ def failure():
 class PageTests(unittest.TestCase):
     def test_about_gives_the_identifier_limit_before_a_submission(self):
         about = Markup(pages.about()).text
-        for words in ("HTTP or HTTPS", "ASCII host name", "no query", "at most one #", "default"):
+        for words in ("HTTP or HTTPS at the start is dropped", "question mark", "more than one #", "beyond ASCII",
+                      "cannot list a file that declares such an IRI"):
             self.assertIn(words, about)
 
     @patch.dict(os.environ, GITHUB_REPOSITORY="")
