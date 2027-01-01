@@ -330,5 +330,28 @@ class HeaderTests(TestCase):
         # No record names the imports of that header with their queries.
         self.assertEqual(self.read(two.replace("versionIRI", "imports"))["ontology_iri"], BASE)
 
+    def test_names_of_a_header_not_chosen_are_held_to_the_same_rules(self):
+        """The axiom reader reports the imports of every header, and it can choose another one."""
+        local, drive = "/" + "Users/a/x.owl", "C:/" + "Users/a/x.owl"
+        chosen = f"<{BASE}> a o:Ontology . "
+        cases = {
+            "another header": chosen + "<part> a o:Ontology ; o:{0} <{1}> .",
+            "headers that import each other": ("<part> a o:Ontology ; o:imports <root> ; o:{0} <{1}> . "
+                                              "<root> a o:Ontology ; o:imports <part> ."),
+            "no header": "<part> o:{0} <{1}> .",
+        }
+        for label, body in cases.items():
+            for predicate in ("imports", "versionIRI"):
+                for name, code in ((local, "local-reference"), (drive, "invalid-iri"),
+                                   ("mailto:a@example.org", "invalid-iri")):
+                    with self.subTest(label=label, predicate=predicate, name=name[:3]):
+                        self.stop(PREFIX + body.format(predicate, name), code)
+                with self.subTest(label=label, predicate=predicate):
+                    self.read(PREFIX + body.format(predicate, "leaf"))
+            self.stop(PREFIX + body.format("versionIRI", "leaf?v=2"), "identity-query")
+            self.read(PREFIX + body.format("imports", "leaf?v=2"))
+        # A name without a type can become the ontology IRI as well.
+        self.stop(PREFIX + f"<{local}> o:imports <leaf> .", "local-reference")
+
     def test_null_in_a_title_is_a_header_limit(self):
         self.stop(PREFIX + f'<> a o:Ontology ; <{TITLE}> "leaf\\u0000" .', "header-limit")

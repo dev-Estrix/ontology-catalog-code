@@ -108,7 +108,13 @@ class Limits(TestCase):
             for path in (USERS + "a/x.owl", HOME + "a/x.owl", "/C:" + USERS + "a/x.owl", "/" + USERS + "a/x.owl",
                          "file%3A//" + USERS + "a/x.owl", "%2Fhome%2Fa%2Fx.owl", "/mnt/c" + USERS + "a/x.owl",
                          "/Volumes/d" + USERS + "a/x.owl", "../.." + USERS + "a/x.owl", "/D:/x.owl", "file%3A/x.owl",
-                         "./.." + HOME + "a/x.owl", "../../c" + USERS + "a/x.owl", "../../C:" + USERS + "a/x.owl"):
+                         "file%3Ax.owl", "/file:x.owl",
+                         "./.." + HOME + "a/x.owl", "../../c" + USERS + "a/x.owl", "../../C:" + USERS + "a/x.owl",
+                         # Other places for the folder of a computer's people, and steps that lead there.
+                         "/export" + HOME + "a/x.owl", "/var" + HOME + "a/x.owl", "/cygdrive/c" + USERS + "a/x.owl",
+                         "/mnt/data" + HOME + "a/x.owl", "/media/a/disk" + HOME + "x.owl",
+                         "/System/Volumes/Data" + USERS + "a/x.owl", "onto/../../.." + HOME + "a/x.owl",
+                         HOME + "a/onto/../x.owl", "./C:" + USERS + "a/x.owl", "onto/file:/" + USERS + "a/x.owl"):
                 for place in range(3):
                     with self.subTest(template=template[:9], path=path, place=place):
                         with self.assertRaises(header.HeaderError) as stop:
@@ -122,12 +128,18 @@ class Limits(TestCase):
             self.assertEqual(read(own, own + "/v1", HOME + "x", "#Tree", at=own), ["https://example.org" + HOME + "x"])
             deep = "https://example.org/pub" + HOME + "onto"
             self.assertEqual(read(deep, deep + "/v1", "x/home/y", "#Tree", at=deep), [deep[:-4] + "x/home/y"])
-            # A disk is none of its folders.
+            self.assertEqual(read(deep, deep + "/v1", "../home/x", "#Tree", at=deep), [deep[:-4] + "x"])
+            # A disk is none of its folders. The same folder in the same place is.
             with self.assertRaises(header.HeaderError):
                 read(own, own + "/v1", "/mnt/c" + HOME + "x", "#Tree", at=own)
+            disk = "https://example.org/mnt/c" + HOME + "onto"
+            self.assertEqual(read(disk, disk + "/v1", "/mnt/c" + HOME + "x", "#Tree", at=disk), [disk[:-4] + "x"])
             # The same word elsewhere is no folder, or a folder beside the file, or one of another site.
-            for name in ("homes/x", "x/home", "x#a" + HOME + "b", "home/core.ttl", "Users/a/x", "onto/home/a/x"):
+            for name in ("homes/x", "x/home", "x#a" + HOME + "b", "home/core.ttl", "Users/a/x", "onto/home/a/x",
+                         "wiki/File:Tree.owl"):
                 self.assertEqual(read(*sound[:2], name, "#Tree"), ["https://example.org/" + name])
+            for name in ("/x#a" + HOME + "b", "/wiki/File:Tree.owl", "/homes/x"):
+                self.assertEqual(read(*sound[:2], name, "#Tree"), ["https://example.org" + name])
             self.assertEqual(read(*sound[:2], "./home/x", "#Tree"), ["https://example.org" + HOME + "x"])
             self.assertEqual(read(*sound[:2], "//files.example.org" + HOME + "x", "#Tree"),
                              ["https://files.example.org" + HOME + "x"])

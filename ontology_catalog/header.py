@@ -32,10 +32,12 @@ _BASE = "http://www.w3.org/XML/1998/namespace base"
 _OWL = str(OWL) + " "
 _TITLES = (DCTERMS.title, DC.title, RDFS.label)
 # A reference that is a path on one computer. Joined to a web address, it looks like a public name.
-_DRIVE = re.compile(r"(?i)/*(?:file:|[a-z]:/)")
-# The folder of its people counts at the root, also on a mounted disk, and behind steps out of the file's own folder.
-# In 'home/core.ttl' it is a folder beside the file, and a web site can have one of that name.
-_PEOPLE = re.compile(r"(?i)(?!(?:\./)*[^./])(?:\.{0,2}/)+((?:mnt/)?[a-z]:?/|volumes/[^/]+/)?(users|home)/")
+_DRIVE = re.compile(r"(?i)^/*file:|(?:^|/)(?:file|[a-z]):/")
+# One that starts at the root or steps out of the file's own folder can lead to the folder of the computer's people.
+# In 'home/core.ttl' that is a folder beside the file, and a web site can have one of that name.
+_AWAY = re.compile(r"/|(?:[^/]*/)*\.\./")
+# Two slashes and a host with a dot begin a web address like any other.
+_HOST = re.compile(r"//[^/?#:]+\.[^/?#:]")
 
 
 def _iri(value: str) -> str:
@@ -77,10 +79,16 @@ class _Local(set):
 
     def _path(self, value):
         """Recognize such a path. A web site that has the same folder itself may name it."""
-        path = plain(value)
-        people = _PEOPLE.match(path)
-        own = people and not people[1] and f"/{people[2]}/".lower() in plain(urlsplit(self.site).path).lower()
-        return bool(_DRIVE.match(path) or people and not own)
+        path = plain(re.split("[?#]", value, maxsplit=1)[0]).lower()
+        if _DRIVE.search(path):
+            return True
+        if _HOST.match(value) or not _AWAY.match(path):
+            return False
+        # What stands before the folder has to be the site's own too. So '/mnt/c/users/' is not its folder '/users/'.
+        path = "/" + re.sub(r"^(?:\.{0,2}/)+", "", path)
+        site = plain(urlsplit(self.site).path).lower()
+        ends = (path.find(f"/{people}/") + len(people) + 2 for people in ("users", "home") if f"/{people}/" in path)
+        return any(path[:end] not in site for end in ends)
 
     def note(self, value, base, name):
         """Keep a resolved name if its reference is such a path, or the declared base that completes it."""
@@ -211,6 +219,15 @@ def _match_name(iri):
 def _rdf(raw: bytes, base: str, syntax: str, asked: str | None) -> dict:
     graph = _graph(raw, base, syntax)
     headers = set(graph.subjects(RDF.type, OWL.Ontology))
+    # The axiom reader can choose another header, and it reports the imports of each. So every such name is checked,
+    # also in a file without a header. A version must not bring a query into the record.
+    for predicate in (OWL.versionIRI, OWL.imports):
+        for owner, obj in graph.subject_objects(predicate):
+            for node in (owner, obj):
+                if isinstance(node, URIRef):
+                    graph.local.recorded(node)
+            if predicate == OWL.versionIRI and str(obj) != shown(str(obj)):
+                raise HeaderError("identity-query")
     if not headers:
         return _result(syntax, local=graph.local)
     if any(not isinstance(h, URIRef) for h in headers):
@@ -243,13 +260,10 @@ def _rdf(raw: bytes, base: str, syntax: str, asked: str | None) -> dict:
             if owner not in headers:
                 raise HeaderError(code)
             if owner != root:
-                # The axiom reader can choose this header. Its version must not bring a query into the record.
-                if predicate == OWL.versionIRI and str(obj) != shown(str(obj)):
-                    raise HeaderError("identity-query")
                 continue
             if not isinstance(obj, URIRef):
                 raise HeaderError(code)
-            names.append(graph.local.recorded(obj))
+            names.append(str(obj))
         return sorted(names)
 
     versions = targets(OWL.versionIRI, "invalid-version")
