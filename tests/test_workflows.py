@@ -71,7 +71,8 @@ class WorkflowCommands(unittest.TestCase):
             event, other = step.split("          else\n")[:2]
             self.assertIn(""".issue.body // ""' "$GITHUB_EVENT_PATH" > "$RUNNER_TEMP/body.txt\"""", event)
             self.assertNotIn("gh api", event)
-            self.assertIn('(.created_at <= \\"$until\\")) or (.number == $NUMBER)', other)
+            self.assertIn('(.created_at <= \\"$until\\")', other)
+            self.assertIn('or (.number == $NUMBER)', other)
             self.assertIn("sort --unique", other)
             self.assertNotIn("| length", other)
         self.assertEqual(*[step[step.index("if ["):step.index("account=")] for step in steps])
@@ -98,10 +99,15 @@ class WorkflowCommands(unittest.TestCase):
         text = workflow("intake")
         read = text[text.index("\n  read:\n"):text.index("\n  record:\n")]
         self.assertIn("    if: github.event_name == 'workflow_dispatch' || "
-                      "contains(github.event.issue.labels.*.name, 'submission')\n", read)
+                      "contains(github.event.issue.labels.*.name, 'submission') || "
+                      "startsWith(github.event.issue.body, '### Address')\n", read)
         record = text[text.index("\n  record:\n"):text.index("\n  publish:\n")]
         self.assertIn("    if: always() && needs.read.result != 'cancelled' && needs.read.result != 'skipped'\n", record)
-        self.assertEqual(text.count("-f labels=submission -f since="), 2)
+        # The count knows a submission by the form's heading, so that it does not rest on the label.
+        self.assertNotIn("-f labels=", text)
+        self.assertEqual(text.count('((.body // \\"\\") | startswith(\\"### Address\\"))'), 2)
+        # No text of the page is put into a script: the expression stands in the job's condition alone.
+        self.assertEqual(text.count("github.event.issue.body"), 1)
         form = (WORKFLOWS.parent / "ISSUE_TEMPLATE" / "add-an-ontology.yml").read_text(encoding="utf-8")
         self.assertIn('labels: ["submission"]', form)
 

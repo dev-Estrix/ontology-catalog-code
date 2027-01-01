@@ -26,7 +26,9 @@ env:
 jobs:
   read:
     # Only a page that the form opened is a submission. Another issue, such as a request for a correction, starts no check.
-    if: github.event_name == 'workflow_dispatch' || contains(github.event.issue.labels.*.name, 'submission')
+    # The form sets the label and begins the text with its one heading; either is enough, so that a missing label
+    # never leaves a submission without an answer. The text is only compared here; it is never put into a script.
+    if: github.event_name == 'workflow_dispatch' || contains(github.event.issue.labels.*.name, 'submission') || startsWith(github.event.issue.body, '### Address')
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     permissions:
@@ -83,8 +85,9 @@ jobs:
             *)
               # The account's submissions of the day before this run was started, and this one, each counted once.
               # Later ones do not change what this one is told, and a reopened one is held to the day of its reopening.
-              gh api --method GET --paginate "repos/$GITHUB_REPOSITORY/issues" -f state=all -f creator="$account" -f labels=submission -f since="$since" -f per_page=100 \
-                --jq ".[] | select((.pull_request | not) and (((.created_at >= \"$since\") and (.created_at <= \"$until\")) or (.number == $NUMBER))) | .number" > "$RUNNER_TEMP/numbers.txt"
+              # A submission is known by the form's heading at the start of its text, whether or not it carries the label.
+              gh api --method GET --paginate "repos/$GITHUB_REPOSITORY/issues" -f state=all -f creator="$account" -f since="$since" -f per_page=100 \
+                --jq ".[] | select((.pull_request | not) and (((.created_at >= \"$since\") and (.created_at <= \"$until\") and ((.body // \"\") | startswith(\"### Address\"))) or (.number == $NUMBER))) | .number" > "$RUNNER_TEMP/numbers.txt"
               sort --unique "$RUNNER_TEMP/numbers.txt" | wc -l | tr -d ' ' > "$RUNNER_TEMP/open.txt"
               ;;
           esac
@@ -163,8 +166,9 @@ jobs:
             *)
               # The account's submissions of the day before this run was started, and this one, each counted once.
               # Later ones do not change what this one is told, and a reopened one is held to the day of its reopening.
-              gh api --method GET --paginate "repos/$GITHUB_REPOSITORY/issues" -f state=all -f creator="$account" -f labels=submission -f since="$since" -f per_page=100 \
-                --jq ".[] | select((.pull_request | not) and (((.created_at >= \"$since\") and (.created_at <= \"$until\")) or (.number == $NUMBER))) | .number" > "$RUNNER_TEMP/numbers.txt"
+              # A submission is known by the form's heading at the start of its text, whether or not it carries the label.
+              gh api --method GET --paginate "repos/$GITHUB_REPOSITORY/issues" -f state=all -f creator="$account" -f since="$since" -f per_page=100 \
+                --jq ".[] | select((.pull_request | not) and (((.created_at >= \"$since\") and (.created_at <= \"$until\") and ((.body // \"\") | startswith(\"### Address\"))) or (.number == $NUMBER))) | .number" > "$RUNNER_TEMP/numbers.txt"
               sort --unique "$RUNNER_TEMP/numbers.txt" | wc -l | tr -d ' ' > "$RUNNER_TEMP/open.txt"
               ;;
           esac
