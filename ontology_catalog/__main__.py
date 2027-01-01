@@ -6,11 +6,33 @@ import json
 import logging
 import os
 from pathlib import Path
+import re
 import sys
 import unittest
 
 from . import catalog
 from .stops import place
+
+
+class _TestResult(unittest.TestResult):
+    """Keep only the type of an exception. Never format messages, source lines or tracebacks."""
+
+    def _exc_info_to_string(self, err, test):
+        return err[0].__name__
+
+
+def _problem(test, kind, outcome):
+    # The subtest's own ID includes its arguments, which may contain file contents.
+    name = getattr(test, "test_case", test).id()
+    # unittest also reports errors in fixtures, e.g. setUpClass (tests.test_link.TransferEvidence).
+    module = r"tests[.]test_[a-zA-Z_0-9]+"
+    case = rf"(?:unittest[.]loader[.]_FailedTest[.])?{module}(?:[.][a-zA-Z_0-9]+)*"
+    fixture = rf"(?:setUp|tearDown)(?:Class|Module) \({module}(?:[.][a-zA-Z_0-9]+)?\)"
+    if not re.fullmatch(case, name) and not re.fullmatch(fixture, name):
+        name = "unknown"
+    if not re.fullmatch(r"[A-Za-z_][A-Za-z_0-9]{0,63}", kind):
+        kind = "Exception"
+    return {"outcome": outcome, "test": name, "exception": kind}
 
 
 class Parser(argparse.ArgumentParser):
@@ -94,11 +116,17 @@ def run(args, transport):
             suite = unittest.defaultTestLoader.loadTestsFromModule(test_live_reader)
         else:
             suite = unittest.defaultTestLoader.discover("tests", top_level_dir=".")
-        result = unittest.TextTestRunner().run(suite)
-        return (0 if result.wasSuccessful() and result.testsRun and not (args.robot and result.skipped) else 1), {
+        result = suite.run(_TestResult())
+        known = ("no Java reader at hand", "this OpenSSL speaks no TLS 1.1 at all, so the case shows little")
+        report = {
             "tests": result.testsRun, "failures": len(result.failures), "errors": len(result.errors),
-            "skipped": [reason for _, reason in result.skipped]
+            "skipped": [reason if reason in known else "reason withheld" for _, reason in result.skipped]
         }
+        if result.errors or result.failures:
+            report["problems"] = [_problem(test, kind, outcome)
+                                  for outcome, cases in (("error", result.errors), ("failure", result.failures))
+                                  for test, kind in cases]
+        return (0 if result.wasSuccessful() and result.testsRun and not (args.robot and result.skipped) else 1), report
     if args.command == "build":
         return 0, catalog.build(args.data, args.out, records=args.records, base_url=args.base_url)
     if args.command == "plan":
