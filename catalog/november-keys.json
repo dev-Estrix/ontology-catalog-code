@@ -1,0 +1,1290 @@
+[
+  {
+    "key": "oc-0bhsrz94",
+    "former_id": "cco-extended-relation",
+    "ontology_iri": "https://www.commoncoreontologies.org/ExtendedRelationOntology",
+    "submit_first": "https://www.commoncoreontologies.org/ExtendedRelationOntology",
+    "submit_second": "https://raw.githubusercontent.com/CommonCoreOntology/CommonCoreOntologies/0bc7d33e1bc09fd4693366119ab4e03cb0340042/src/cco-modules/ExtendedRelationOntology.ttl"
+  },
+  {
+    "key": "oc-0pgx1p71",
+    "former_id": "dublin-core",
+    "ontology_iri": null,
+    "submit_first": null,
+    "submit_second": "https://www.dublincore.org/"
+  },
+  {
+    "key": "oc-0zbj0t50",
+    "former_id": "httpiflastandardsinfonsfrfrad",
+    "ontology_iri": null,
+    "submit_first": null,
+    "submit_second": null
+  },
+  {
+    "key": "oc-127jwn17",
+    "former_id": "colore-extensional-connection",
+    "ontology_iri": "http://colore.oor.net/mereotopology/extensional_connection.owl",
+    "submit_first": "http://colore.oor.net/mereotopology/extensional_connection.owl",
+    "submit_second": "https://raw.githubusercontent.com/gruninger/colore/82f6b3fb3211250656ccdaaa07d944679afa3f72/ontologies/mereotopology/owl/extensional_connection.owl"
+  },
+  {
+    "key": "oc-17n13662",
+    "former_id": "cco-event",
+    "ontology_iri": "https://www.commoncoreontologies.org/EventOntology",
+    "submit_first": "https://www.commoncoreontologies.org/EventOntology",
+    "submit_second": "https://raw.githubusercontent.com/CommonCoreOntology/CommonCoreOntologies/0bc7d33e1bc09fd4693366119ab4e03cb0340042/src/cco-modules/EventOntology.ttl"
+  },
+  {
+    "key": "oc-18821t88",
+    "former_id": "ign-geometrie",
+    "ontology_iri": "http://data.ign.fr/def/geometrie",
+    "submit_first": "http://data.ign.fr/def/geometrie",
+    "submit_second": null
+  },
+  {
+    "key": "oc-19khwb52",
+    "former_id": "cco-quality",
+    "ontology_iri": "https://www.commoncoreontologies.org/QualityOntology",
+    "submit_first": "https://www.commoncoreontologies.org/QualityOntology",
+    "submit_second": "https://raw.githubusercontent.com/CommonCoreOntology/CommonCoreOntologies/0bc7d33e1bc09fd4693366119ab4e03cb0340042/src/cco-modules/QualityOntology.ttl"
+  },
+  {
+    "key": "oc-1nwh1134",
+    "former_id": "cco-agent",
+    "ontology_iri": "https://www.commoncoreontologies.org/AgentOntology",
+    "submit_first": "https://www.commoncoreontologies.org/AgentOntology",
+    "submit_second": "https://raw.githubusercontent.com/CommonCoreOntology/CommonCoreOntologies/0bc7d33e1bc09fd4693366119ab4e03cb0340042/src/cco-modules/AgentOntology.ttl"
+  },
+  {
+    "key": "oc-1qebma12",
+    "former_id": "bibframe-vocab",
+    "ontology_iri": "http://bibframe.org/vocab/",
+    "submit_first": "http://bibframe.org/vocab/",
+    "submit_second": null
+  },
+  {
+    "key": "oc-1ym1hg63",
+    "former_id": "colore-rt-minus",
+    "ontology_iri": "http://colore.oor.net/mereotopology/rt_minus.owl",
+    "submit_first": "http://colore.oor.net/mereotopology/rt_minus.owl",
+    "submit_second": "https://raw.githubusercontent.com/gruninger/colore/82f6b3fb3211250656ccdaaa07d944679afa3f72/ontologies/mereotopology/owl/rt_minus.owl"
+  },
+  {
+    "key": "oc-21a4yf66",
+    "former_id": "dolce",
+    "ontology_iri": null,
+    "submit_first": null,
+    "submit_second": "https://www.loa.istc.cnr.it/dolce/"
+  },
+  {
+    "key": "oc-2aztae76",
+    "former_id": "colore-sf-geometry-collection",
+    "ontology_iri": "http://colore.oor.net/simple_features/sfc_core/sf_geometry_collection.owl",
+    "submit_first": "http://colore.oor.net/simple_features/sfc_core/sf_geometry_collection.owl",
+    "submit_second": "https://raw.githubusercontent.com/gruninger/colore/82f6b3fb3211250656ccdaaa07d944679afa3f72/ontologies/simple_features/owl/sf_geometry_collection.all.owl"
+  },
+  {
+    "key": "oc-2f8krc92",
+    "former_id": "sector-publico-pproc",
+    "ontology_iri": "http://contsem.unizar.es/def/sector-publico/pproc#",
+    "submit_first": "http://contsem.unizar.es/def/sector-publico/pproc#",
+    "submit_second": null
+  },
+  {
+    "key": "oc-2s7g8w86",
+    "former_id": "colore-rcc-basic",
+    "ontology_iri": "http://colore.oor.net/mereotopology/rcc_basic.owl",
+    "submit_first": "http://colore.oor.net/mereotopology/rcc_basic.owl",
+    "submit_second": "https://raw.githubusercontent.com/gruninger/colore/82f6b3fb3211250656ccdaaa07d944679afa3f72/ontologies/mereotopology/owl/rcc_basic.owl"
+  },
+  {
+    "key": "oc-35n7ae91",
+    "former_id": "lirmm-poste",
+    "ontology_iri": "http://data.lirmm.fr/ontologies/poste#",
+    "submit_first": "http://data.lirmm.fr/ontologies/poste#",
+    "submit_second": null
+  },
+  {
+    "key": "oc-49hc4296",
+    "former_id": "colore-ortho-complemented-lattice",
+    "ontology_iri": "http://colore.oor.net/lattices/ortho_complemented_lattice.owl",
+    "submit_first": "http://colore.oor.net/lattices/ortho_complemented_lattice.owl",
+    "submit_second": "https://raw.githubusercontent.com/gruninger/colore/82f6b3fb3211250656ccdaaa07d944679afa3f72/ontologies/lattices/owl/ortho_complemented_lattice.owl"
+  },
+  {
+    "key": "oc-4kxyws28",
+    "former_id": "httpiflastandardsinfonsisbdelements",
+    "ontology_iri": null,
+    "submit_first": null,
+    "submit_second": null
+  },
+  {
+    "key": "oc-4ydcra80",
+    "former_id": "colore-modular-lattice",
+    "ontology_iri": "http://colore.oor.net/lattices/modular_lattice.owl",
+    "submit_first": "http://colore.oor.net/lattices/modular_lattice.owl",
+    "submit_second": "https://raw.githubusercontent.com/gruninger/colore/82f6b3fb3211250656ccdaaa07d944679afa3f72/ontologies/lattices/owl/modular_lattice.owl"
+  },
+  {
+    "key": "oc-4zes0h02",
+    "former_id": "cco-information-entity",
+    "ontology_iri": "https://www.commoncoreontologies.org/InformationEntityOntology",
+    "submit_first": "https://www.commoncoreontologies.org/InformationEntityOntology",
+    "submit_second": "https://raw.githubusercontent.com/CommonCoreOntology/CommonCoreOntologies/0bc7d33e1bc09fd4693366119ab4e03cb0340042/src/cco-modules/InformationEntityOntology.ttl"
+  },
+  {
+    "key": "oc-54p63081",
+    "former_id": "inference-web-pml-provenance",
+    "ontology_iri": "http://inference-web.org/2.0/pml-provenance.owl",
+    "submit_first": "http://inference-web.org/2.0/pml-provenance.owl",
+    "submit_second": null
+  },
+  {
+    "key": "oc-551v3x96",
+    "former_id": "inference-web-ds",
+    "ontology_iri": "http://inference-web.org/2.0/ds.owl",
+    "submit_first": "http://inference-web.org/2.0/ds.owl",
+    "submit_second": null
+  },
+  {
+    "key": "oc-572hs291",
+    "former_id": "fao-geopolitical",
+    "ontology_iri": "http://aims.fao.org/aos/geopolitical.owl",
+    "submit_first": "http://aims.fao.org/aos/geopolitical.owl",
+    "submit_second": null
+  },
+  {
+    "key": "oc-5jf7d366",
+    "former_id": "colore-bounded-distributive-lattice",
+    "ontology_iri": "http://colore.oor.net/lattices/bounded_distributive_lattice.owl",
+    "submit_first": "http://colore.oor.net/lattices/bounded_distributive_lattice.owl",
+    "submit_second": "https://raw.githubusercontent.com/gruninger/colore/82f6b3fb3211250656ccdaaa07d944679afa3f72/ontologies/lattices/owl/bounded_distributive_lattice.owl"
+  },
+  {
+    "key": "oc-5m31nk23",
+    "former_id": "agrovoc",
+    "ontology_iri": null,
+    "submit_first": null,
+    "submit_second": "http://aims.fao.org/standards/agrovoc"
+  },
+  {
+    "key": "oc-5q7hvn18",
+    "former_id": "colore-rcc-basic-strict-nontrivial-4atoms",
+    "ontology_iri": "http://colore.oor.net/mereotopology/consistency/rcc_basic_strict_nontrivial_4atoms.owl",
+    "submit_first": "http://colore.oor.net/mereotopology/consistency/rcc_basic_strict_nontrivial_4atoms.owl",
+    "submit_second": "https://raw.githubusercontent.com/gruninger/colore/82f6b3fb3211250656ccdaaa07d944679afa3f72/ontologies/mereotopology/owl/rcc_basic_strict_nontrivial_4atoms.all.owl"
+  },
+  {
+    "key": "oc-5trmx267",
+    "former_id": "colore-psl-occtree",
+    "ontology_iri": "http://colore.oor.net/psl_occtree/owl/psl_occtree.owl",
+    "submit_first": "http://colore.oor.net/psl_occtree/owl/psl_occtree.owl",
+    "submit_second": "https://raw.githubusercontent.com/gruninger/colore/82f6b3fb3211250656ccdaaa07d944679afa3f72/ontologies/psl_occtree/owl/psl_occtree.owl"
+  },
+  {
+    "key": "oc-61fc9x68",
+    "former_id": "colore-sfr-full",
+    "ontology_iri": "http://colore.oor.net/simple_features/sfr_fol/sfr_full.owl",
+    "submit_first": "http://colore.oor.net/simple_features/sfr_fol/sfr_full.owl",
+    "submit_second": "https://raw.githubusercontent.com/gruninger/colore/82f6b3fb3211250656ccdaaa07d944679afa3f72/ontologies/simple_features/owl/sfr_full.all.owl"
+  },
+  {
+    "key": "oc-61ph1j49",
+    "former_id": "umbel",
+    "ontology_iri": "http://umbel.org/umbel",
+    "submit_first": "http://umbel.org/umbel",
+    "submit_second": null
+  },
+  {
+    "key": "oc-64fdjx55",
+    "former_id": "loc-relator",
+    "ontology_iri": "http://id.loc.gov/vocabulary/relators",
+    "submit_first": "http://id.loc.gov/vocabulary/relators",
+    "submit_second": "https://id.loc.gov/vocabulary/relators/"
+  },
+  {
+    "key": "oc-6k1cmp87",
+    "former_id": "colore-codib-simple-curves",
+    "ontology_iri": "http://colore.oor.net/multidim_space_codib/codib_simple_curves.owl",
+    "submit_first": "http://colore.oor.net/multidim_space_codib/codib_simple_curves.owl",
+    "submit_second": "https://raw.githubusercontent.com/gruninger/colore/82f6b3fb3211250656ccdaaa07d944679afa3f72/ontologies/multidim_space_codib/owl/codib_simple_curves.all.owl"
+  },
+  {
+    "key": "oc-6k9q9g05",
+    "former_id": "vehicle-signals-ontology-vs",
+    "ontology_iri": "https://spec.edmcouncil.org/auto/ontology/VS/VehicleSignals/",
+    "submit_first": "https://spec.edmcouncil.org/auto/ontology/VS/VehicleSignals/",
+    "submit_second": null
+  },
+  {
+    "key": "oc-6xpg8t78",
+    "former_id": "colore-rcc-basic-strict-nontrivial-5atoms",
+    "ontology_iri": "http://colore.oor.net/mereotopology/consistency/rcc_basic_strict_nontrivial_5atoms.owl",
+    "submit_first": "http://colore.oor.net/mereotopology/consistency/rcc_basic_strict_nontrivial_5atoms.owl",
+    "submit_second": "https://raw.githubusercontent.com/gruninger/colore/82f6b3fb3211250656ccdaaa07d944679afa3f72/ontologies/mereotopology/owl/rcc_basic_strict_nontrivial_5atoms.all.owl"
+  },
+  {
+    "key": "oc-75g65529",
+    "former_id": "iso19103-basic",
+    "ontology_iri": "http://def.seegrid.csiro.au/isotc211/iso19103/2005/basic",
+    "submit_first": "http://def.seegrid.csiro.au/isotc211/iso19103/2005/basic",
+    "submit_second": null
+  },
+  {
+    "key": "oc-78hsvm32",
+    "former_id": "gfo-basic",
+    "ontology_iri": "http://www.onto-med.de/ontologies/gfo-basic.owl",
+    "submit_first": "http://www.onto-med.de/ontologies/gfo-basic.owl",
+    "submit_second": null
+  },
+  {
+    "key": "oc-7amq1h77",
+    "former_id": "colore-owltime-modular",
+    "ontology_iri": "http://colore.oor.net/owltime/owltime_modular.owl",
+    "submit_first": "http://colore.oor.net/owltime/owltime_modular.owl",
+    "submit_second": "https://raw.githubusercontent.com/gruninger/colore/82f6b3fb3211250656ccdaaa07d944679afa3f72/ontologies/owltime/owl/owltime_modular.all.owl"
+  },
+  {
+    "key": "oc-7d4hab61",
+    "former_id": "colore-sfc-fol-simple-features",
+    "ontology_iri": "http://colore.oor.net/simple_features/sfc_fol/sfc_fol_simple_features.owl",
+    "submit_first": "http://colore.oor.net/simple_features/sfc_fol/sfc_fol_simple_features.owl",
+    "submit_second": "https://raw.githubusercontent.com/gruninger/colore/82f6b3fb3211250656ccdaaa07d944679afa3f72/ontologies/simple_features/owl/sfc_fol_simple_features.all.owl"
+  },
+  {
+    "key": "oc-7hs8b869",
+    "former_id": "iso19115-dataquality",
+    "ontology_iri": "http://def.seegrid.csiro.au/isotc211/iso19115/2003/dataquality",
+    "submit_first": "http://def.seegrid.csiro.au/isotc211/iso19115/2003/dataquality",
+    "submit_second": null
+  },
+  {
+    "key": "oc-7q37eq57",
+    "former_id": "colore-psl-core",
+    "ontology_iri": "http://colore.oor.net/psl_core/owl/psl_core.owl",
+    "submit_first": "http://colore.oor.net/psl_core/owl/psl_core.owl",
+    "submit_second": "https://raw.githubusercontent.com/gruninger/colore/82f6b3fb3211250656ccdaaa07d944679afa3f72/ontologies/psl_core/owl/psl_core.owl"
+  },
+  {
+    "key": "oc-7qanpx97",
+    "former_id": "maxo",
+    "ontology_iri": "http://purl.obolibrary.org/obo/maxo.owl",
+    "submit_first": "http://purl.obolibrary.org/obo/maxo.owl",
+    "submit_second": null
+  },
+  {
+    "key": "oc-7txy4t87",
+    "former_id": "colore-pseudo-complemented-lattice",
+    "ontology_iri": "http://colore.oor.net/lattices/pseudo_complemented_lattice.owl",
+    "submit_first": "http://colore.oor.net/lattices/pseudo_complemented_lattice.owl",
+    "submit_second": "https://raw.githubusercontent.com/gruninger/colore/82f6b3fb3211250656ccdaaa07d944679afa3f72/ontologies/lattices/owl/pseudo_complemented_lattice.owl"
+  },
+  {
+    "key": "oc-8f74gh56",
+    "former_id": "om-sam-lite",
+    "ontology_iri": "http://def.seegrid.csiro.au/ontology/om/sam-lite",
+    "submit_first": "http://def.seegrid.csiro.au/ontology/om/sam-lite",
+    "submit_second": null
+  },
+  {
+    "key": "oc-8kz6v339",
+    "former_id": "colore-zero",
+    "ontology_iri": "http://colore.oor.net/lattices/definitions/zero.owl",
+    "submit_first": "http://colore.oor.net/lattices/definitions/zero.owl",
+    "submit_second": "https://raw.githubusercontent.com/gruninger/colore/82f6b3fb3211250656ccdaaa07d944679afa3f72/ontologies/lattices/owl/zero.owl"
+  },
+  {
+    "key": "oc-8tckmd42",
+    "former_id": "iso19115-lineage",
+    "ontology_iri": "http://def.seegrid.csiro.au/isotc211/iso19115/2003/lineage",
+    "submit_first": "http://def.seegrid.csiro.au/isotc211/iso19115/2003/lineage",
+    "submit_second": null
+  },
+  {
+    "key": "oc-8x926j29",
+    "former_id": "nell2rdf",
+    "ontology_iri": null,
+    "submit_first": null,
+    "submit_second": null
+  },
+  {
+    "key": "oc-91hf0k20",
+    "former_id": "colore-dim-prime-linear",
+    "ontology_iri": "http://colore.oor.net/multidim_space_dim/dim_prime_linear.owl",
+    "submit_first": "http://colore.oor.net/multidim_space_dim/dim_prime_linear.owl",
+    "submit_second": "https://raw.githubusercontent.com/gruninger/colore/82f6b3fb3211250656ccdaaa07d944679afa3f72/ontologies/multidim_space_dim/owl/dim_prime_linear.all.owl"
+  },
+  {
+    "key": "oc-92kyc562",
+    "former_id": "vehicle-parts-ontology-vp",
+    "ontology_iri": "https://spec.edmcouncil.org/auto/ontology/VC/VehicleParts/",
+    "submit_first": "https://spec.edmcouncil.org/auto/ontology/VC/VehicleParts/",
+    "submit_second": null
+  },
+  {
+    "key": "oc-956vcf53",
+    "former_id": "ordnancesurvey-geometry",
+    "ontology_iri": "http://data.ordnancesurvey.co.uk/ontology/geometry/",
+    "submit_first": "http://data.ordnancesurvey.co.uk/ontology/geometry/",
+    "submit_second": null
+  },
+  {
+    "key": "oc-98x5p495",
+    "former_id": "colore-pseudo-complemented-distributive-lattice",
+    "ontology_iri": "http://colore.oor.net/lattices/pseudo_complemented_distributive_lattice.owl",
+    "submit_first": "http://colore.oor.net/lattices/pseudo_complemented_distributive_lattice.owl",
+    "submit_second": "https://raw.githubusercontent.com/gruninger/colore/82f6b3fb3211250656ccdaaa07d944679afa3f72/ontologies/lattices/owl/pseudo_complemented_distributive_lattice.owl"
+  },
+  {
+    "key": "oc-9cf54t56",
+    "former_id": "colore-complement",
+    "ontology_iri": "http://colore.oor.net/lattices/definitions/complement.owl",
+    "submit_first": "http://colore.oor.net/lattices/definitions/complement.owl",
+    "submit_second": "https://raw.githubusercontent.com/gruninger/colore/82f6b3fb3211250656ccdaaa07d944679afa3f72/ontologies/lattices/owl/complement.owl"
+  },
+  {
+    "key": "oc-9ex1a053",
+    "former_id": "colore-codi-all-theorems",
+    "ontology_iri": "http://colore.oor.net/multidim_space_codi/codi_all_theorems.owl",
+    "submit_first": "http://colore.oor.net/multidim_space_codi/codi_all_theorems.owl",
+    "submit_second": "https://raw.githubusercontent.com/gruninger/colore/82f6b3fb3211250656ccdaaa07d944679afa3f72/ontologies/multidim_space_codi/owl/codi_all_theorems.all.owl"
+  },
+  {
+    "key": "oc-9j13d670",
+    "former_id": "cco-time",
+    "ontology_iri": "https://www.commoncoreontologies.org/TimeOntology",
+    "submit_first": "https://www.commoncoreontologies.org/TimeOntology",
+    "submit_second": "https://raw.githubusercontent.com/CommonCoreOntology/CommonCoreOntologies/0bc7d33e1bc09fd4693366119ab4e03cb0340042/src/cco-modules/TimeOntology.ttl"
+  },
+  {
+    "key": "oc-9nck2g14",
+    "former_id": "cybersecurity-ontology",
+    "ontology_iri": null,
+    "submit_first": null,
+    "submit_second": "https://www.osti.gov/servlets/purl/1432219"
+  },
+  {
+    "key": "oc-9p4wfq38",
+    "former_id": "colore-leq",
+    "ontology_iri": "http://colore.oor.net/lattices/definitions/leq.owl",
+    "submit_first": "http://colore.oor.net/lattices/definitions/leq.owl",
+    "submit_second": "https://raw.githubusercontent.com/gruninger/colore/82f6b3fb3211250656ccdaaa07d944679afa3f72/ontologies/lattices/owl/leq.owl"
+  },
+  {
+    "key": "oc-9wnmq572",
+    "former_id": "isid-personlink",
+    "ontology_iri": "http://cedric.cnam.fr/isid/ontologies/PersonLink.owl#",
+    "submit_first": "http://cedric.cnam.fr/isid/ontologies/PersonLink.owl#",
+    "submit_second": null
+  },
+  {
+    "key": "oc-9yynba42",
+    "former_id": "colore-ortho-modular-lattice",
+    "ontology_iri": "http://colore.oor.net/lattices/ortho_modular_lattice.owl",
+    "submit_first": "http://colore.oor.net/lattices/ortho_modular_lattice.owl",
+    "submit_second": "https://raw.githubusercontent.com/gruninger/colore/82f6b3fb3211250656ccdaaa07d944679afa3f72/ontologies/lattices/owl/ortho_modular_lattice.owl"
+  },
+  {
+    "key": "oc-a8ctty72",
+    "former_id": "colore-psl-atomic",
+    "ontology_iri": "http://colore.oor.net/psl_atomic/owl/psl_atomic.owl",
+    "submit_first": "http://colore.oor.net/psl_atomic/owl/psl_atomic.owl",
+    "submit_second": "https://raw.githubusercontent.com/gruninger/colore/82f6b3fb3211250656ccdaaa07d944679afa3f72/ontologies/psl_atomic/owl/psl_atomic.owl"
+  },
+  {
+    "key": "oc-ab8gze20",
+    "former_id": "cinelab-ld",
+    "ontology_iri": "http://advene.org/ns/cinelab/ld",
+    "submit_first": "http://advene.org/ns/cinelab/ld",
+    "submit_second": null
+  },
+  {
+    "key": "oc-ac0p3q95",
+    "former_id": "gndo",
+    "ontology_iri": "http://d-nb.info/standards/elementset/gnd#",
+    "submit_first": "http://d-nb.info/standards/elementset/gnd#",
+    "submit_second": null
+  },
+  {
+    "key": "oc-adtpbg55",
+    "former_id": "bblfish-atom-owl",
+    "ontology_iri": "http://bblfish.net/work/atom-owl/2006-06-06/",
+    "submit_first": "http://bblfish.net/work/atom-owl/2006-06-06/",
+    "submit_second": null
+  },
+  {
+    "key": "oc-ak8bjy43",
+    "former_id": "colore-rt-minus-ec",
+    "ontology_iri": "http://colore.oor.net/mereotopology/rt_minus_ec.owl",
+    "submit_first": "http://colore.oor.net/mereotopology/rt_minus_ec.owl",
+    "submit_second": "https://raw.githubusercontent.com/gruninger/colore/82f6b3fb3211250656ccdaaa07d944679afa3f72/ontologies/mereotopology/owl/rt_minus_ec.owl"
+  },
+  {
+    "key": "oc-amfvzr73",
+    "former_id": "bido",
+    "ontology_iri": "http://purl.obolibrary.org/obo/bido.owl",
+    "submit_first": "http://purl.obolibrary.org/obo/bido.owl",
+    "submit_second": null
+  },
+  {
+    "key": "oc-an78qz53",
+    "former_id": "lirmm-oan",
+    "ontology_iri": "http://data.lirmm.fr/ontologies/oan",
+    "submit_first": "http://data.lirmm.fr/ontologies/oan",
+    "submit_second": null
+  },
+  {
+    "key": "oc-ar3a0305",
+    "former_id": "iso19108-temporal",
+    "ontology_iri": "http://def.seegrid.csiro.au/isotc211/iso19108/2002/temporal",
+    "submit_first": "http://def.seegrid.csiro.au/isotc211/iso19108/2002/temporal",
+    "submit_second": null
+  },
+  {
+    "key": "oc-ate19e57",
+    "former_id": "ino",
+    "ontology_iri": "http://purl.obolibrary.org/obo/ino.owl",
+    "submit_first": "http://purl.obolibrary.org/obo/ino.owl",
+    "submit_second": null
+  },
+  {
+    "key": "oc-b864pz13",
+    "former_id": "httpdataarchiveshubacukdef",
+    "ontology_iri": null,
+    "submit_first": null,
+    "submit_second": null
+  },
+  {
+    "key": "oc-ba1pza64",
+    "former_id": "sample-pizza-ontology",
+    "ontology_iri": "http://www.co-ode.org/ontologies/pizza/pizza.owl",
+    "submit_first": "http://www.co-ode.org/ontologies/pizza/pizza.owl",
+    "submit_second": null
+  },
+  {
+    "key": "oc-bf000088",
+    "former_id": "bfo",
+    "ontology_iri": "http://purl.obolibrary.org/obo/bfo.owl",
+    "submit_first": "http://purl.obolibrary.org/obo/bfo.owl",
+    "submit_second": "http://purl.obolibrary.org/obo/bfo/2020/bfo-core.owl"
+  },
+  {
+    "key": "oc-bps2cz34",
+    "former_id": "gfo",
+    "ontology_iri": null,
+    "submit_first": null,
+    "submit_second": "https://www.onto-med.de/en/theory/gfo/"
+  },
+  {
+    "key": "oc-bpv6xm29",
+    "former_id": "colore-boolean-p-ortho-lattice",
+    "ontology_iri": "http://colore.oor.net/lattices/boolean_p_ortho_lattice.owl",
+    "submit_first": "http://colore.oor.net/lattices/boolean_p_ortho_lattice.owl",
+    "submit_second": "https://raw.githubusercontent.com/gruninger/colore/82f6b3fb3211250656ccdaaa07d944679afa3f72/ontologies/lattices/owl/boolean_p_ortho_lattice.owl"
+  },
+  {
+    "key": "oc-bpvw0p19",
+    "former_id": "colore-dual-stone-lattice",
+    "ontology_iri": "http://colore.oor.net/lattices/dual_stone_lattice.owl",
+    "submit_first": "http://colore.oor.net/lattices/dual_stone_lattice.owl",
+    "submit_second": "https://raw.githubusercontent.com/gruninger/colore/82f6b3fb3211250656ccdaaa07d944679afa3f72/ontologies/lattices/owl/dual_stone_lattice.owl"
+  },
+  {
+    "key": "oc-bpzqv750",
+    "former_id": "colore-lattice",
+    "ontology_iri": "http://colore.oor.net/lattices/lattice.owl",
+    "submit_first": "http://colore.oor.net/lattices/lattice.owl",
+    "submit_second": "https://raw.githubusercontent.com/gruninger/colore/82f6b3fb3211250656ccdaaa07d944679afa3f72/ontologies/lattices/owl/lattice.owl"
+  },
+  {
+    "key": "oc-brpmfe78",
+    "former_id": "colore-rcc-rbca",
+    "ontology_iri": "http://colore.oor.net/mereotopology/rcc_rbca.owl",
+    "submit_first": "http://colore.oor.net/mereotopology/rcc_rbca.owl",
+    "submit_second": "https://raw.githubusercontent.com/gruninger/colore/82f6b3fb3211250656ccdaaa07d944679afa3f72/ontologies/mereotopology/owl/rcc_rbca.owl"
+  },
+  {
+    "key": "oc-c09wxr54",
+    "former_id": "colore-p-ortho-lattice",
+    "ontology_iri": "http://colore.oor.net/lattices/p_ortho_lattice.owl",
+    "submit_first": "http://colore.oor.net/lattices/p_ortho_lattice.owl",
+    "submit_second": "https://raw.githubusercontent.com/gruninger/colore/82f6b3fb3211250656ccdaaa07d944679afa3f72/ontologies/lattices/owl/p_ortho_lattice.owl"
+  },
+  {
+    "key": "oc-c2yd3427",
+    "former_id": "cdec-shoah",
+    "ontology_iri": "http://dati.cdec.it/lod/shoah/",
+    "submit_first": "http://dati.cdec.it/lod/shoah/",
+    "submit_second": null
+  },
+  {
+    "key": "oc-c4hc7s71",
+    "former_id": "ign-geofla",
+    "ontology_iri": "http://data.ign.fr/def/geofla",
+    "submit_first": "http://data.ign.fr/def/geofla",
+    "submit_second": null
+  },
+  {
+    "key": "oc-cb67k442",
+    "former_id": "cco-artifact",
+    "ontology_iri": "https://www.commoncoreontologies.org/ArtifactOntology",
+    "submit_first": "https://www.commoncoreontologies.org/ArtifactOntology",
+    "submit_second": "https://raw.githubusercontent.com/CommonCoreOntology/CommonCoreOntologies/0bc7d33e1bc09fd4693366119ab4e03cb0340042/src/cco-modules/ArtifactOntology.ttl"
+  },
+  {
+    "key": "oc-cr8yc560",
+    "former_id": "doid",
+    "ontology_iri": "http://purl.obolibrary.org/obo/doid.owl",
+    "submit_first": "http://purl.obolibrary.org/obo/doid.owl",
+    "submit_second": null
+  },
+  {
+    "key": "oc-cv964y82",
+    "former_id": "colore-complemented-lattice",
+    "ontology_iri": "http://colore.oor.net/lattices/complemented_lattice.owl",
+    "submit_first": "http://colore.oor.net/lattices/complemented_lattice.owl",
+    "submit_second": "https://raw.githubusercontent.com/gruninger/colore/82f6b3fb3211250656ccdaaa07d944679afa3f72/ontologies/lattices/owl/complemented_lattice.owl"
+  },
+  {
+    "key": "oc-cw3c2893",
+    "former_id": "frbrer",
+    "ontology_iri": null,
+    "submit_first": "http://iflastandards.info/ns/fr/frbr/frbrer/frbrer.rdf",
+    "submit_second": "http://iflastandards.info/ns/fr/frbr/frbrer/"
+  },
+  {
+    "key": "oc-cy3p6211",
+    "former_id": "cco-geospatial",
+    "ontology_iri": "https://www.commoncoreontologies.org/GeospatialOntology",
+    "submit_first": "https://www.commoncoreontologies.org/GeospatialOntology",
+    "submit_second": "https://raw.githubusercontent.com/CommonCoreOntology/CommonCoreOntologies/0bc7d33e1bc09fd4693366119ab4e03cb0340042/src/cco-modules/GeospatialOntology.ttl"
+  },
+  {
+    "key": "oc-dd5w1t61",
+    "former_id": "colore-rcc-strict",
+    "ontology_iri": "http://colore.oor.net/mereotopology/rcc_strict.owl",
+    "submit_first": "http://colore.oor.net/mereotopology/rcc_strict.owl",
+    "submit_second": "https://raw.githubusercontent.com/gruninger/colore/82f6b3fb3211250656ccdaaa07d944679afa3f72/ontologies/mereotopology/owl/rcc_strict.owl"
+  },
+  {
+    "key": "oc-dprsn636",
+    "former_id": "colore-join-semilattice",
+    "ontology_iri": "http://colore.oor.net/lattices/join_semilattice.owl",
+    "submit_first": "http://colore.oor.net/lattices/join_semilattice.owl",
+    "submit_second": "https://raw.githubusercontent.com/gruninger/colore/82f6b3fb3211250656ccdaaa07d944679afa3f72/ontologies/lattices/owl/join_semilattice.owl"
+  },
+  {
+    "key": "oc-dv3xrp59",
+    "former_id": "colore-voids-full",
+    "ontology_iri": "http://colore.oor.net/multidim_space_voids/voids_full.owl",
+    "submit_first": "http://colore.oor.net/multidim_space_voids/voids_full.owl",
+    "submit_second": "https://raw.githubusercontent.com/gruninger/colore/82f6b3fb3211250656ccdaaa07d944679afa3f72/ontologies/multidim_space_voids/owl/voids_full.all.owl"
+  },
+  {
+    "key": "oc-dxz45d64",
+    "former_id": "yamato20210808-miz",
+    "ontology_iri": null,
+    "submit_first": null,
+    "submit_second": null
+  },
+  {
+    "key": "oc-e7qb1r27",
+    "former_id": "colore-rt-full-eq",
+    "ontology_iri": "http://colore.oor.net/mereotopology/rt_full_eq.owl",
+    "submit_first": "http://colore.oor.net/mereotopology/rt_full_eq.owl",
+    "submit_second": "https://raw.githubusercontent.com/gruninger/colore/82f6b3fb3211250656ccdaaa07d944679afa3f72/ontologies/mereotopology/owl/rt_full_eq.owl"
+  },
+  {
+    "key": "oc-edd8zt83",
+    "former_id": "time-ontology-in-owl",
+    "ontology_iri": null,
+    "submit_first": null,
+    "submit_second": "https://www.w3.org/TR/owl-time/"
+  },
+  {
+    "key": "oc-edyvm803",
+    "former_id": "lirmm-food",
+    "ontology_iri": "http://data.lirmm.fr/ontologies/food",
+    "submit_first": "http://data.lirmm.fr/ontologies/food",
+    "submit_second": null
+  },
+  {
+    "key": "oc-eechkr02",
+    "former_id": "colore-boolean-lattice",
+    "ontology_iri": "http://colore.oor.net/lattices/boolean_lattice.owl",
+    "submit_first": "http://colore.oor.net/lattices/boolean_lattice.owl",
+    "submit_second": "https://raw.githubusercontent.com/gruninger/colore/82f6b3fb3211250656ccdaaa07d944679afa3f72/ontologies/lattices/owl/boolean_lattice.owl"
+  },
+  {
+    "key": "oc-f1a3zv77",
+    "former_id": "marinetlo-ontology",
+    "ontology_iri": "http://www.ics.forth.gr/isl/ontology/MarineTLO/",
+    "submit_first": "http://www.ics.forth.gr/isl/ontology/MarineTLO/",
+    "submit_second": null
+  },
+  {
+    "key": "oc-fdet1w04",
+    "former_id": "lirmm-passim",
+    "ontology_iri": "http://data.lirmm.fr/ontologies/passim",
+    "submit_first": "http://data.lirmm.fr/ontologies/passim",
+    "submit_second": null
+  },
+  {
+    "key": "oc-fja9e318",
+    "former_id": "colore-p-algebra",
+    "ontology_iri": "http://colore.oor.net/lattices/p_algebra.owl",
+    "submit_first": "http://colore.oor.net/lattices/p_algebra.owl",
+    "submit_second": "https://raw.githubusercontent.com/gruninger/colore/82f6b3fb3211250656ccdaaa07d944679afa3f72/ontologies/lattices/owl/p_algebra.owl"
+  },
+  {
+    "key": "oc-fm99n235",
+    "former_id": "colore-codi",
+    "ontology_iri": "http://colore.oor.net/multidim_space_codi/codi.owl",
+    "submit_first": "http://colore.oor.net/multidim_space_codi/codi.owl",
+    "submit_second": "https://raw.githubusercontent.com/gruninger/colore/82f6b3fb3211250656ccdaaa07d944679afa3f72/ontologies/multidim_space_codi/owl/codi.owl"
+  },
+  {
+    "key": "oc-g10h2k83",
+    "former_id": "colore-distributive-lattice",
+    "ontology_iri": "http://colore.oor.net/lattices/distributive_lattice.owl",
+    "submit_first": "http://colore.oor.net/lattices/distributive_lattice.owl",
+    "submit_second": "https://raw.githubusercontent.com/gruninger/colore/82f6b3fb3211250656ccdaaa07d944679afa3f72/ontologies/lattices/owl/distributive_lattice.owl"
+  },
+  {
+    "key": "oc-g2wp2048",
+    "former_id": "ordnancesurvey-50kgazetteer",
+    "ontology_iri": "http://data.ordnancesurvey.co.uk/ontology/50kGazetteer/",
+    "submit_first": "http://data.ordnancesurvey.co.uk/ontology/50kGazetteer/",
+    "submit_second": null
+  },
+  {
+    "key": "oc-gdk4dd21",
+    "former_id": "colore-semicomplemented-lattice",
+    "ontology_iri": "http://colore.oor.net/lattices/semicomplemented_lattice.owl",
+    "submit_first": "http://colore.oor.net/lattices/semicomplemented_lattice.owl",
+    "submit_second": "https://raw.githubusercontent.com/gruninger/colore/82f6b3fb3211250656ccdaaa07d944679afa3f72/ontologies/lattices/owl/semicomplemented_lattice.owl"
+  },
+  {
+    "key": "oc-gpr4pk23",
+    "former_id": "prov",
+    "ontology_iri": "http://www.w3.org/ns/prov-o#",
+    "submit_first": "http://www.w3.org/ns/prov-o#",
+    "submit_second": null
+  },
+  {
+    "key": "oc-gs1nf582",
+    "former_id": "iso19107-geometry",
+    "ontology_iri": "http://def.seegrid.csiro.au/isotc211/iso19107/2003/geometry",
+    "submit_first": "http://def.seegrid.csiro.au/isotc211/iso19107/2003/geometry",
+    "submit_second": null
+  },
+  {
+    "key": "oc-gydwtq45",
+    "former_id": "colore-rt-0",
+    "ontology_iri": "http://colore.oor.net/mereotopology/rt_0.owl",
+    "submit_first": "http://colore.oor.net/mereotopology/rt_0.owl",
+    "submit_second": "https://raw.githubusercontent.com/gruninger/colore/82f6b3fb3211250656ccdaaa07d944679afa3f72/ontologies/mereotopology/owl/rt_0.owl"
+  },
+  {
+    "key": "oc-h3qg4y68",
+    "former_id": "iso19150-basic",
+    "ontology_iri": "http://def.seegrid.csiro.au/isotc211/iso19150/-2/2012/basic",
+    "submit_first": "http://def.seegrid.csiro.au/isotc211/iso19150/-2/2012/basic",
+    "submit_second": null
+  },
+  {
+    "key": "oc-h69whn70",
+    "former_id": "iso19156-observation",
+    "ontology_iri": "http://def.seegrid.csiro.au/isotc211/iso19156/2011/observation",
+    "submit_first": "http://def.seegrid.csiro.au/isotc211/iso19156/2011/observation",
+    "submit_second": null
+  },
+  {
+    "key": "oc-hf46j259",
+    "former_id": "colore-uni-complemented-lattice",
+    "ontology_iri": "http://colore.oor.net/lattices/uni_complemented_lattice.owl",
+    "submit_first": "http://colore.oor.net/lattices/uni_complemented_lattice.owl",
+    "submit_second": "https://raw.githubusercontent.com/gruninger/colore/82f6b3fb3211250656ccdaaa07d944679afa3f72/ontologies/lattices/owl/uni_complemented_lattice.owl"
+  },
+  {
+    "key": "oc-hgdkkv93",
+    "former_id": "colore-modular-ortholattice",
+    "ontology_iri": "http://colore.oor.net/lattices/modular_ortholattice.owl",
+    "submit_first": "http://colore.oor.net/lattices/modular_ortholattice.owl",
+    "submit_second": "https://raw.githubusercontent.com/gruninger/colore/82f6b3fb3211250656ccdaaa07d944679afa3f72/ontologies/lattices/owl/modular_ortholattice.owl"
+  },
+  {
+    "key": "oc-hgf76370",
+    "former_id": "iso19109-feature",
+    "ontology_iri": "http://def.seegrid.csiro.au/isotc211/iso19109/2005/feature",
+    "submit_first": "http://def.seegrid.csiro.au/isotc211/iso19109/2005/feature",
+    "submit_second": null
+  },
+  {
+    "key": "oc-hnmm5189",
+    "former_id": "cob",
+    "ontology_iri": "http://purl.obolibrary.org/obo/cob.owl",
+    "submit_first": "http://purl.obolibrary.org/obo/cob.owl",
+    "submit_second": null
+  },
+  {
+    "key": "oc-hrr5zc55",
+    "former_id": "colore-rt-0-full",
+    "ontology_iri": "http://colore.oor.net/mereotopology/rt_0_full.owl",
+    "submit_first": "http://colore.oor.net/mereotopology/rt_0_full.owl",
+    "submit_second": "https://raw.githubusercontent.com/gruninger/colore/82f6b3fb3211250656ccdaaa07d944679afa3f72/ontologies/mereotopology/owl/rt_0_full.owl"
+  },
+  {
+    "key": "oc-hvj5pm32",
+    "former_id": "iso19156-sampling",
+    "ontology_iri": "http://def.seegrid.csiro.au/isotc211/iso19156/2011/sampling",
+    "submit_first": "http://def.seegrid.csiro.au/isotc211/iso19156/2011/sampling",
+    "submit_second": null
+  },
+  {
+    "key": "oc-hx290p08",
+    "former_id": "cco-units-of-measure",
+    "ontology_iri": "https://www.commoncoreontologies.org/UnitsOfMeasureOntology",
+    "submit_first": "https://www.commoncoreontologies.org/UnitsOfMeasureOntology",
+    "submit_second": "https://raw.githubusercontent.com/CommonCoreOntology/CommonCoreOntologies/0bc7d33e1bc09fd4693366119ab4e03cb0340042/src/cco-modules/UnitsOfMeasureOntology.ttl"
+  },
+  {
+    "key": "oc-hzs8q010",
+    "former_id": "computerscienceontology-3-5",
+    "ontology_iri": null,
+    "submit_first": null,
+    "submit_second": null
+  },
+  {
+    "key": "oc-j28f0m52",
+    "former_id": "colore-rt-minus-stonian-p-ortholattice",
+    "ontology_iri": "http://colore.oor.net/mereotopology/rt_minus_stonian_p_ortholattice.owl",
+    "submit_first": "http://colore.oor.net/mereotopology/rt_minus_stonian_p_ortholattice.owl",
+    "submit_second": "https://raw.githubusercontent.com/gruninger/colore/82f6b3fb3211250656ccdaaa07d944679afa3f72/ontologies/mereotopology/owl/rt_minus_stonian_p_ortholattice.owl"
+  },
+  {
+    "key": "oc-jb8g9670",
+    "former_id": "argo",
+    "ontology_iri": "http://www.github/argO/argumentsontology",
+    "submit_first": "http://www.github/argO/argumentsontology",
+    "submit_second": null
+  },
+  {
+    "key": "oc-jbmte867",
+    "former_id": "colore-simple-curve-segment",
+    "ontology_iri": "http://colore.oor.net/multidim_space_codib/definitions/simple_curve_segment.owl",
+    "submit_first": "http://colore.oor.net/multidim_space_codib/definitions/simple_curve_segment.owl",
+    "submit_second": "https://raw.githubusercontent.com/gruninger/colore/82f6b3fb3211250656ccdaaa07d944679afa3f72/ontologies/multidim_space_codib/owl/simple_curve_segment.all.owl"
+  },
+  {
+    "key": "oc-jdm1rz45",
+    "former_id": "colore-connection",
+    "ontology_iri": "http://colore.oor.net/mereotopology/connection.owl",
+    "submit_first": "http://colore.oor.net/mereotopology/connection.owl",
+    "submit_second": "https://raw.githubusercontent.com/gruninger/colore/82f6b3fb3211250656ccdaaa07d944679afa3f72/ontologies/mereotopology/owl/connection.owl"
+  },
+  {
+    "key": "oc-jssps186",
+    "former_id": "colore-occupies",
+    "ontology_iri": "http://colore.oor.net/occupy/owl/occupies.owl",
+    "submit_first": "http://colore.oor.net/occupy/owl/occupies.owl",
+    "submit_second": "https://raw.githubusercontent.com/gruninger/colore/82f6b3fb3211250656ccdaaa07d944679afa3f72/ontologies/occupy/owl/occupies.owl"
+  },
+  {
+    "key": "oc-jzbrzh20",
+    "former_id": "d-nb-agrelon",
+    "ontology_iri": "http://d-nb.info/standards/elementset/agrelon#",
+    "submit_first": "http://d-nb.info/standards/elementset/agrelon#",
+    "submit_second": null
+  },
+  {
+    "key": "oc-k0pd4d35",
+    "former_id": "colore-sfc-fol-geometry-collection",
+    "ontology_iri": "http://colore.oor.net/simple_features/sfc_fol/sfc_fol_geometry_collection.owl",
+    "submit_first": "http://colore.oor.net/simple_features/sfc_fol/sfc_fol_geometry_collection.owl",
+    "submit_second": "https://raw.githubusercontent.com/gruninger/colore/82f6b3fb3211250656ccdaaa07d944679afa3f72/ontologies/simple_features/owl/sfc_fol_geometry_collection.all.owl"
+  },
+  {
+    "key": "oc-k1sp0f69",
+    "former_id": "colore-ortho-lattice",
+    "ontology_iri": "http://colore.oor.net/lattices/ortho_lattice.owl",
+    "submit_first": "http://colore.oor.net/lattices/ortho_lattice.owl",
+    "submit_second": "https://raw.githubusercontent.com/gruninger/colore/82f6b3fb3211250656ccdaaa07d944679afa3f72/ontologies/lattices/owl/ortho_lattice.owl"
+  },
+  {
+    "key": "oc-kf7kpw90",
+    "former_id": "colore-weak-complemented-lattice",
+    "ontology_iri": "http://colore.oor.net/lattices/weak_complemented_lattice.owl",
+    "submit_first": "http://colore.oor.net/lattices/weak_complemented_lattice.owl",
+    "submit_second": "https://raw.githubusercontent.com/gruninger/colore/82f6b3fb3211250656ccdaaa07d944679afa3f72/ontologies/lattices/owl/weak_complemented_lattice.owl"
+  },
+  {
+    "key": "oc-kfbzv391",
+    "former_id": "gufo",
+    "ontology_iri": "http://purl.org/nemo/gufo#",
+    "submit_first": "http://purl.org/nemo/gufo#",
+    "submit_second": null
+  },
+  {
+    "key": "oc-krxc0663",
+    "former_id": "ign-topo",
+    "ontology_iri": "http://data.ign.fr/def/topo#",
+    "submit_first": "http://data.ign.fr/def/topo#",
+    "submit_second": null
+  },
+  {
+    "key": "oc-m38r7983",
+    "former_id": "gov-ontology",
+    "ontology_iri": "http://gov.genealogy.net/ontology.owl",
+    "submit_first": "http://gov.genealogy.net/ontology.owl",
+    "submit_second": null
+  },
+  {
+    "key": "oc-mb09n911",
+    "former_id": "opendiscoveryspace-lom-ontology-ods",
+    "ontology_iri": "http://data.opendiscoveryspace.eu/lom_ontology_ods.owl#",
+    "submit_first": "http://data.opendiscoveryspace.eu/lom_ontology_ods.owl#",
+    "submit_second": null
+  },
+  {
+    "key": "oc-mg1bx074",
+    "former_id": "ordnancesurvey-admingeo",
+    "ontology_iri": "http://data.ordnancesurvey.co.uk/ontology/admingeo/",
+    "submit_first": "http://data.ordnancesurvey.co.uk/ontology/admingeo/",
+    "submit_second": null
+  },
+  {
+    "key": "oc-mpj8b576",
+    "former_id": "colore-fount",
+    "ontology_iri": "http://colore.oor.net/fount/owl/fount.owl",
+    "submit_first": "http://colore.oor.net/fount/owl/fount.owl",
+    "submit_second": "https://raw.githubusercontent.com/gruninger/colore/82f6b3fb3211250656ccdaaa07d944679afa3f72/ontologies/fount/owl/fount.owl"
+  },
+  {
+    "key": "oc-mvwz6f63",
+    "former_id": "emilia-romagna-eac-cpf",
+    "ontology_iri": "http://archivi.ibc.regione.emilia-romagna.it/ontology/eac-cpf/eac-cpf.rdf",
+    "submit_first": "http://archivi.ibc.regione.emilia-romagna.it/ontology/eac-cpf/eac-cpf.rdf",
+    "submit_second": null
+  },
+  {
+    "key": "oc-mws0t605",
+    "former_id": "colore-rcc-basic-strict",
+    "ontology_iri": "http://colore.oor.net/mereotopology/rcc_basic_strict.owl",
+    "submit_first": "http://colore.oor.net/mereotopology/rcc_basic_strict.owl",
+    "submit_second": "https://raw.githubusercontent.com/gruninger/colore/82f6b3fb3211250656ccdaaa07d944679afa3f72/ontologies/mereotopology/owl/rcc_basic_strict.owl"
+  },
+  {
+    "key": "oc-n1cw7981",
+    "former_id": "colore-ortho-complemented-lattice-meet-join",
+    "ontology_iri": "http://colore.oor.net/lattices/ortho_complemented_lattice_meet_join.owl",
+    "submit_first": "http://colore.oor.net/lattices/ortho_complemented_lattice_meet_join.owl",
+    "submit_second": "https://raw.githubusercontent.com/gruninger/colore/82f6b3fb3211250656ccdaaa07d944679afa3f72/ontologies/lattices/owl/ortho_complemented_lattice_meet_join.owl"
+  },
+  {
+    "key": "oc-n7gvzx24",
+    "former_id": "httpdatatotlnetgame",
+    "ontology_iri": null,
+    "submit_first": null,
+    "submit_second": null
+  },
+  {
+    "key": "oc-najemh75",
+    "former_id": "ordnancesurvey-spatialrelations",
+    "ontology_iri": "http://data.ordnancesurvey.co.uk/ontology/spatialrelations/",
+    "submit_first": "http://data.ordnancesurvey.co.uk/ontology/spatialrelations/",
+    "submit_second": null
+  },
+  {
+    "key": "oc-napekm87",
+    "former_id": "colore-codi-down",
+    "ontology_iri": "http://colore.oor.net/multidim_space_codi/codi_down.owl",
+    "submit_first": "http://colore.oor.net/multidim_space_codi/codi_down.owl",
+    "submit_second": "https://raw.githubusercontent.com/gruninger/colore/82f6b3fb3211250656ccdaaa07d944679afa3f72/ontologies/multidim_space_codi/owl/codi_down.all.owl"
+  },
+  {
+    "key": "oc-npr2hr66",
+    "former_id": "colore-fullphyscont-full",
+    "ontology_iri": "http://colore.oor.net/multidim_space_physcont/fullphyscont_full.owl",
+    "submit_first": "http://colore.oor.net/multidim_space_physcont/fullphyscont_full.owl",
+    "submit_second": "https://raw.githubusercontent.com/gruninger/colore/82f6b3fb3211250656ccdaaa07d944679afa3f72/ontologies/multidim_space_physcont/owl/fullphyscont_full.all.owl"
+  },
+  {
+    "key": "oc-paqy1022",
+    "former_id": "foaf",
+    "ontology_iri": "http://xmlns.com/foaf/0.1/",
+    "submit_first": "http://xmlns.com/foaf/0.1/",
+    "submit_second": "http://xmlns.com/foaf/spec/"
+  },
+  {
+    "key": "oc-pb4vs652",
+    "former_id": "ro",
+    "ontology_iri": "http://purl.obolibrary.org/obo/ro.owl",
+    "submit_first": "http://purl.obolibrary.org/obo/ro.owl",
+    "submit_second": null
+  },
+  {
+    "key": "oc-pdgats64",
+    "former_id": "colore-psl-subactivity",
+    "ontology_iri": "http://colore.oor.net/psl_subactivity/owl/psl_subactivity.owl",
+    "submit_first": "http://colore.oor.net/psl_subactivity/owl/psl_subactivity.owl",
+    "submit_second": "https://raw.githubusercontent.com/gruninger/colore/82f6b3fb3211250656ccdaaa07d944679afa3f72/ontologies/psl_subactivity/owl/psl_subactivity.owl"
+  },
+  {
+    "key": "oc-ppbkt286",
+    "former_id": "colore-rcc",
+    "ontology_iri": "http://colore.oor.net/mereotopology/rcc.owl",
+    "submit_first": "http://colore.oor.net/mereotopology/rcc.owl",
+    "submit_second": "https://raw.githubusercontent.com/gruninger/colore/82f6b3fb3211250656ccdaaa07d944679afa3f72/ontologies/mereotopology/owl/rcc.owl"
+  },
+  {
+    "key": "oc-pxzx0m19",
+    "former_id": "gist-core",
+    "ontology_iri": "https://w3id.org/semanticarts/ontology/gistCore",
+    "submit_first": "https://w3id.org/semanticarts/ontology/gistCore",
+    "submit_second": null
+  },
+  {
+    "key": "oc-pzz9kn38",
+    "former_id": "colore-tupper",
+    "ontology_iri": "http://colore.oor.net/tupper/owl/tupper.owl",
+    "submit_first": "http://colore.oor.net/tupper/owl/tupper.owl",
+    "submit_second": "https://raw.githubusercontent.com/gruninger/colore/82f6b3fb3211250656ccdaaa07d944679afa3f72/ontologies/tupper/owl/tupper.owl"
+  },
+  {
+    "key": "oc-q035wg53",
+    "former_id": "d3fend",
+    "ontology_iri": "http://d3fend.mitre.org/ontologies/d3fend.owl",
+    "submit_first": "http://d3fend.mitre.org/ontologies/d3fend.owl",
+    "submit_second": null
+  },
+  {
+    "key": "oc-qbdhv535",
+    "former_id": "om-om-lite",
+    "ontology_iri": "http://def.seegrid.csiro.au/ontology/om/om-lite",
+    "submit_first": "http://def.seegrid.csiro.au/ontology/om/om-lite",
+    "submit_second": null
+  },
+  {
+    "key": "oc-qbp7fz14",
+    "former_id": "colore-mapsee",
+    "ontology_iri": "http://colore.oor.net/mapsee/mapsee.owl",
+    "submit_first": "http://colore.oor.net/mapsee/mapsee.owl",
+    "submit_second": "https://raw.githubusercontent.com/gruninger/colore/82f6b3fb3211250656ccdaaa07d944679afa3f72/ontologies/mapsee/owl/mapsee.owl"
+  },
+  {
+    "key": "oc-qfnhyt44",
+    "former_id": "colore-section-semicomplemented-lattice",
+    "ontology_iri": "http://colore.oor.net/lattices/section_semicomplemented_lattice.owl",
+    "submit_first": "http://colore.oor.net/lattices/section_semicomplemented_lattice.owl",
+    "submit_second": "https://raw.githubusercontent.com/gruninger/colore/82f6b3fb3211250656ccdaaa07d944679afa3f72/ontologies/lattices/owl/section_semicomplemented_lattice.owl"
+  },
+  {
+    "key": "oc-qhe0e312",
+    "former_id": "colore-meetcomplement",
+    "ontology_iri": "http://colore.oor.net/lattices/definitions/meetcomplement.owl",
+    "submit_first": "http://colore.oor.net/lattices/definitions/meetcomplement.owl",
+    "submit_second": "https://raw.githubusercontent.com/gruninger/colore/82f6b3fb3211250656ccdaaa07d944679afa3f72/ontologies/lattices/owl/meetcomplement.owl"
+  },
+  {
+    "key": "oc-qjcn5h22",
+    "former_id": "comicmeta-cbo",
+    "ontology_iri": "http://comicmeta.org/cbo/",
+    "submit_first": "http://comicmeta.org/cbo/",
+    "submit_second": null
+  },
+  {
+    "key": "oc-qk9vey04",
+    "former_id": "envo",
+    "ontology_iri": "http://purl.obolibrary.org/obo/envo.owl",
+    "submit_first": "http://purl.obolibrary.org/obo/envo.owl",
+    "submit_second": null
+  },
+  {
+    "key": "oc-qnqr5w43",
+    "former_id": "mf",
+    "ontology_iri": "http://purl.obolibrary.org/obo/MF.owl",
+    "submit_first": "http://purl.obolibrary.org/obo/MF.owl",
+    "submit_second": "http://purl.obolibrary.org/obo/mf.owl"
+  },
+  {
+    "key": "oc-qs9b4g95",
+    "former_id": "colore-joincomplement",
+    "ontology_iri": "http://colore.oor.net/lattices/definitions/joincomplement.owl",
+    "submit_first": "http://colore.oor.net/lattices/definitions/joincomplement.owl",
+    "submit_second": "https://raw.githubusercontent.com/gruninger/colore/82f6b3fb3211250656ccdaaa07d944679afa3f72/ontologies/lattices/owl/joincomplement.owl"
+  },
+  {
+    "key": "oc-qy468w28",
+    "former_id": "colore-rcc-basic-strict-nontrivial-2",
+    "ontology_iri": "http://colore.oor.net/mereotopology/consistency/rcc_basic_strict_nontrivial_2.owl",
+    "submit_first": "http://colore.oor.net/mereotopology/consistency/rcc_basic_strict_nontrivial_2.owl",
+    "submit_second": "https://raw.githubusercontent.com/gruninger/colore/82f6b3fb3211250656ccdaaa07d944679afa3f72/ontologies/mereotopology/owl/rcc_basic_strict_nontrivial_2.all.owl"
+  },
+  {
+    "key": "oc-r1a9bs18",
+    "former_id": "cco-facility",
+    "ontology_iri": "https://www.commoncoreontologies.org/FacilityOntology",
+    "submit_first": "https://www.commoncoreontologies.org/FacilityOntology",
+    "submit_second": "https://raw.githubusercontent.com/CommonCoreOntology/CommonCoreOntologies/0bc7d33e1bc09fd4693366119ab4e03cb0340042/src/cco-modules/FacilityOntology.ttl"
+  },
+  {
+    "key": "oc-r2hxfs52",
+    "former_id": "iof",
+    "ontology_iri": null,
+    "submit_first": null,
+    "submit_second": "https://github.com/iofoundry/Core"
+  },
+  {
+    "key": "oc-r56m3537",
+    "former_id": "cc",
+    "ontology_iri": null,
+    "submit_first": null,
+    "submit_second": "https://creativecommons.org/ns"
+  },
+  {
+    "key": "oc-rra8eb05",
+    "former_id": "colore-meet-semilattice",
+    "ontology_iri": "http://colore.oor.net/lattices/meet_semilattice.owl",
+    "submit_first": "http://colore.oor.net/lattices/meet_semilattice.owl",
+    "submit_second": "https://raw.githubusercontent.com/gruninger/colore/82f6b3fb3211250656ccdaaa07d944679afa3f72/ontologies/lattices/owl/meet_semilattice.owl"
+  },
+  {
+    "key": "oc-rrrxg110",
+    "former_id": "lirmm-vdpp",
+    "ontology_iri": "http://data.lirmm.fr/ontologies/vdpp",
+    "submit_first": "http://data.lirmm.fr/ontologies/vdpp",
+    "submit_second": null
+  },
+  {
+    "key": "oc-rvbg0474",
+    "former_id": "colore-rcc-basic-strict-nontrivial-4",
+    "ontology_iri": "http://colore.oor.net/mereotopology/consistency/rcc_basic_strict_nontrivial_4.owl",
+    "submit_first": "http://colore.oor.net/mereotopology/consistency/rcc_basic_strict_nontrivial_4.owl",
+    "submit_second": "https://raw.githubusercontent.com/gruninger/colore/82f6b3fb3211250656ccdaaa07d944679afa3f72/ontologies/mereotopology/owl/rcc_basic_strict_nontrivial_4.all.owl"
+  },
+  {
+    "key": "oc-sa7pbx07",
+    "former_id": "iso19115-extent",
+    "ontology_iri": "http://def.seegrid.csiro.au/isotc211/iso19115/2003/extent",
+    "submit_first": "http://def.seegrid.csiro.au/isotc211/iso19115/2003/extent",
+    "submit_second": null
+  },
+  {
+    "key": "oc-sczzd868",
+    "former_id": "colore-relative-complemented-lattice",
+    "ontology_iri": "http://colore.oor.net/lattices/relative_complemented_lattice.owl",
+    "submit_first": "http://colore.oor.net/lattices/relative_complemented_lattice.owl",
+    "submit_second": "https://raw.githubusercontent.com/gruninger/colore/82f6b3fb3211250656ccdaaa07d944679afa3f72/ontologies/lattices/owl/relative_complemented_lattice.owl"
+  },
+  {
+    "key": "oc-sky89s67",
+    "former_id": "dogont",
+    "ontology_iri": "http://elite.polito.it/ontologies/dogont.owl",
+    "submit_first": "http://elite.polito.it/ontologies/dogont.owl",
+    "submit_second": "http://elite.polito.it/ontologies/dogont"
+  },
+  {
+    "key": "oc-smw8bp49",
+    "former_id": "vehicle-sales-ontology",
+    "ontology_iri": "http://purl.org/vso/ns",
+    "submit_first": "http://purl.org/vso/ns",
+    "submit_second": null
+  },
+  {
+    "key": "oc-tav2tn07",
+    "former_id": "colore-sfc-fol",
+    "ontology_iri": "http://colore.oor.net/simple_features/sfc_fol.owl",
+    "submit_first": "http://colore.oor.net/simple_features/sfc_fol.owl",
+    "submit_second": "https://raw.githubusercontent.com/gruninger/colore/82f6b3fb3211250656ccdaaa07d944679afa3f72/ontologies/simple_features/owl/sfc_fol.all.owl"
+  },
+  {
+    "key": "oc-tsrhd590",
+    "former_id": "xbrl-ontology",
+    "ontology_iri": null,
+    "submit_first": null,
+    "submit_second": "https://specifications.xbrl.org/work-product-index-ontology.html"
+  },
+  {
+    "key": "oc-tvzrhs18",
+    "former_id": "apollo-sv",
+    "ontology_iri": "http://purl.obolibrary.org/obo/apollo_sv.owl",
+    "submit_first": "http://purl.obolibrary.org/obo/apollo_sv.owl",
+    "submit_second": null
+  },
+  {
+    "key": "oc-v4qsbp41",
+    "former_id": "sumo",
+    "ontology_iri": null,
+    "submit_first": null,
+    "submit_second": "https://www.adampease.org/OP/"
+  },
+  {
+    "key": "oc-v636kw53",
+    "former_id": "colore-psl-disc-state",
+    "ontology_iri": "http://colore.oor.net/psl_disc_state/owl/psl_disc_state.owl",
+    "submit_first": "http://colore.oor.net/psl_disc_state/owl/psl_disc_state.owl",
+    "submit_second": "https://raw.githubusercontent.com/gruninger/colore/82f6b3fb3211250656ccdaaa07d944679afa3f72/ontologies/psl_disc_state/owl/psl_disc_state.owl"
+  },
+  {
+    "key": "oc-v7rytt10",
+    "former_id": "lirmm-osp",
+    "ontology_iri": "http://data.lirmm.fr/ontologies/osp",
+    "submit_first": "http://data.lirmm.fr/ontologies/osp",
+    "submit_second": null
+  },
+  {
+    "key": "oc-v841ke50",
+    "former_id": "colore-stone-lattice",
+    "ontology_iri": "http://colore.oor.net/lattices/stone_lattice.owl",
+    "submit_first": "http://colore.oor.net/lattices/stone_lattice.owl",
+    "submit_second": "https://raw.githubusercontent.com/gruninger/colore/82f6b3fb3211250656ccdaaa07d944679afa3f72/ontologies/lattices/owl/stone_lattice.owl"
+  },
+  {
+    "key": "oc-vdvnp432",
+    "former_id": "colore-double-stone-lattice",
+    "ontology_iri": "http://colore.oor.net/lattices/double_stone_lattice.owl",
+    "submit_first": "http://colore.oor.net/lattices/double_stone_lattice.owl",
+    "submit_second": "https://raw.githubusercontent.com/gruninger/colore/82f6b3fb3211250656ccdaaa07d944679afa3f72/ontologies/lattices/owl/double_stone_lattice.owl"
+  },
+  {
+    "key": "oc-veeeq653",
+    "former_id": "upm-objectwithstates",
+    "ontology_iri": "http://delicias.dia.fi.upm.es/ontologies/ObjectWithStates.owl",
+    "submit_first": "http://delicias.dia.fi.upm.es/ontologies/ObjectWithStates.owl",
+    "submit_second": null
+  },
+  {
+    "key": "oc-vj09w058",
+    "former_id": "vehicle-core-ontology-vc",
+    "ontology_iri": "https://spec.edmcouncil.org/auto/ontology/VC/VehicleCore/",
+    "submit_first": "https://spec.edmcouncil.org/auto/ontology/VC/VehicleCore/",
+    "submit_second": null
+  },
+  {
+    "key": "oc-vq40xr19",
+    "former_id": "erlangen-crm",
+    "ontology_iri": "http://erlangen-crm.org/current/",
+    "submit_first": "http://erlangen-crm.org/current/",
+    "submit_second": null
+  },
+  {
+    "key": "oc-vxwa8705",
+    "former_id": "music-ontology",
+    "ontology_iri": "http://purl.org/ontology/mo/",
+    "submit_first": "http://purl.org/ontology/mo/",
+    "submit_second": "http://motools.sourceforge.net/doc/musicontology.rdfs"
+  },
+  {
+    "key": "oc-wdk4t630",
+    "former_id": "colore-codib-down",
+    "ontology_iri": "http://colore.oor.net/multidim_space_codib/codib_down.owl",
+    "submit_first": "http://colore.oor.net/multidim_space_codib/codib_down.owl",
+    "submit_second": "https://raw.githubusercontent.com/gruninger/colore/82f6b3fb3211250656ccdaaa07d944679afa3f72/ontologies/multidim_space_codib/owl/codib_down.all.owl"
+  },
+  {
+    "key": "oc-wgs9dk20",
+    "former_id": "colore-curve",
+    "ontology_iri": "http://colore.oor.net/multidim_space_codi/definitions/curve.owl",
+    "submit_first": "http://colore.oor.net/multidim_space_codi/definitions/curve.owl",
+    "submit_second": "https://raw.githubusercontent.com/gruninger/colore/82f6b3fb3211250656ccdaaa07d944679afa3f72/ontologies/multidim_space_codi/owl/curve.all.owl"
+  },
+  {
+    "key": "oc-wkd5dh69",
+    "former_id": "ordnancesurvey-postcode",
+    "ontology_iri": "http://data.ordnancesurvey.co.uk/ontology/postcode/",
+    "submit_first": "http://data.ordnancesurvey.co.uk/ontology/postcode/",
+    "submit_second": null
+  },
+  {
+    "key": "oc-ws310786",
+    "former_id": "fibo",
+    "ontology_iri": null,
+    "submit_first": null,
+    "submit_second": "https://spec.edmcouncil.org/fibo/"
+  },
+  {
+    "key": "oc-xb228v76",
+    "former_id": "colore-sfc-core",
+    "ontology_iri": "http://colore.oor.net/simple_features/sfc_core/sfc_core.owl",
+    "submit_first": "http://colore.oor.net/simple_features/sfc_core/sfc_core.owl",
+    "submit_second": "https://raw.githubusercontent.com/gruninger/colore/82f6b3fb3211250656ccdaaa07d944679afa3f72/ontologies/simple_features/owl/sfc_core.all.owl"
+  },
+  {
+    "key": "oc-xdjx0w11",
+    "former_id": "ign-ignf",
+    "ontology_iri": "http://data.ign.fr/def/ignf",
+    "submit_first": "http://data.ign.fr/def/ignf",
+    "submit_second": null
+  },
+  {
+    "key": "oc-xgstj826",
+    "former_id": "colore-simple-curve",
+    "ontology_iri": "http://colore.oor.net/multidim_space_codi/definitions/simple_curve.owl",
+    "submit_first": "http://colore.oor.net/multidim_space_codi/definitions/simple_curve.owl",
+    "submit_second": "https://raw.githubusercontent.com/gruninger/colore/82f6b3fb3211250656ccdaaa07d944679afa3f72/ontologies/multidim_space_codi/owl/simple_curve.all.owl"
+  },
+  {
+    "key": "oc-xjsxjp44",
+    "former_id": "colore-rt",
+    "ontology_iri": "http://colore.oor.net/mereotopology/rt.owl",
+    "submit_first": "http://colore.oor.net/mereotopology/rt.owl",
+    "submit_second": "https://raw.githubusercontent.com/gruninger/colore/82f6b3fb3211250656ccdaaa07d944679afa3f72/ontologies/mereotopology/owl/rt.owl"
+  },
+  {
+    "key": "oc-xmf0cv71",
+    "former_id": "colore-quasi-complemented-distributive-lattice",
+    "ontology_iri": "http://colore.oor.net/lattices/quasi_complemented_distributive_lattice.owl",
+    "submit_first": "http://colore.oor.net/lattices/quasi_complemented_distributive_lattice.owl",
+    "submit_second": "https://raw.githubusercontent.com/gruninger/colore/82f6b3fb3211250656ccdaaa07d944679afa3f72/ontologies/lattices/owl/quasi_complemented_distributive_lattice.all.owl"
+  },
+  {
+    "key": "oc-y3860w85",
+    "former_id": "colore-owltime",
+    "ontology_iri": "http://colore.oor.net/owltime/owltime.owl",
+    "submit_first": "http://colore.oor.net/owltime/owltime.owl",
+    "submit_second": "https://raw.githubusercontent.com/gruninger/colore/82f6b3fb3211250656ccdaaa07d944679afa3f72/ontologies/owltime/owl/owltime.all.owl"
+  },
+  {
+    "key": "oc-y6wj2708",
+    "former_id": "colore-psl-actocc",
+    "ontology_iri": "http://colore.oor.net/psl_actocc/owl/psl_actocc.owl",
+    "submit_first": "http://colore.oor.net/psl_actocc/owl/psl_actocc.owl",
+    "submit_second": "https://raw.githubusercontent.com/gruninger/colore/82f6b3fb3211250656ccdaaa07d944679afa3f72/ontologies/psl_actocc/owl/psl_actocc.owl"
+  },
+  {
+    "key": "oc-ycrajp78",
+    "former_id": "colore-codib",
+    "ontology_iri": "http://colore.oor.net/multidim_space_codib/codib.owl",
+    "submit_first": "http://colore.oor.net/multidim_space_codib/codib.owl",
+    "submit_second": "https://raw.githubusercontent.com/gruninger/colore/82f6b3fb3211250656ccdaaa07d944679afa3f72/ontologies/multidim_space_codib/owl/codib.all.owl"
+  },
+  {
+    "key": "oc-yrr4sy41",
+    "former_id": "disdriv",
+    "ontology_iri": "http://purl.obolibrary.org/obo/disdriv.owl",
+    "submit_first": "http://purl.obolibrary.org/obo/disdriv.owl",
+    "submit_second": null
+  },
+  {
+    "key": "oc-yyd3r172",
+    "former_id": "pido",
+    "ontology_iri": "http://purl.obolibrary.org/obo/pido.owl",
+    "submit_first": "http://purl.obolibrary.org/obo/pido.owl",
+    "submit_second": null
+  },
+  {
+    "key": "oc-z0h3cv65",
+    "former_id": "colore-stonian-p-ortho-lattice",
+    "ontology_iri": "http://colore.oor.net/lattices/stonian_p_ortho_lattice.owl",
+    "submit_first": "http://colore.oor.net/lattices/stonian_p_ortho_lattice.owl",
+    "submit_second": "https://raw.githubusercontent.com/gruninger/colore/82f6b3fb3211250656ccdaaa07d944679afa3f72/ontologies/lattices/owl/stonian_p_ortho_lattice.owl"
+  },
+  {
+    "key": "oc-zd0ajz04",
+    "former_id": "iso19115-metadata",
+    "ontology_iri": "http://def.seegrid.csiro.au/isotc211/iso19115/2003/metadata",
+    "submit_first": "http://def.seegrid.csiro.au/isotc211/iso19115/2003/metadata",
+    "submit_second": null
+  }
+]

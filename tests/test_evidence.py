@@ -56,6 +56,7 @@ class EvidenceTests(TestCase):
                 report["documents"][0]["guessed_annotations"] = 1
             if field == "axioms":
                 report["documents"][1]["axioms"] = 0
+                report["closure_axioms"] = 0
             result = evidence.combine(self.headers, report)
             self.assertEqual(result["stop"]["code"], reason)
             self.assertNotEqual(result["outcome"], "complete")

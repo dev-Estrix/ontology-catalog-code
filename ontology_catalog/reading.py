@@ -174,7 +174,7 @@ def collect(address, folder, transport, budget=None):
         try:
             document.update(isolated_header(path, document["answered"], asked=url, digest=document["sha256"],
                                             seconds=max(1, min(30, int(budget.deadline - monotonic())))))
-            if document["title"] and len(document["title"]) > 4096:
+            if document["title"] and (len(document["title"]) > 4096 or "file:" in document["title"].lower()):
                 document.update(title=None, title_property=None)
         except HeaderError as error:
             return stopped(error.code)

@@ -60,6 +60,9 @@ _STOPS = {
         "Wait for the server’s retry interval before requesting the file again.", _MAINTAINER),
     "too-large": (
         "The document exceeded the size limit.", "Review the file size and the catalog limit.", _MAINTAINER),
+    "answer-not-read": (
+        "The server’s answer was missing, malformed or compressed.",
+        "Return a complete HTTP response with an uncompressed document.", _PUBLISHER),
     "body-cut": (
         "The transfer ended before the full file arrived.",
         "Check that the server sends the entire file and retry.", _PUBLISHER),

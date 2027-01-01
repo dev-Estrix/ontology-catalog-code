@@ -116,7 +116,7 @@ def _transfer(doc, failed):
         _check(type(doc["sha256"]) is str and re.fullmatch(r"[0-9a-f]{64}", doc["sha256"]))
 
 
-def validate_documents(documents: list, address: str, *, partial=False) -> None:
+def validate_documents(documents: list, address: str, *, partial=False):
     """Require the complete breadth-first scope or an uninterrupted prefix at a stop.
 
     The caller checks the reason for a stop and the reported outcome. This test
@@ -157,7 +157,7 @@ def validate_documents(documents: list, address: str, *, partial=False) -> None:
         if title is None:
             _check(doc["title_property"] is None)
         else:
-            _check(type(title) is str and title.strip() and len(title) <= 4096)
+            _check(type(title) is str and title.strip() and len(title) <= 4096 and "file:" not in title.lower())
             _check(doc["title_property"] in (
                 "http://purl.org/dc/terms/title", "http://purl.org/dc/elements/1.1/title",
                 "http://www.w3.org/2000/01/rdf-schema#label",
@@ -171,6 +171,8 @@ def validate_documents(documents: list, address: str, *, partial=False) -> None:
         _check(doc["bytes"] > 0 and doc["syntax"] in ("Turtle", "RDF/XML", "OWL/XML"))
         if doc["ontology_iri"] is not None:
             _iri(doc["ontology_iri"])
+        elif doc["syntax"] != "OWL/XML":
+            _check(not names and doc["version_iri"] is title is None)
         if doc["version_iri"] is not None:
             _iri(doc["version_iri"])
         if depth and not final:
@@ -184,7 +186,8 @@ def validate_documents(documents: list, address: str, *, partial=False) -> None:
                 continue
             if depth == MAX_DEPTH or len(seen) == MAX_DOCUMENTS:
                 _check(final)
-                return
+                return "limit"
             seen.add(name)
             queue.append((name, depth + 1, target))
     _check(partial or not queue)
+    return "pending" if queue else "complete"
