@@ -43,7 +43,7 @@ class IntakeTests(unittest.TestCase):
         record = json.loads(saved)
         self.assertTrue(record["practice"])
         self.assertIsNone(record["key"])
-        self.assertIsNone(record["approved"])
+        self.assertIsNone(record["listed"])
         reading = record["latest"]
         self.assertEqual(reading["ontology_iri"], ROOT)
         self.assertEqual(reading["version_iri"], ROOT + "/v1")
@@ -124,6 +124,21 @@ class IntakeTests(unittest.TestCase):
         result = inspect(LEAF + "0", self.source)
         self.assertEqual(result["stop"]["code"], "import-limit")
         self.assertEqual(len(self.source.asked), 6)
+
+    def test_fragment_recorded_and_omitted_on_the_wire(self):
+        self.source.routes[ROOT] = 200, turtle(ROOT, [LEAF + "#", LEAF + "#Tree"])
+        row = catalog.intake(4, ROOT + "#title", self.data, self.source)
+        self.assertEqual(row["address"], ROOT + "#title")
+        self.assertEqual(self.source.asked, [ROOT, LEAF])
+        self.assertEqual(row["latest"]["imports"], [LEAF + "#", LEAF + "#Tree"])
+        self.assertEqual(catalog.intake(8, ROOT, self.data, self.source)["number"], 4)
+        self.assertEqual(self.source.asked, [ROOT, LEAF])
+
+    def test_query_kept_out_of_the_records(self):
+        response = self.invoke(ROOT + "?token=example")
+        self.assertEqual(response["stop"], "address-query")
+        self.assertFalse(self.source.asked)
+        self.assertNotIn("token=example", (self.data / "submissions/17.json").read_text())
 
     def test_page_is_not_an_ontology(self):
         self.source.routes[ROOT] = (200, b"<html>hidden technical details</html>")

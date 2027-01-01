@@ -29,11 +29,17 @@ def parse(argv):
     build.add_argument("--records", type=Path, required=True)
     build.add_argument("--data", type=Path, required=True)
     build.add_argument("--out", type=Path, required=True)
+    check = commands.add_parser("selfcheck", help="Screen source files for accidental disclosures")
+    check.add_argument("target", choices=("tree",))
+    check.add_argument("directory", type=Path)
     commands.add_parser("selftest", help="Run the offline checks")
     return parser.parse_args(argv)
 
 
 def run(args, transport):
+    if args.command == "selfcheck":
+        from .sourcecheck import check_tree
+        return 0, {"files": check_tree(args.directory)}
     if args.command == "selftest":
         suite = unittest.defaultTestLoader.discover("tests", top_level_dir=".")
         result = unittest.TextTestRunner().run(suite)

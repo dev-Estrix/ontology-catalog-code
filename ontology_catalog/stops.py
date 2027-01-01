@@ -7,8 +7,32 @@ _MAINTAINER = "The catalog maintainers can investigate."
 _STOPS = {
     "address-not-accepted": (
         "The address does not meet the catalog’s address rules.",
-        "Use a public HTTP or HTTPS address without credentials or a fragment and use the default port.",
+        "Use a public HTTP or HTTPS address without credentials or a query and use the default port.",
         _SUBMITTER),
+    "address-query": (
+        "The submitted address contains a query.",
+        "Use a stable document address without the question mark and query.", _SUBMITTER),
+    "retry-later": (
+        "The catalog paused requests to this host after HTTP 429.",
+        "Retry after the server’s waiting period.", _MAINTAINER),
+    "xml-entity-limit": (
+        "The XML uses an unsupported entity or exceeds the expansion limit.",
+        "Reduce the number and nesting of internal entities.", _PUBLISHER),
+    "axiom-external-xml": (
+        "The axiom reader stopped at an external XML declaration.",
+        "Supply a document that needs no external entities.", _PUBLISHER),
+    "header-time": (
+        "The header reader reached its time limit.",
+        "Review the reading time and the size of the file.", _MAINTAINER),
+    "header-memory": (
+        "The header reader reached its memory limit.",
+        "Review the reader’s memory limit.", _MAINTAINER),
+    "axiom-time": (
+        "The axiom reader reached its time limit.",
+        "Review the reading time and the number of imports.", _MAINTAINER),
+    "axiom-memory": (
+        "The axiom reader reached its memory limit.",
+        "Review the reader’s memory limit.", _MAINTAINER),
     "host-not-found": (
         "The host name did not resolve.", "Check the spelling or try again later.", _SUBMITTER),
     "host-not-public": (

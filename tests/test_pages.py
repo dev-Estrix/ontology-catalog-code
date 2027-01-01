@@ -62,7 +62,7 @@ def row():
     return {
         "number": 12, "address": "https://example.org/trees",
         "key": "oc-qw234567", "practice": False,
-        "approved": first, "last_successful": first, "latest": first, "change": "unchanged",
+        "listed": first, "last_successful": first, "latest": first, "change": "unchanged",
     }
 
 
@@ -112,27 +112,27 @@ class PageTests(unittest.TestCase):
                 links.add(rel)
         self.assertEqual(links, expected)
 
-    def test_header_only_with_no_version_is_not_an_approval(self):
+    def test_header_only_with_no_version_is_not_a_listing(self):
         item = row()
-        item.update(key=None, approved=None, last_successful=None, change=None,
+        item.update(key=None, listed=None, last_successful=None, change=None,
                     latest=reading(1, None, "header-only"))
         text = Markup(pages.submission(item)).text
         for phrase in ("Submission #12", "Not listed", "Only the header", "check the axioms",
-                       "cannot be approved", "None declared", "https://example.org/plants"):
+                       "cannot be listed", "None declared", "https://example.org/plants"):
             self.assertIn(phrase, text)
         self.assertNotIn("Open listing", text)
         self.assertNotIn(item["address"], pages.home([item]))
 
-    def test_failure_preserves_the_approved_and_successful_readings(self):
+    def test_failure_preserves_the_listed_and_successful_readings(self):
         item = row()
         item.update(last_successful=reading(2, "https://example.org/trees/v2"),
                     latest=reading(3, None, "incomplete"), change="root")
         item["latest"]["stop"] = failure()
         for render in (pages.submission, pages.listing):
             text = Markup(render(item)).text
-            for phrase in ("Approved reading", "Last successful reading", "Latest attempt",
+            for phrase in ("Listed reading", "Last successful reading", "Latest attempt",
                            "v1", "v2", "2026-01-01", "2026-01-02", "2026-01-03",
-                           "The approved reading remains listed.", "Incomplete as read"):
+                           "The listed reading stays in place.", "Incomplete as read"):
                 self.assertIn(phrase, text)
             for field in ("where", "cause", "remedy", "actor"):
                 self.assertLess(text.index(failure()[field]), text.index("Evidence as read"))
@@ -153,14 +153,14 @@ class PageTests(unittest.TestCase):
         item = row()
         latest = reading(3, None, "error")
         latest.update(ontology_iri=None, documents=[], stop=failure(), fingerprint=None)
-        item.update(key=None, approved=None, last_successful=None, latest=latest, change=None)
+        item.update(key=None, listed=None, last_successful=None, latest=latest, change=None)
         text = Markup(pages.submission(item)).text
         self.assertIn("Catalog error", text)
         self.assertNotIn("None declared", text)
 
     def test_practice_and_pending_are_outside_the_listing_count(self):
         practice = dict(row(), key="oc-qw234568", practice=True, number=13)
-        pending = dict(row(), key=None, approved=None, number=14)
+        pending = dict(row(), key=None, listed=None, number=14)
         self.assertIn("0 listings", Markup(pages.home([practice, pending])).text)
         text = Markup(pages.home([row(), practice, pending])).text
         self.assertIn("1 listing", text)
@@ -171,8 +171,8 @@ class PageTests(unittest.TestCase):
         attack = '"><script>location=bad</script><img onerror="bad">\u202e'
         item = row()
         item.update(address=attack, internal="privileged marker")
-        item["approved"].update(ontology_iri=attack, imports=[attack], version_iri=attack)
-        item["approved"]["documents"][0].update(
+        item["listed"].update(ontology_iri=attack, imports=[attack], version_iri=attack)
+        item["listed"]["documents"][0].update(
             media_type=attack, body_path="privileged marker", etag="privileged marker")
         for html in (pages.listing(item), pages.submission(item), pages.home([item])):
             parsed = Markup(html)
@@ -189,7 +189,7 @@ class PageTests(unittest.TestCase):
             pages.listing(dict(row(), key="../other"))
 
     def test_only_submission_pages_request_no_indexing(self):
-        for item in (row(), dict(row(), key=None, approved=None)):
+        for item in (row(), dict(row(), key=None, listed=None)):
             self.assertEqual(Markup(pages.submission(item)).robots, ["noindex"])
         for page in (pages.home([row()]), pages.listing(row()), pages.about()):
             self.assertEqual(Markup(page).robots, [])
@@ -233,7 +233,7 @@ class PageTests(unittest.TestCase):
         item["address"] = "https://example.org/submitted"
         item["submitted"] = reading(1, "https://example.org/original")
         item["submitted"]["documents"][0]["asked"] = item["address"]
-        item["alternate"] = item["approved"]
+        item["alternate"] = item["listed"]
         item["latest"] = reading(3, "https://example.org/new")
         for render in (pages.submission, pages.listing):
             text = Markup(render(item)).text
@@ -262,6 +262,91 @@ class PageTests(unittest.TestCase):
         text = Markup(pages.home([row()], run=run)).text
         self.assertIn("Latest catalog run · 2026-01-04 12:02:00 UTC · 0 checked · 8 not checked", text)
         self.assertIn("Latest attempt · Complete as read · 2026-01-01 10:00:00 UTC", text)
+
+    def test_no_header_and_multiple_headers_are_qualified(self):
+        item = row()
+        item["listed"].update(ontology_iri=None, version_iri=None, other_headers=[])
+        text = Markup(pages.listing(item)).text
+        self.assertIn("no ontology header, as read", text)
+        item["listed"].update(ontology_iri="https://example.org/main",
+                              other_headers=["https://example.org/seed", "https://example.org/fruit"])
+        text = Markup(pages.listing(item)).text
+        for phrase in ("several ontology headers", "Other headers as read", "https://example.org/main",
+                       "https://example.org/seed", "https://example.org/fruit"):
+            self.assertIn(phrase, text)
+        self.assertNotIn("no ontology header", text)
+
+    def test_only_listed_titles_and_examples_appear(self):
+        item = row()
+        item["name"] = "Forest <spans>"
+        doc = {
+            "ontology_iri": "https://example.org/trees", "version_iri": None,
+            "imports": [], "axioms": 120, "logical_axioms": 92, "guessed": 1, "unparsed": 21,
+            "guessed_examples": ["https://example.org/acorn"],
+            "unparsed_examples": [f"Statement {i} <span>" for i in range(1, 22)],
+        }
+        item["listed"].update(
+            title=item["name"], title_property="dcterms:title",
+            owl={"owlapi_version": "4.5.29", "root_alone": True, "with_imports": True,
+                 "closure_axioms": 120, "documents": [doc]})
+        text = Markup(pages.listing(item))
+        self.assertNotIn("spans", text.tags)
+        self.assertIn(item["name"], Markup(pages.home([item])).text)
+        for phrase in ("92 logical axioms, as read by the OWL API 4.5.29", "Name source · dcterms:title",
+                       "https://example.org/acorn", "Statement 20 <span>"):
+            self.assertIn(phrase, text.text)
+        self.assertNotIn("Statement 21", text.text)
+        item.update(key=None, listed=None, last_successful=None, change=None)
+        pending = Markup(pages.submission(item)).text
+        self.assertIn("92 logical axioms, as read by the OWL API 4.5.29", pending)
+        for phrase in (item["name"], "https://example.org/acorn", "Statement 20"):
+            self.assertNotIn(phrase, pending)
+
+    def test_duplicate_points_to_the_first_issue_instead_of_a_listing(self):
+        item = dict(row(), key=None, listed=None, duplicate_of=7)
+        page = Markup(pages.submission(item))
+        self.assertIn("../../submissions/7/index.html", page.links)
+        self.assertIn("../../api/v1/submissions/12.json", page.links)
+        self.assertNotIn("Open listing", page.text)
+        self.assertIn("reopen", page.text)
+        self.assertEqual(page.robots, ["noindex"])
+        with self.assertRaises(ValueError):
+            pages.listing(item)
+        with self.assertRaises(ValueError):
+            pages.submission(dict(item, duplicate_of=-1))
+
+    def test_address_comparison_distinguishes_bytes_and_versions(self):
+        item = dict(row(), address="https://example.org/submitted")
+        item["submitted"] = reading(1, "https://example.org/version")
+        item["alternate"] = reading(2, "https://example.org/version")
+        item["alternate"]["fingerprint"] = "a" * 64
+        text = Markup(pages.listing(item)).text
+        self.assertIn("same bytes", text)
+        self.assertIn("same version IRI", text)
+        item["alternate"]["documents"][0]["sha256"] = "b" * 64
+        for left, right, phrase in (
+            ("v1", "v1", "same version IRI"),
+            ("v1", "v2", "different version IRIs"),
+            (None, None, "Neither file states a version IRI"),
+            (None, "v2", "Only the file at the ontology IRI states"),
+            ("v1", None, "Only the file at the submitted address states"),
+        ):
+            item["submitted"]["version_iri"] = left
+            item["alternate"]["version_iri"] = right
+            text = Markup(pages.listing(item)).text
+            self.assertIn("different bytes", text)
+            self.assertIn(phrase, text)
+        item["alternate"].update(documents=[], outcome="refused", ontology_iri=None, stop=failure())
+        text = Markup(pages.listing(item)).text
+        self.assertIn("2026-01-02", text)
+        self.assertIn("no complete document at the ontology IRI", text)
+        self.assertNotIn("different bytes", text)
+
+    def test_about_covers_what_remains_outside_the_checks(self):
+        text = Markup(pages.about()).text
+        for phrase in ("family information", "classification", "reasoning", "no claim of conformance",
+                       "one ontology header", "Guessed declarations", "term search", "comparisons"):
+            self.assertIn(phrase, text)
 
 
 if __name__ == "__main__":

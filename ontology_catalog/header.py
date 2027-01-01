@@ -7,8 +7,9 @@ from urllib.parse import urljoin, urlsplit
 from xml.parsers import expat
 from xml.sax import SAXException
 
-from rdflib import Graph, OWL, RDF, URIRef
+from rdflib import Graph, Literal, OWL, RDF, RDFS, URIRef
 from rdflib.exceptions import ParserError
+from rdflib.namespace import DC, DCTERMS
 from rdflib.plugins.parsers.notation3 import RDFSink, SinkParser
 
 
@@ -24,6 +25,7 @@ _SCHEME = re.compile(r"^[a-zA-Z][a-zA-Z0-9+.-]*:")
 _BAD = re.compile(r'[\s\x00-\x1f\x7f-\x9f\ud800-\udfff<>"{}|^\x60\\]|%(?![0-9a-fA-F]{2})')
 _BASE = "http://www.w3.org/XML/1998/namespace base"
 _OWL = str(OWL) + " "
+_TITLES = (DCTERMS.title, DC.title, RDFS.label)
 
 
 def _iri(value: str) -> str:
@@ -72,20 +74,47 @@ class _TurtleReader(SinkParser):
         return end
 
 
+def _result(syntax, ontology=None, version=None, imports=(), others=(), titles=()):
+    # Literal order is immaterial in an RDF graph. Break a same-property tie
+    # by text so a change in serialization cannot silently rename a listing.
+    choices = [(str(prop), str(value)) for prop, value in titles if str(value).strip()]
+    title = source = None
+    for prop in _TITLES:
+        title = min((v for p, v in choices if p == str(prop)), default=None)
+        if title is not None:
+            source = str(prop)
+            break
+    return {
+        "syntax": syntax,
+        "ontology_iri": ontology,
+        "version_iri": version,
+        "imports": sorted(set(imports)),
+        "other_headers": sorted(others),
+        "title": title,
+        "title_property": source,
+    }
+
+
 class _HeaderGraph(Graph):
-    """Parse the whole RDF document, retaining only header statements."""
+    """Keep statements needed for selection, plus all facts about tied nodes."""
+
+    def __init__(self, tied=()):
+        super().__init__()
+        self.tied = tied
 
     def add(self, triple):
-        _, predicate, obj = triple
-        if predicate in (OWL.imports, OWL.versionIRI) or (
-            predicate == RDF.type and obj == OWL.Ontology
+        subject, predicate, obj = triple
+        if (
+            subject in self.tied or predicate in (OWL.imports, OWL.versionIRI)
+            or (predicate == RDF.type and obj == OWL.Ontology)
+            or (predicate in _TITLES and isinstance(obj, Literal))
         ):
             super().add(triple)
         return self
 
 
-def _rdf(raw: bytes, base: str, syntax: str) -> dict:
-    graph = _HeaderGraph()
+def _graph(raw, base, syntax, tied=()):
+    graph = _HeaderGraph(tied)
     if syntax == "Turtle":
         try:
             _TurtleReader(RDFSink(graph), baseURI=base, turtle=True).loadBuf(raw)
@@ -94,19 +123,49 @@ def _rdf(raw: bytes, base: str, syntax: str) -> dict:
             raise HeaderError("parse-failed") from None
     else:
         graph.parse(data=raw, publicID=base, format="xml")
-    headers = list(graph.subjects(RDF.type, OWL.Ontology))
+    return graph
+
+
+def _match_name(iri):
+    return iri[:-1] if iri.endswith(("#", "/")) else iri
+
+
+def _rdf(raw: bytes, base: str, syntax: str, asked: str | None) -> dict:
+    graph = _graph(raw, base, syntax)
+    headers = set(graph.subjects(RDF.type, OWL.Ontology))
     if not headers:
-        raise HeaderError("missing-header")
-    if len(headers) != 1:
-        raise HeaderError("multiple-headers")
-    root = headers[0]
-    if not isinstance(root, URIRef):
+        return _result(syntax)
+    if any(not isinstance(h, URIRef) for h in headers):
         raise HeaderError("unnamed-ontology")
+    names = {h: _iri(h) for h in headers}
+    imported = set(graph.objects(None, OWL.imports))
+    candidates = headers - imported if len(headers) > 1 else headers
+    if not candidates:
+        return _result(syntax, others=names.values())
+
+    addresses = {base, asked or base}
+    short = {_match_name(a) for a in addresses}
+
+    def rank(node):
+        name = names[node]
+        return (name in addresses, _match_name(name) in short,
+                (node, OWL.versionIRI, None) in graph)
+
+    best = max(map(rank, candidates))
+    tied = {node for node in candidates if rank(node) == best}
+    if len(tied) > 1:
+        # Re-read only on a tie. Identical statements count once.
+        graph = _graph(raw, base, syntax, tied)
+    root = min(tied, key=lambda n: (-sum(1 for _ in graph.predicate_objects(n)), names[n]))
 
     def targets(predicate, code):
         names = []
         for owner, obj in graph.subject_objects(predicate):
-            if owner != root or not isinstance(obj, URIRef):
+            if owner not in headers:
+                raise HeaderError(code)
+            if owner != root:
+                continue
+            if not isinstance(obj, URIRef):
                 raise HeaderError(code)
             names.append(_iri(obj))
         return sorted(names)
@@ -114,34 +173,104 @@ def _rdf(raw: bytes, base: str, syntax: str) -> dict:
     versions = targets(OWL.versionIRI, "invalid-version")
     if len(versions) > 1:
         raise HeaderError("invalid-version")
-    return {
-        "syntax": syntax,
-        "ontology_iri": _iri(root),
-        "version_iri": versions[0] if versions else None,
-        "imports": targets(OWL.imports, "invalid-import"),
-    }
+    return _result(
+        syntax, names[root], versions[0] if versions else None,
+        targets(OWL.imports, "invalid-import"),
+        (names[h] for h in headers if h != root),
+        ((p, v) for p, v in graph.predicate_objects(root)
+         if p in _TITLES and isinstance(v, Literal)),
+    )
 
 
 class _OtherSyntax(Exception):
     pass
 
 
-def _xml(raw: bytes, base: str) -> dict:
-    """Recognize XML by its root, and read OWL/XML without the RDF parser."""
-    parser = expat.ParserCreate(namespace_separator=" ")
-    depth = 0
-    parts = None
-    imports = set()
-    ontology = version = None
-    root_base = import_base = base
+def _guard_entities(parser):
+    """Accept bounded text entities and reject external declarations before use."""
+    definitions = {}
 
-    def reject_doctype(name, *args):
-        if name.lower() == "html":
-            raise HeaderError("web-page")
+    def external(*args):
         raise HeaderError("xml-doctype")
 
+    def doctype(name, system, public, internal):
+        if name.lower() == "html":
+            raise HeaderError("web-page")
+        if system is not None or public is not None:
+            external()
+
+    def entity(name, parameter, value, base, system, public, notation):
+        if system is not None or public is not None or value is None:
+            external()
+        if parameter:
+            # Parameter entities can introduce further declarations.
+            raise HeaderError("xml-entity-limit")
+        definitions[name] = value
+
+    def bounds():
+        # Limit even unused replacement graphs before Expat expands them.
+        # Count references as well as text to bound repeated empty strings.
+        costs = {}
+
+        def cost(name, depth=0):
+            if depth > 16:
+                raise HeaderError("xml-entity-limit")
+            if name not in costs:
+                value = definitions.get(name, "")
+                total = len(value) + 1
+                height = 0
+                if total > 65536:
+                    raise HeaderError("xml-entity-limit")
+                for match in re.finditer(r"&([^;&]+);", value):
+                    size, levels = cost(match.group(1), depth + 1)
+                    total += size
+                    height = max(height, levels + 1)
+                    if total > 65536 or height > 16:
+                        raise HeaderError("xml-entity-limit")
+                costs[name] = total, height
+            return costs[name]
+
+        for name in definitions:
+            cost(name)
+
+    parser.StartDoctypeDeclHandler = doctype
+    parser.EntityDeclHandler = entity
+    parser.EndDoctypeDeclHandler = bounds
+    parser.ExternalEntityRefHandler = external
+    parser.UnparsedEntityDeclHandler = external
+    parser.NotationDeclHandler = external
+    if hasattr(parser, "SetBillionLaughsAttackProtectionMaximumAmplification"):
+        parser.SetBillionLaughsAttackProtectionActivationThreshold(1 << 20)
+        parser.SetBillionLaughsAttackProtectionMaximumAmplification(8.0)
+    return definitions
+
+
+def _xml(raw: bytes, base: str, asked: str | None) -> dict:
+    """Recognize XML by its root, and read OWL/XML without the RDF parser."""
+    parser = expat.ParserCreate(namespace_separator=" ")
+    definitions = _guard_entities(parser)
+    depth = 0
+    rdf = False
+    parts = None
+    imports = set()
+    prefixes = {"rdfs:": str(RDFS)}
+    titles = []
+    annotation = False
+    prop = ontology = version = None
+    root_base = child_base = base
+    # Some Python builds have no setter for the parser's amplification limit.
+    output_left = max(1 << 20, 8 * len(raw))
+
+    def account(length):
+        nonlocal output_left
+        output_left -= length
+        if output_left < 0:
+            raise HeaderError("xml-entity-limit")
+
     def start(name, attrs):
-        nonlocal depth, ontology, version, root_base, parts, import_base
+        nonlocal depth, ontology, version, root_base, parts, child_base, rdf, prop, annotation
+        if definitions:
+            account(1 + sum(len(value) for value in attrs.values()))
         depth += 1
         if depth == 1:
             if name.split(" ")[-1].lower() == "html":
@@ -150,36 +279,61 @@ def _xml(raw: bytes, base: str) -> dict:
                 # A Turtle subject such as <meadow> can look like a start tag.
                 raise _OtherSyntax("Turtle")
             if name != _OWL + "Ontology" or any(a.startswith(str(RDF) + " ") for a in attrs):
-                raise _OtherSyntax("RDF/XML")
+                if not definitions:
+                    raise _OtherSyntax("RDF/XML")
+                # Check the entire expansion under the same limits as OWL/XML
+                # before handing any RDF document with entities to RDFLib.
+                rdf = True
+                return
             if "ontologyIRI" not in attrs:
                 raise HeaderError("unnamed-ontology")
             root_base = _resolve(base, attrs.get(_BASE, ""))
             ontology = _iri(_resolve(root_base, attrs["ontologyIRI"]))
             if "versionIRI" in attrs:
                 version = _iri(_resolve(root_base, attrs["versionIRI"]))
+        elif rdf:
+            return
+        elif depth == 2:
+            child_base = _resolve(root_base, attrs.get(_BASE, ""))
+            annotation = name == _OWL + "Annotation"
+            prop = None
+            if name == _OWL + "Import":
+                parts = []
+            elif name == _OWL + "Prefix" and "name" in attrs and "IRI" in attrs:
+                prefixes[attrs["name"]] = _resolve(child_base, attrs["IRI"])
+            elif name == _OWL + "Ontology":
+                raise HeaderError("multiple-headers")
+        elif depth == 3 and annotation:
+            if name == _OWL + "AnnotationProperty":
+                if "IRI" in attrs:
+                    prop = _resolve(_resolve(child_base, attrs.get(_BASE, "")), attrs["IRI"])
+                elif "abbreviatedIRI" in attrs:
+                    prefix, colon, local = attrs["abbreviatedIRI"].partition(":")
+                    prop = prefixes.get(prefix + colon, "") + local
+            elif name == _OWL + "Literal" and prop in map(str, _TITLES):
+                parts = []
         elif parts is not None:
-            raise HeaderError("invalid-import")
-        elif depth == 2 and name == _OWL + "Import":
-            parts = []
-            import_base = _resolve(root_base, attrs.get(_BASE, ""))
-        elif depth == 2 and name == _OWL + "Ontology":
-            raise HeaderError("multiple-headers")
+            raise HeaderError("invalid-import" if not annotation else "parse-failed")
 
     def text(value):
+        if definitions:
+            account(len(value))
         if parts is not None:
             parts.append(value)
 
     def end(name):
         nonlocal depth, parts
-        if depth == 2 and parts is not None:
-            value = "".join(parts).strip()
-            if not value:
-                raise HeaderError("invalid-import")
-            imports.add(_iri(_resolve(import_base, value)))
+        if parts is not None:
+            value = "".join(parts)
+            if depth == 2:
+                if not value.strip():
+                    raise HeaderError("invalid-import")
+                imports.add(_iri(_resolve(child_base, value.strip())))
+            elif depth == 3:
+                titles.append((prop, value))
             parts = None
         depth -= 1
 
-    parser.StartDoctypeDeclHandler = reject_doctype
     parser.StartElementHandler = start
     parser.EndElementHandler = end
     parser.CharacterDataHandler = text
@@ -189,18 +343,20 @@ def _xml(raw: bytes, base: str) -> dict:
         # Expat could not find the declared character encoding.
         raise HeaderError("parse-failed") from None
     except _OtherSyntax as other:
-        return _rdf(raw, base, other.args[0])
-    except expat.ExpatError:
-        if ontology is not None:
+        return _rdf(raw, base, other.args[0], asked)
+    except expat.ExpatError as error:
+        if error.code in (
+            expat.errors.codes[expat.errors.XML_ERROR_AMPLIFICATION_LIMIT_BREACH],
+            expat.errors.codes[expat.errors.XML_ERROR_RECURSIVE_ENTITY_REF],
+        ):
+            raise HeaderError("xml-entity-limit") from None
+        if ontology is not None or rdf or definitions:
             raise HeaderError("parse-failed") from None
         # An angle-bracketed IRI can also be the first token of Turtle.
-        return _rdf(raw, base, "Turtle")
-    return {
-        "syntax": "OWL/XML",
-        "ontology_iri": ontology,
-        "version_iri": version,
-        "imports": sorted(imports),
-    }
+        return _rdf(raw, base, "Turtle", asked)
+    if rdf:
+        return _rdf(raw, base, "RDF/XML", asked)
+    return _result("OWL/XML", ontology, version, imports, titles=titles)
 
 
 def _check_context(pairs):
@@ -215,7 +371,7 @@ def _check_context(pairs):
     return dict(pairs)
 
 
-def read_header(path: Path, base: str) -> dict:
+def read_header(path: Path, base: str, asked: str | None = None) -> dict:
     """Use the final response address as the fallback base, never the file path."""
     raw = path.read_bytes()
     lead = raw.removeprefix(b"\xef\xbb\xbf").lstrip()
@@ -237,7 +393,7 @@ def read_header(path: Path, base: str) -> dict:
     base = _iri(base)
     try:
         if lead.startswith((b"<", b"\xff\xfe", b"\xfe\xff", b"\x00<")):
-            return _xml(raw, base)
-        return _rdf(raw, base, "Turtle")
+            return _xml(raw, base, asked)
+        return _rdf(raw, base, "Turtle", asked)
     except (ParserError, SyntaxError, ValueError, SAXException, expat.ExpatError):
         raise HeaderError("parse-failed") from None

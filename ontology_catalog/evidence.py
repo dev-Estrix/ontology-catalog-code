@@ -5,7 +5,7 @@ import hashlib
 import json
 import re
 
-from .reading import header_settings, reading
+from .reading import header_settings, reading, target
 from .stops import explain
 
 READER_SHA256 = "16a73c074f3df359a7338a84b4e0788785fe06117f931bb9796e9619ea776105"
@@ -17,7 +17,7 @@ READER = {
 }
 HEADER = header_settings("7.6.0")
 HEADER_STOPS = {
-    "web-page", "empty-body", "xml-doctype", "unsupported-syntax", "parse-failed",
+    "xml-entity-limit", "header-time", "header-memory", "web-page", "empty-body", "xml-doctype", "unsupported-syntax", "parse-failed",
     "unnamed-ontology", "missing-header", "multiple-headers", "invalid-version", "remote-context",
     "invalid-import", "invalid-iri",
 }
@@ -87,42 +87,69 @@ def _compare(report, docs):
     require(count(report["closure_axioms"]) if report["with_imports"] else report["closure_axioms"] is None)
     require(type(report["documents"]) is list and len(report["documents"]) == len(docs))
     reason = report["code"]
-    require(reason in {None, "axiom-parse", "axiom-unparsed", "axiom-scope"})
+    require(reason in {None, "axiom-parse", "axiom-unparsed", "axiom-guessed", "axiom-scope", "axiom-external-xml"})
     for i, (row, original) in enumerate(zip(report["documents"], docs, strict=True)):
-        require(set(row) == {"ontology_iri", "version_iri", "imports", "axioms", "unparsed", "guessed"})
+        require(set(row) == {"ontology_iri", "version_iri", "imports", "axioms", "unparsed", "guessed",
+                             "logical_axioms", "guessed_annotations", "unparsed_examples", "guessed_examples",
+                             "file_names", "undeclared_annotations", "undeclared_examples"})
         require(isinstance(row["imports"], list))
         for iri in row["imports"]:
             _iri(iri)
         for name in ("ontology_iri", "version_iri"):
             if row[name] is not None:
                 _iri(row[name])
-        for name in ("axioms", "unparsed", "guessed"):
+        for name in ("axioms", "unparsed", "guessed", "logical_axioms", "guessed_annotations", "file_names", "undeclared_annotations"):
             require(row[name] is None or count(row[name]))
+        for field in ("unparsed", "guessed", "undeclared_annotations"):
+            examples = row[field.removesuffix("_annotations") + "_examples"]
+            require(type(examples) is list and len(examples) <= min(row[field] or 0, 20))
+            for example in examples:
+                require(type(example) is str and 0 < len(example) <= 512 and "file:" not in example.lower())
+        require((row["guessed_annotations"] or 0) <= (row["guessed"] or 0))
         if row["axioms"] is None:
-            require(reason is not None)
+            require(reason is not None and row["logical_axioms"] is row["file_names"] is None)
+        else:
+            require(count(row["logical_axioms"]) and row["logical_axioms"] <= row["axioms"])
+            require(count(row["file_names"]))
         if not reason:
             if any(row[k] != original[k] for k in ("ontology_iri", "version_iri", "imports")):
                 reason = "reader-disagreement"
             elif row["unparsed"]:
                 reason = "axiom-unparsed"
-            elif row["guessed"]:
+            elif row["guessed_annotations"] or row["undeclared_annotations"]:
                 reason = "axiom-guessed"
+    if report["with_imports"]:
+        require(report["root_alone"] and all(count(r["axioms"]) and count(r["undeclared_annotations"])
+                                              for r in report["documents"]))
     if not reason:
         require(report["root_alone"] and report["with_imports"])
-        if not report["documents"][0]["axioms"]:
+        if not any(row["axioms"] for row in report["documents"]):
             reason = "empty-ontology"
     return reason
 
 
+def successful(value, identity):
+    """Both readers read the full scope. Unparsed statements can still limit the result."""
+    report = value.get("owl")
+    return bool(value["outcome"] in ("complete", "incomplete") and value["ontology_iri"] == identity
+                and value["fingerprint"] and report and report["root_alone"] and report["with_imports"]
+                and len(report["documents"]) == len(value["documents"])
+                and all(r["axioms"] is not None and all(r[k] == d[k] for k in
+                        ("ontology_iri", "version_iri", "imports"))
+                        for r, d in zip(report["documents"], value["documents"])))
+
+
 def combine(headers, report):
     """Keep file claims apart from process faults and proposed identity decisions."""
-    require(headers["outcome"] == "header-only")
-    code = _compare(report, headers["documents"])
+    require(headers["outcome"] in ("header-only", "refused"))
+    docs = [d for d in headers["documents"] if d["syntax"]]
+    require(docs and docs == headers["documents"][:len(docs)])
+    code = _compare(report, docs)
     result = dict(headers, readers=[HEADER, READER], owl=report, axioms_checked=True,
                   outcome="complete")
-    if code:
+    if headers["stop"] or code:
         read_some = any(d["axioms"] for d in report["documents"])
-        result.update(outcome="incomplete" if read_some else "refused", stop=explain(code))
+        result.update(outcome="incomplete" if read_some else "refused", stop=headers["stop"] or explain(code))
     return result
 
 
@@ -139,11 +166,12 @@ def validate(value, address, *, headers_allowed=False):
     if value["outcome"] == "error":
         result = fault()
     elif not docs:
-        require(address is None)
-        result = reading([], stop=explain("address-not-accepted"))
-    elif "owl" in value or value["outcome"] == "header-only":
+        code = value["stop"]["code"]
+        require(code in ("address-not-accepted", "address-query", "open-limit", "retry-later", "scope-time", "scope-bytes"))
+        result = reading([], stop=explain(code), reader=HEADER if value["readers"] else None)
+    elif value["outcome"] == "header-only" or ("owl" in value and value["fingerprint"] is not None):
         require(address is not None)
-        validate_documents(docs, address)
+        validate_documents(docs, target(address))
         result = reading(docs, reader=HEADER)
         if "owl" in value:
             result = combine(result, value["owl"])
@@ -151,7 +179,7 @@ def validate(value, address, *, headers_allowed=False):
             require(headers_allowed)
     else:
         require(address is not None)
-        validate_documents(docs, address, partial=True)
+        validate_documents(docs, target(address), partial=True)
         last = docs[-1]
         code = value["stop"]["code"]
         imported = len(docs) > 1
@@ -164,14 +192,16 @@ def validate(value, address, *, headers_allowed=False):
         elif code in HEADER_STOPS:
             require(last["status"] == 200 and last["ontology_iri"] is None and "stage" not in last)
         elif code == "import-identity":
-            require(imported and last["ontology_iri"] and
-                    last["asked"] not in (last["ontology_iri"], last["version_iri"]))
+            require(imported and last["syntax"] and last["asked"] not in {
+                target(v) for v in (last["ontology_iri"], last["version_iri"]) if v})
         else:
-            require(code in ("import-limit", "address-not-accepted"))
+            require(code in ("import-limit", "address-not-accepted", "retry-later", "scope-bytes", "scope-time"))
             require(any(d["imports"] for d in docs))
             imported = True
         reason = explain(code, imported=imported, status=last["status"])
         result = reading(docs, stop=reason, reader=HEADER)
+        if "owl" in value:
+            result = combine(result, value["owl"])
     result["checked_at"] = stamp
     require(packed(value) == packed(result))
     return result

@@ -15,6 +15,9 @@ from ontology_catalog.header import HeaderError, read_header
 
 OWL = "http://www.w3.org/2002/07/owl#"
 RDF = "http://www.w3.org/1999/02/22-rdf-syntax-ns#"
+LABEL = "http://www.w3.org/2000/01/rdf-schema#label"
+TITLE = "http://purl.org/dc/terms/title"
+DC_TITLE = "http://purl.org/dc/elements/1.1/title"
 BASE = "https://example.org/releases/leaf"
 PREFIX = f"@prefix o: <{OWL}> .\n"
 
@@ -43,11 +46,11 @@ def counting_server():
 
 
 class HeaderTests(TestCase):
-    def read(self, body):
+    def read(self, body, asked=None):
         with TemporaryDirectory() as folder:
             path = Path(folder) / "body"
             path.write_bytes(body if isinstance(body, bytes) else body.encode())
-            return read_header(path, BASE)
+            return read_header(path, BASE, asked=asked)
 
     def stop(self, body, code):
         with self.assertRaises(HeaderError) as result:
@@ -85,6 +88,9 @@ class HeaderTests(TestCase):
                     "ontology_iri": BASE,
                     "version_iri": BASE + "/v2",
                     "imports": ["https://example.org/a", "https://example.org/releases/z"],
+                    "other_headers": [],
+                    "title": None,
+                    "title_property": None,
                 })
 
     def test_turtle_resolves_against_declared_base(self):
@@ -162,7 +168,14 @@ class HeaderTests(TestCase):
             self.stop(doc, "xml-doctype")
         self.assertEqual(contacts, [])
 
-    def test_no_xml_entities(self):
+    def test_external_xml_declarations(self):
+        for declaration in [
+            'SYSTEM "https://example.org/external"',
+            'PUBLIC "catalog" "https://example.org/external"',
+            '[<!ENTITY % e SYSTEM "https://example.org/external">]',
+        ]:
+            self.stop(f'<!DOCTYPE Ontology {declaration}>'
+                      f'<Ontology xmlns="{OWL}" ontologyIRI="leaf"/>', "xml-doctype")
         for root in ["RDF", "Ontology"]:
             doc = (f'<!DOCTYPE {root} [<!ENTITY e SYSTEM "https://example.org/ignore">]>'
                    f'<{root} xmlns="{OWL}" ontologyIRI="leaf">&e;</{root}>')
@@ -170,10 +183,100 @@ class HeaderTests(TestCase):
                 self.stop(doc, "xml-doctype")
                 self.stop(doc.encode("utf-16"), "xml-doctype")
 
+    def test_bounded_internal_entities(self):
+        declarations = '<!ENTITY prefix "https://example.org/"><!ENTITY name "&prefix;forest">'
+        for doc in [
+            (f'<!DOCTYPE Ontology [{declarations}]>'
+             f'<Ontology xmlns="{OWL}" ontologyIRI="&name;">'
+             '<Import>&prefix;leaf</Import></Ontology>'),
+            (f'<!DOCTYPE r:RDF [{declarations}]>'
+             f'<r:RDF xmlns:r="{RDF}" xmlns:o="{OWL}">'
+             '<o:Ontology r:about="&name;"><o:imports r:resource="&prefix;leaf"/>'
+             '</o:Ontology></r:RDF>'),
+        ]:
+            with self.subTest(doc=doc):
+                result = self.read(doc)
+                self.assertEqual(result["ontology_iri"], "https://example.org/forest")
+                self.assertEqual(result["imports"], ["https://example.org/leaf"])
+
+    def test_internal_entity_limits(self):
+        for value in ["&e;", "x" * 65536]:
+            self.stop(f'<!DOCTYPE Ontology [<!ENTITY e "{value}">]>'
+                      f'<Ontology xmlns="{OWL}" ontologyIRI="leaf"/>', "xml-entity-limit")
+        # A single short declaration can also be invoked too many times.
+        self.stop(f'<!DOCTYPE Ontology [<!ENTITY e "{"x" * 4096}">]>'
+                  f'<Ontology xmlns="{OWL}" ontologyIRI="leaf">{"&e;" * 257}</Ontology>',
+                  "xml-entity-limit")
+
+    def test_no_header_keeps_identity_absent(self):
+        for doc in [
+            PREFIX + f'<leaf> a o:Class ; <{TITLE}> "Class, not ontology" .',
+            f'<r:RDF xmlns:r="{RDF}" xmlns:o="{OWL}"><o:Class r:about="leaf"/></r:RDF>',
+        ]:
+            result = self.read(doc)
+            self.assertIsNone(result["ontology_iri"])
+            self.assertIsNone(result["version_iri"])
+            self.assertIsNone(result["title"])
+            self.assertIsNone(result["title_property"])
+            self.assertEqual(result["other_headers"], [])
+
+    def test_header_priority(self):
+        asked = "https://example.org/asked"
+        for triples, selected in [
+            ('<> a o:Ontology . <a> a o:Ontology ; o:versionIRI <v> .', BASE),
+            (f'<{asked}> a o:Ontology . <leaf#> a o:Ontology .', asked),
+            (f'<{asked}/> a o:Ontology . <a> a o:Ontology ; o:versionIRI <v> .', asked + "/"),
+            ('<leaf#> a o:Ontology . <a> a o:Ontology ; o:versionIRI <v> .', BASE + "#"),
+            ('<z> a o:Ontology ; o:versionIRI <v> . <a> a o:Ontology ; <p> 1, 2, 3 .',
+             "https://example.org/releases/z"),
+            ('<z> a o:Ontology ; <p> 1, 2 . <a> a o:Ontology ; <p> 1, 1, 1 .',
+             "https://example.org/releases/z"),
+            ('<z> a o:Ontology . <a> a o:Ontology .', "https://example.org/releases/a"),
+        ]:
+            with self.subTest(triples=triples):
+                result = self.read(PREFIX + triples, asked=asked)
+                self.assertEqual(result["ontology_iri"], selected)
+                self.assertEqual(len(result["other_headers"]), 1)
+
+    def test_imported_header_is_excluded_from_selection(self):
+        doc = PREFIX + f"""
+            <> a o:Ontology ; o:versionIRI <other> ; <{TITLE}> "Other" .
+            <z> a o:Ontology ; <{LABEL}> "Third" .
+            <main> a o:Ontology ; o:imports <> ; <{LABEL}> "Main" .
+        """
+        result = self.read(doc)
+        self.assertEqual(result["ontology_iri"], "https://example.org/releases/main")
+        self.assertIsNone(result["version_iri"])
+        self.assertEqual(result["imports"], [BASE])
+        self.assertEqual(result["other_headers"], [BASE, "https://example.org/releases/z"])
+        self.assertEqual((result["title"], result["title_property"]), ("Main", LABEL))
+
+    def test_title_source_order(self):
+        for triple, title, prop in [
+            (f'<{LABEL}> "Tree" ; <{DC_TITLE}> "Oak" ; <{TITLE}> "Leaf"@en', "Leaf", TITLE),
+            (f'<{LABEL}> "Tree" ; <{DC_TITLE}> "Oak" ; <{TITLE}> "  "', "Oak", DC_TITLE),
+            (f'<{LABEL}> "Tree" ; <{TITLE}> <not-a-literal>', "Tree", LABEL),
+        ]:
+            result = self.read(PREFIX + f"<> a o:Ontology ; {triple} .")
+            self.assertEqual((result["title"], result["title_property"]), (title, prop))
+
+    def test_xml_title_sources(self):
+        rdf = (f'<r:RDF xmlns:r="{RDF}" xmlns:o="{OWL}" xmlns:t="http://purl.org/dc/terms/">'
+               '<o:Ontology r:about="other"><t:title>Other</t:title></o:Ontology>'
+               '<o:Ontology r:about=""><t:title>Leaf</t:title></o:Ontology></r:RDF>')
+        owl = (f'<Ontology xmlns="{OWL}" ontologyIRI="{BASE}">'
+               '<Prefix name="t:" IRI="http://purl.org/dc/terms/"/>'
+               '<Annotation><AnnotationProperty abbreviatedIRI="rdfs:label"/>'
+               '<Literal>Label</Literal></Annotation>'
+               f'<Annotation><AnnotationProperty IRI="{DC_TITLE}"/><Literal>Other</Literal></Annotation>'
+               '<Annotation><AnnotationProperty abbreviatedIRI="t:title"/>'
+               '<Literal xml:lang="en">Leaf</Literal></Annotation></Ontology>')
+        for doc in [rdf, owl]:
+            result = self.read(doc)
+            self.assertEqual((result["title"], result["title_property"]), ("Leaf", TITLE))
+
     def test_rdf_header_refusals(self):
         for triples, reason in [
-            ("<leaf> a o:Class .", "missing-header"),
-            ("<a> a o:Ontology . <b> a o:Ontology .", "multiple-headers"),
             ("[] a o:Ontology .", "unnamed-ontology"),
             ("<> a o:Ontology ; o:versionIRI <a>, <b> .", "invalid-version"),
             ('<> a o:Ontology ; o:versionIRI "v1" .', "invalid-version"),

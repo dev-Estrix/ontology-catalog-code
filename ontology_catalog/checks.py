@@ -6,12 +6,13 @@ from ipaddress import ip_address
 import re
 from urllib.parse import urlsplit
 
-from .reading import ACCEPT, MAX_BYTES, MAX_DEPTH, MAX_DOCUMENTS, MAX_REDIRECTS
+from .reading import ACCEPT, MAX_BYTES, MAX_DEPTH, MAX_DOCUMENTS, MAX_REDIRECTS, MAX_TOTAL
 
 
 _FIELDS = frozenset((
     "asked", "started", "finished", "hops", "answered", "status", "media_type",
     "bytes", "sha256", "accept", "plain_http", "syntax", "ontology_iri",
+    "etag", "last_modified", "title", "title_property", "other_headers",
     "version_iri", "imports", "depth", "imported_by",
 ))
 _STAGES = ("address", "lookup", "connect", "tls", "request", "redirect", "status", "body")
@@ -43,7 +44,7 @@ def _iri(value):
 
 def _address(value):
     parts = _iri(value)
-    _check(parts.scheme in ("http", "https") and "#" not in value)
+    _check(parts.scheme in ("http", "https") and "#" not in value and "?" not in value)
     host = parts.hostname
     plain = parts.scheme == "http"
     default = "80" if plain else "443"
@@ -71,12 +72,17 @@ def _transfer(doc, failed):
     _check(doc["started"] <= doc["finished"])
     media = doc["media_type"]
     _check(media is None or (type(media) is str and _MEDIA.fullmatch(media)))
+    for field in ("etag", "last_modified"):
+        value = doc[field]
+        _check(value is None or (type(value) is str and len(value) <= 2048 and value.isprintable()))
     url = doc["asked"]
     plain = _address(url)
     hops = doc["hops"]
     _check(type(hops) is list and len(hops) <= MAX_REDIRECTS + 1)
     for i, hop in enumerate(hops):
-        _check(type(hop) is dict and hop.keys() == {"address", "scheme", "status", "location"})
+        fields = {"address", "scheme", "status", "location"}
+        _check(type(hop) is dict and hop.keys() in (fields, fields | {"query_omitted"}))
+        _check(hop.get("query_omitted", True) is True)
         _check(hop["address"] == url and hop["scheme"] == urlsplit(url).scheme)
         status = hop["status"]
         _check(type(status) is int and 100 <= status <= 599)
@@ -125,6 +131,7 @@ def validate_documents(documents: list, address: str, *, partial=False) -> None:
     _address(address)
     queue = deque([(address, 0, None)])
     seen = {address}
+    total = 0
     for i, doc in enumerate(documents):
         _check(queue and type(doc) is dict)
         target, depth, parent = queue.popleft()
@@ -139,21 +146,40 @@ def validate_documents(documents: list, address: str, *, partial=False) -> None:
         _transfer(doc, failed)
         if i:
             _check(documents[i - 1]["finished"] <= doc["started"])
+        total += doc["bytes"] or 0
+        _check(total <= MAX_TOTAL)
+        others = doc["other_headers"]
+        _check(type(others) is list)
+        for other in others:
+            _iri(other)
+        _check(others == sorted(set(others)) and doc["ontology_iri"] not in others)
+        title = doc["title"]
+        if title is None:
+            _check(doc["title_property"] is None)
+        else:
+            _check(type(title) is str and title.strip() and len(title) <= 4096)
+            _check(doc["title_property"] in (
+                "http://purl.org/dc/terms/title", "http://purl.org/dc/elements/1.1/title",
+                "http://www.w3.org/2000/01/rdf-schema#label",
+            ))
         names = doc["imports"]
         _check(type(names) is list)
         if failed or doc["syntax"] is None:
+            _check(not others and title is None)
             _check(final and doc["ontology_iri"] is doc["version_iri"] is doc["syntax"] is None and not names)
             return
         _check(doc["bytes"] > 0 and doc["syntax"] in ("Turtle", "RDF/XML", "OWL/XML"))
-        _iri(doc["ontology_iri"])
+        if doc["ontology_iri"] is not None:
+            _iri(doc["ontology_iri"])
         if doc["version_iri"] is not None:
             _iri(doc["version_iri"])
         if depth and not final:
-            _check(target in (doc["ontology_iri"], doc["version_iri"]))
+            _check(target in {n.partition("#")[0] for n in (doc["ontology_iri"], doc["version_iri"]) if n})
         for name in names:
             _iri(name)
         _check(names == sorted(set(names)))
         for name in names:
+            name = name.partition("#")[0]
             if name in seen:
                 continue
             if depth == MAX_DEPTH or len(seen) == MAX_DOCUMENTS:

@@ -1,0 +1,77 @@
+"""Header isolation uses invented documents and a fresh interpreter."""
+
+from hashlib import sha256
+from pathlib import Path
+import resource
+import subprocess
+from tempfile import TemporaryDirectory
+from unittest import TestCase
+from unittest.mock import patch
+
+from ontology_catalog import first_reader
+from ontology_catalog.header import HeaderError
+
+
+class FirstReaderTests(TestCase):
+    def setUp(self):
+        temp = TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.path = Path(temp.name) / "body"
+        self.path.write_bytes(
+            b"@prefix owl: <http://www.w3.org/2002/07/owl#> .\n"
+            b"<> a owl:Ontology ; owl:imports <soil> .\n"
+        )
+        self.base = "https://example.org/trees/leaf"
+        self.asked = "https://example.org/archive"
+        self.digest = sha256(self.path.read_bytes()).hexdigest()
+
+    def read(self, **options):
+        return first_reader.isolated_header(
+            self.path, self.base, asked=self.asked, digest=self.digest, **options
+        )
+
+    def test_separate_reader_uses_final_address(self):
+        with patch("ontology_catalog.header.read_header", side_effect=AssertionError):
+            result = self.read()
+        self.assertEqual(result["ontology_iri"], self.base)
+        self.assertEqual(result["imports"], ["https://example.org/trees/soil"])
+
+    def test_parser_returns_only_a_fixed_code(self):
+        self.path.write_bytes(b"<html>unexpected detail</html>")
+        self.digest = sha256(self.path.read_bytes()).hexdigest()
+        with self.assertRaises(HeaderError) as caught:
+            self.read()
+        self.assertEqual(caught.exception.code, "web-page")
+
+    def test_copy_change_before_parser_is_a_catalog_fault(self):
+        self.path.write_bytes(b"<html>unexpected detail</html>")
+        with self.assertRaises(ValueError):
+            self.read()
+
+    def test_worker_time_and_memory_limits_are_distinct(self):
+        with patch.object(subprocess, "run", side_effect=subprocess.TimeoutExpired([], 1)):
+            with self.assertRaises(HeaderError) as caught:
+                self.read(seconds=1)
+            self.assertEqual(caught.exception.code, "header-time")
+        ended = subprocess.CompletedProcess([], first_reader._NO_MEMORY, stdout=b"")
+        with patch.object(subprocess, "run", return_value=ended):
+            with self.assertRaises(HeaderError) as caught:
+                self.read()
+            self.assertEqual(caught.exception.code, "header-memory")
+
+    def test_abnormal_exit_is_not_a_memory_finding(self):
+        ended = subprocess.CompletedProcess([], -9, stdout=b"unexpected detail")
+        with patch.object(subprocess, "run", return_value=ended):
+            with self.assertRaises(ValueError) as caught:
+                self.read()
+            self.assertNotIn("unexpected detail", str(caught.exception))
+
+    def test_linux_limit_never_raises_a_tighter_existing_limit(self):
+        unlimited = resource.RLIM_INFINITY
+        cap = 2 * 1024**3
+        for limits, expected in (((unlimited, unlimited), cap), ((cap // 2, cap), cap // 2)):
+            with patch.object(first_reader.sys, "platform", "linux"), patch.object(
+                resource, "getrlimit", return_value=limits
+            ), patch.object(resource, "setrlimit") as apply:
+                first_reader._limit_memory()
+                apply.assert_called_once_with(resource.RLIMIT_AS, (expected, expected))

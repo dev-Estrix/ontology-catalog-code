@@ -2,7 +2,7 @@
 
 from unittest import TestCase
 
-from ontology_catalog.keys import BFO, draw, normalized, valid
+from ontology_catalog.keys import BFO, draw, normalized, valid, reserved
 
 
 def choices(sequence):
@@ -11,6 +11,11 @@ def choices(sequence):
 
 
 class KeyTests(TestCase):
+    def test_reserved_keys_of_every_kind(self):
+        self.assertEqual(len(reserved()), 193)
+        for body in reserved():
+            self.assertEqual(draw([], choices(body + "0000g0")), "oc-0000g017")
+
     def test_check_digits_and_alphabet(self):
         self.assertEqual(BFO, "oc-bf000088")
         for key in (BFO, "oc-zzzzzz02", "oc-qvr40m47", "oc-00ms0038"):

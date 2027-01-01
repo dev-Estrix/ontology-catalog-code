@@ -3,6 +3,7 @@
 from collections.abc import Iterable
 import re
 import secrets
+from pathlib import Path
 
 BFO = "oc-bf000088"
 _ALPHABET = "0123456789abcdefghjkmnpqrstvwxyz"
@@ -26,16 +27,25 @@ def valid(key: str) -> bool:
     return key == BFO or re.fullmatch("[0-9a-f]{7}", key[-7:]) is None
 
 
+def reserved():
+    """Reservations include family and view keys in the same numbering space."""
+    rows = Path(__file__).with_name("reserved.txt").read_text(encoding="ascii").splitlines()
+    if (len(set(rows)) != 193 or "bf0000" not in rows or
+            any(len(row) != 6 or not set(row) <= set(_ALPHABET) for row in rows)):
+        raise ValueError("Invalid key reservations")
+    return frozenset(rows)
+
+
 def draw(used_keys: Iterable[str], choose=secrets.choice) -> str:
     """Propose a key. Supply all reserved and retired keys as well as active ones."""
-    occupied = {BFO}
+    occupied = set(reserved())
     for key in used_keys:
         if not valid(key):
             raise ValueError("Invalid key in register")
-        occupied.add(key)
+        occupied.add(key[3:9])
     for _ in range(128):
         proposed = _key("".join(choose(_ALPHABET) for _ in range(6)))
-        if proposed not in occupied and valid(proposed):
+        if proposed[3:9] not in occupied and valid(proposed):
             return proposed
     raise ValueError("Could not allocate a free key")
 

@@ -15,8 +15,8 @@ OUTCOMES = {
     "header-only": "Header only",
 }
 CHANGES = {
-    "unchanged": "The checked files match the approved reading.",
-    "root": "The main file has changed since approval. A curator needs to review the change.",
+    "unchanged": "The checked files match the listed reading.",
+    "root": "The main file has changed since listing. A curator needs to review the change.",
     "imports": (
         "Only the imports changed. The main file is unchanged. "
         "A curator needs to review the imports."
@@ -30,6 +30,8 @@ CHANGES = {
 
 def _text(value):
     # Keep untrusted directional controls from changing the order of surrounding text.
+    if re.search(r"\bfile:", str(value), re.I):
+        return "Local reference withheld"
     text = re.sub(r"[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]", "\ufffd", str(value))
     return escape(text)
 
@@ -141,6 +143,14 @@ def _stop_text(stop):
     )
 
 
+def _header_note(data):
+    if data.get("other_headers"):
+        return "The file has several ontology headers. The evidence identifies the header used and the others, as read."
+    if data.get("syntax") and not data.get("ontology_iri"):
+        return "The file has no ontology header, as read."
+    return ""
+
+
 def _latest(row):
     latest = row.get("latest")
     parts = ['<aside class="notice']
@@ -152,10 +162,13 @@ def _latest(row):
         stop = latest.get("stop")
         if stop:
             parts.append(_stop_text(stop))
+        note = _header_note(latest)
+        if note and latest.get("documents"):
+            parts.append(f"<p>{note}</p>")
         if latest["outcome"] == "header-only":
             parts.append(
                 "<p>Only the headers have been read. The catalog still needs to check the axioms. "
-                "This reading cannot be approved yet.</p>"
+                "This reading cannot be listed yet.</p>"
             )
         elif not stop and latest["outcome"] == "complete" and not row.get("key"):
             parts.append("<p>A curator can now review this submission for listing.</p>")
@@ -164,7 +177,7 @@ def _latest(row):
     if row.get("key"):
         parts.append(_change(row))
         if latest and (latest.get("stop") or row.get("change") in ("root", "imports", "identity")):
-            parts.append("<p>The approved reading remains listed.</p>")
+            parts.append("<p>The listed reading stays in place.</p>")
     return "".join(parts) + "</aside>"
 
 
@@ -185,11 +198,19 @@ def _load(value):
     return "Loaded" if value is True else "No successful load recorded"
 
 
-def _owl_evidence(report):
+def _owl_count(report, count, unit):
+    if count is None:
+        return "Not recorded"
+    version = report.get("owlapi_version")
+    reader = "OWL API" + (f" {_text(version)}" if version else "")
+    return f"{_value(count)} {unit if count == 1 else unit + 's'}, as read by the {reader}"
+
+
+def _owl_evidence(report, show_examples):
     overview = [
         _fact("Main file alone", _load(report.get("root_alone"))),
         _fact("With imports", _load(report.get("with_imports"))),
-        _fact("Axioms with imports", _value(report.get("closure_axioms"))),
+        _fact("Axioms with imports", _owl_count(report, report.get("closure_axioms"), "axiom")),
     ]
     sections = [
         f'<h3>OWL API {_value(report.get("owlapi_version"))} · Axioms as read</h3>',
@@ -207,28 +228,57 @@ def _owl_evidence(report):
             _fact("Ontology IRI", _value(doc.get("ontology_iri"))),
             _fact("Version IRI", "None found" if parsed and version is None else _value(version)),
             _fact("Direct imports", _imports(doc.get("imports") if parsed else None)),
-            _fact("Axioms", _value(doc.get("axioms"))),
-            _fact("Guessed declarations", _value(doc.get("guessed"))),
-            _fact("Unparsed triples", _value(doc.get("unparsed"))),
+            _fact("Axioms", _owl_count(report, doc.get("axioms"), "axiom")),
+            _fact("Logical axioms", _owl_count(report, doc.get("logical_axioms"), "logical axiom")),
+            _fact("Guessed declarations", _owl_count(report, doc.get("guessed"), "declaration")),
+            _fact("Undeclared annotation properties beyond those guesses",
+                  _owl_count(report, doc.get("undeclared_annotations"), "property")),
+            _fact("Local names withheld", _owl_count(report, doc.get("file_names"), "name")),
+            _fact("Unparsed triples", _owl_count(report, doc.get("unparsed"), "triple")),
         ]
+        if show_examples:
+            for field, label in (("guessed_examples", "Names used without a declaration"),
+                                 ("undeclared_examples", "Additional undeclared annotation properties"),
+                                 ("unparsed_examples", "Statements left unread")):
+                examples = doc.get(field)
+                if examples:
+                    items = "".join(f"<li><code>{_value(s)}</code></li>" for s in examples[:20])
+                    facts.append(_fact(label, f"<p>Examples as read</p><ul>{items}</ul>"))
         sections.append(f'<h4>OWL API · {heading}</h4><dl>{"".join(facts)}</dl>')
     return "".join(sections)
 
 
-def _evidence(reading):
+def _header_facts(data, show_title):
     facts = []
-    if reading.get("ontology_iri"):
-        facts.append(_fact("Ontology IRI", _value(reading["ontology_iri"])))
-        facts.append(_fact("Version IRI", _value(reading.get("version_iri")) if reading.get("version_iri") else "None declared"))
-        facts.append(_fact("Syntax", _value(reading.get("syntax"))))
-        facts.append(_fact("Direct imports", _imports(reading.get("imports"))))
+    note = _header_note(data)
+    if note:
+        facts.append(_fact("Header", note))
+    if data.get("ontology_iri"):
+        facts.append(_fact("Ontology IRI as read", _value(data["ontology_iri"])))
+        version = _value(data["version_iri"]) if data.get("version_iri") else "None declared"
+        facts.append(_fact("Version IRI as read", version))
+    if data.get("other_headers"):
+        facts.append(_fact("Other headers as read", _imports(data["other_headers"])))
+    if show_title and data.get("title"):
+        facts.append(_fact("Title as read", _value(data["title"])))
+        facts.append(_fact("Title property", _value(data.get("title_property"))))
+    if data.get("syntax"):
+        facts.append(_fact("File syntax", _value(data["syntax"])))
+        facts.append(_fact("Direct imports as read", _imports(data.get("imports"))))
+    return facts
+
+
+def _evidence(reading, listed):
+    facts = []
+    if reading.get("documents") or reading.get("ontology_iri"):
+        facts.extend(_header_facts(reading, listed))
     if reading.get("fingerprint"):
         facts.append(_fact("Fingerprint", f'<code>{_text(reading["fingerprint"])}</code>'))
     if reading.get("stop"):
         facts.append(_fact("Stop code", f'<code>{_text(reading["stop"]["code"])}</code>'))
     body = f'<dl>{"".join(facts)}</dl>' if facts else ""
     if reading.get("owl"):
-        body += _owl_evidence(reading["owl"])
+        body += _owl_evidence(reading["owl"], listed)
     for i, doc in enumerate(reading.get("documents", [])):
         heading = f"Document {i + 1}"
         if doc.get("depth") is not None:
@@ -236,15 +286,14 @@ def _evidence(reading):
         items = [_fact("Requested", _value(doc.get("asked")))]
         if doc.get("imported_by"):
             items.append(_fact("Imported by", _value(doc["imported_by"])))
-        if doc.get("ontology_iri"):
-            items.append(_fact("Ontology IRI as read", _value(doc["ontology_iri"])))
-            version = _value(doc.get("version_iri")) if doc.get("version_iri") else "None declared"
-            items.append(_fact("Version IRI as read", version))
-            items.append(_fact("File syntax", _value(doc.get("syntax"))))
+        items.extend(_header_facts(doc, listed))
         for hop in doc.get("hops", []):
             items.append(_fact("Response", f'{_value(hop.get("address"))} · HTTP {_value(hop.get("status"))}'))
+        if any(hop.get("query_omitted") for hop in doc.get("hops", [])):
+            items.append(_fact("Redirect", "A query was omitted from the recorded address."))
         items.append(_fact("Answered", _value(doc.get("answered"))))
-        for label, name in (("HTTP status", "status"), ("Media type", "media_type"), ("Bytes", "bytes"), ("SHA-256", "sha256")):
+        for label, name in (("HTTP status", "status"), ("Media type", "media_type"),
+                            ("Accept header", "accept"), ("Bytes", "bytes"), ("SHA-256", "sha256")):
             if doc.get(name) is not None:
                 items.append(_fact(label, _value(doc[name])))
         body += f'<h3>{heading}</h3><dl>{"".join(items)}</dl>'
@@ -263,12 +312,42 @@ def _plain_http(reading):
 def _address_note(row):
     listed = row.get("listed_address")
     if row.get("key") and listed and listed != row["address"]:
-        label = "the ontology IRI" if listed == row["approved"].get("ontology_iri") else "the listed address"
+        label = "the ontology IRI" if listed == row["listed"].get("ontology_iri") else "the listed address"
         return (
             f'<p><strong>The catalog checks this listing at {label}</strong> · {_value(listed)}</p>'
             '<p>The latest attempt and last successful reading refer to that address.</p>'
         )
     return ""
+
+
+def _main_digest(reading):
+    documents = reading.get("documents")
+    return documents[0].get("sha256") if documents else None
+
+
+def _file_comparison(submitted, alternate):
+    left, right = _main_digest(submitted), _main_digest(alternate)
+    if not right:
+        return "<p>The catalog obtained no complete document at the ontology IRI during this check.</p>"
+    if not left:
+        return "<p>The catalog could not compare the two main files.</p>"
+    data = "The two addresses returned the same bytes." if left == right else "The two addresses returned different bytes."
+    if not all(r.get("syntax") for r in (submitted, alternate)):
+        return f"<p>{data} The catalog could not compare their stated versions.</p>"
+    first, second = submitted.get("version_iri"), alternate.get("version_iri")
+    if not first and not second:
+        version = "Neither file states a version IRI, as read."
+    elif first == second:
+        version = f"Both files state the same version IRI, as read · {_value(first)}"
+    elif first and second:
+        version = (
+            f"The files state different version IRIs, as read. The submitted file states {_value(first)}. "
+            f"The file at the ontology IRI states {_value(second)}."
+        )
+    else:
+        origin = "submitted address" if first else "ontology IRI"
+        version = f"Only the file at the {origin} states a version IRI, as read · {_value(first or second)}"
+    return f"<p>{data} {version}</p>"
 
 
 def _alternate_note(alternate, submitted):
@@ -284,9 +363,27 @@ def _alternate_note(alternate, submitted):
             parts.append("<p>The file at that address declares the same ontology IRI.</p>")
         else:
             parts.append(f'<p>Ontology IRI as read at that address · {_value(alternate["ontology_iri"])}</p>')
+    parts.append(_file_comparison(submitted or {}, alternate))
     if alternate.get("stop"):
         parts.append(_stop_text(alternate["stop"]))
     return "".join(parts) + "</aside>"
+
+
+def _duplicate(row):
+    n = _number(row)
+    original = _number({"number": row["duplicate_of"]})
+    if n == original:
+        raise ValueError("A submission cannot refer to itself")
+    body = f"""
+<div class="flow">
+  <p class="eyebrow">{_practice(row)}Already submitted</p>
+  <h1>Submission #{n}</h1>
+  <p>This submission has an earlier reference. It creates no additional listing.</p>
+  <p><a href="../../submissions/{original}/index.html">Open the first submission #{original}</a></p>
+  <p>If the first submission is still waiting, close its issue and reopen it to request another check.</p>
+  <p><a href="../../api/v1/submissions/{n}.json">View this record as JSON</a></p>
+</div>"""
+    return _frame(f"Submission #{n}", "../../", body, noindex=True)
 
 
 def _detail(row, is_listing):
@@ -294,8 +391,14 @@ def _detail(row, is_listing):
     key = _key(row) if is_listing or row.get("key") else None
     path = f"ontologies/{key}" if is_listing else f"submissions/{number}"
     label = f"Listing {key}" if is_listing else f"Submission #{number}"
-    reference = row.get("approved") or row.get("latest") or {}
-    title = reference.get("ontology_iri")
+    reference = row.get("listed") or row.get("latest") or {}
+    name = row.get("name") if key and row.get("listed") else None
+    title = name or reference.get("ontology_iri")
+    source = ""
+    if name:
+        prop = reference.get("title_property") if name == reference.get("title") else None
+        origin = _value(prop) if prop else _value(row.get("name_source"))
+        source = f'<p class="muted">Name source · {origin}</p>'
     link = ""
     if is_listing:
         link = f'<a href="../../submissions/{number}/index.html">Submission #{number}</a>'
@@ -303,7 +406,7 @@ def _detail(row, is_listing):
         link = f'<a href="../../ontologies/{key}/index.html">Open listing {key}</a>'
     readings = []
     if key:
-        readings.extend([("Approved reading", row.get("approved")), ("Last successful reading", row.get("last_successful"))])
+        readings.extend([("Listed reading", row.get("listed")), ("Last successful reading", row.get("last_successful"))])
     readings.append(("Latest attempt", row.get("latest")))
     banner = _practice(row) + (label if title else "Intake")
     if not key:
@@ -312,6 +415,7 @@ def _detail(row, is_listing):
 <div class="flow">
   <p class="eyebrow">{banner}</p>
   <h1>{_value(title or label)}</h1>
+  {source}
   <p class="muted">Submitted address · {_value(row["address"])}</p>
   {_address_note(row)}
 </div>
@@ -339,15 +443,20 @@ def _detail(row, is_listing):
         if reading:
             opened = " open" if name == "Latest attempt" else ""
             summary = f'{name} · {_outcome(reading)} · {_date(reading)}'
-            body += f'<details{opened}><summary>{summary}</summary>{_evidence(reading)}</details>'
+            listed = bool(key and reading == row.get("listed"))
+            body += f'<details{opened}><summary>{summary}</summary>{_evidence(reading, listed)}</details>'
     return _frame(label, "../../", body + "</section>", noindex=not is_listing)
 
 
 def submission(row):
+    if row.get("duplicate_of") is not None:
+        return _duplicate(row)
     return _detail(row, False)
 
 
 def listing(row):
+    if row.get("duplicate_of") is not None:
+        raise ValueError("Duplicate submissions have no separate listing")
     return _detail(row, True)
 
 
@@ -355,12 +464,12 @@ def _entries(rows):
     cards = []
     for row in rows:
         key = _key(row)
-        iri = row["approved"].get("ontology_iri") or key
+        title = row.get("name") or row["listed"].get("ontology_iri") or key
         latest = row.get("latest")
         cards.append(f"""
 <li class="panel">
   <div class="row-heading">
-    <h3><a href="ontologies/{key}/index.html">{_value(iri)}</a></h3>
+    <h3><a href="ontologies/{key}/index.html">{_value(title)}</a></h3>
     <span class="label">{_practice(row)}{key}</span>
   </div>
   <p>Latest attempt · {_outcome(latest)} · {_date(latest)}</p>
@@ -385,7 +494,7 @@ def _run_summary(run):
 def home(rows, run=None):
     listings, practice = [], []
     for row in rows:
-        if row.get("key"):
+        if row.get("key") and row.get("duplicate_of") is None:
             (practice if row.get("practice") else listings).append(row)
     count = len(listings)
     cards = _entries(listings) if listings else '<p class="muted">No ontologies are listed yet.</p>'
@@ -416,7 +525,7 @@ def home(rows, run=None):
 <section class="notice" id="submit">
   <h2>Submit an ontology</h2>
   <p>Open a submission issue in the catalog’s GitHub repository. Enter the address of the ontology file once.
-  Keep the issue number as your reference. The result page stays at the same link after approval.</p>
+  Keep the issue number as your reference. If the ontology is listed, this link still leads to it.</p>
 </section>"""
     return _frame("Browse", "", body, "Catalog")
 
@@ -430,8 +539,9 @@ def about():
 </div>
 <section class="flow">
   <h2>Reading a listing</h2>
-  <p>The approved reading is the one a curator accepted. A later check cannot change it.
-  The last successful reading is the most recent complete check of that same ontology.
+  <p>The listed reading is the one a curator chose. A later check cannot change it.
+  The last successful reading is the most recent check in which both readers read every file
+  and the main file’s ontology identifier matched the listing, including when both lacked an identifier.
   The latest attempt records what happened even if the check stopped.</p>
   <p>A file can import another file. An import can change while the main file stays the same.
   A SHA-256 digest identifies the bytes the catalog received. The fingerprint combines the addresses and digests of the files checked.</p>
@@ -441,6 +551,17 @@ def about():
   <h2>How far the checks go</h2>
   <p>Under the draft standard <cite>The File Decides</cite>, a claim needs to be traceable to the files read.
   The catalog gives the source address, the identifiers stated in the file and the limits of the check where available.</p>
+  <p>OWL 2 expects one ontology header in an RDF document. When a file has none or has several,
+  the catalog reports what it found as read. Where several remain after excluding imports,
+  the reader chooses by address, then version identifier, then number of statements, then identifier order.</p>
+  <p>OWL API reports the axioms it read. Guessed declarations and statements left unread
+  can limit that reading. The evidence shows available counts and up to twenty examples per group
+  from the listed reading. A missing count leaves that question open.</p>
   <p>A header alone cannot establish that every import was read, that every axiom was understood
   or that the ontology is consistent. The catalog makes no claim of conformance to the standard.</p>
+</section>
+<section class="flow">
+  <h2>What is still missing</h2>
+  <p>The site and API do not yet offer comparisons, ontology family information,
+  statistics beyond basic axiom counts, term search, classification or reasoning.</p>
 </section>""", "About")

@@ -17,7 +17,8 @@ def answer(documents):
         "closure_axioms": len(documents),
         "documents": [
             {"ontology_iri": d["ontology_iri"], "version_iri": d["version_iri"], "imports": d["imports"],
-             "axioms": 1, "unparsed": 0, "guessed": 0} for d in documents
+             "axioms": 1, "unparsed": 0, "guessed": 0, "logical_axioms": 0, "guessed_annotations": 0,
+             "undeclared_annotations": 0, "undeclared_examples": [], "guessed_examples": [], "unparsed_examples": [], "file_names": 0} for d in documents
         ],
     }
 
@@ -51,9 +52,36 @@ class EvidenceTests(TestCase):
                                      ("axioms", 0, "empty-ontology")]:
             report = deepcopy(self.report)
             report["documents"][0][field] = value
+            if field == "guessed":
+                report["documents"][0]["guessed_annotations"] = 1
+            if field == "axioms":
+                report["documents"][1]["axioms"] = 0
             result = evidence.combine(self.headers, report)
             self.assertEqual(result["stop"]["code"], reason)
             self.assertNotEqual(result["outcome"], "complete")
+
+    def test_undeclared_annotation_separate_from_metadata(self):
+        self.report["documents"][0].update(undeclared_annotations=1, undeclared_examples=["<urn:test:label>"])
+        result = evidence.combine(self.headers, self.report)
+        self.assertEqual(result["outcome"], "incomplete")
+        self.assertTrue(evidence.successful(result, ROOT))
+        self.assertFalse(evidence.successful(result, LEAF))
+        self.assertEqual(evidence.validate(result, ROOT)["stop"]["code"], "axiom-guessed")
+        result["owl"]["documents"][0]["undeclared_examples"] = ["file:///tmp/data"]
+        with self.assertRaises(ValueError):
+            evidence.validate(result, ROOT)
+
+    def test_usable_axioms_in_a_partial_download(self):
+        fixture = Practice()
+        fixture.routes.pop(LEAF)
+        headers = inspect(ROOT, fixture)
+        report = answer(headers["documents"][:1])
+        report.update(with_imports=False, closure_axioms=None, code="axiom-scope")
+        report["documents"][0]["undeclared_annotations"] = None
+        result = evidence.combine(headers, report)
+        self.assertEqual(result["stop"]["code"], "status-not-200")
+        self.assertFalse(evidence.successful(result, ROOT))
+        self.assertEqual(evidence.validate(result, ROOT)["outcome"], "incomplete")
 
     def test_invalid_records(self):
         base = evidence.combine(self.headers, self.report)

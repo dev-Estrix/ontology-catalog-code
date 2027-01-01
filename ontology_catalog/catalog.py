@@ -6,7 +6,7 @@ from pathlib import Path
 from shutil import copyfile
 from tempfile import NamedTemporaryFile, TemporaryDirectory
 
-from .reading import inspect, reading
+from .reading import inspect, reading, target
 from .stops import explain
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -52,7 +52,7 @@ def intake(n, address, data, transport):
     from .pages import NOTICE
     n = number(n)
     existing = submissions(data)
-    safe = transport.check_address(address) is None
+    safe = "?" not in target(address) and transport.check_address(target(address)) is None
     public_address = address if safe else None
     if n in existing:
         if existing[n]["address"] != public_address:
@@ -60,15 +60,15 @@ def intake(n, address, data, transport):
         return existing[n]
     if safe:
         for row in existing.values():
-            if row["address"] == address:
+            if row["address"] and target(row["address"]) == target(address):
                 return row
         latest = inspect(address, transport)
     else:
-        latest = reading([], stop=explain("address-not-accepted"))
+        latest = reading([], stop=explain("address-query" if "?" in target(address) else "address-not-accepted"))
     row = {
         "number": n, "address": public_address, "key": None,
         "practice": getattr(transport, "practice", False) is True,
-        "approved": None, "last_successful": None, "latest": latest,
+        "listed": None, "last_successful": None, "latest": latest,
         "change": None, "notice": NOTICE,
     }
     add_file(data / "submissions" / f"{n}.json", row)
