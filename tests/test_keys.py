@@ -48,9 +48,9 @@ class KeyTests(TestCase):
         self.assertFalse(valid("oc-g0000097"))
         choose = choices("bf0000" "zzzzzz" "abcdff" "g00000" "0000g0")
         self.assertEqual(draw(["oc-zzzzzz02"], choose), "oc-0000g017")
-        with self.assertRaises(ValueError):
+        with self.assertRaises(RegisterFault):
             draw([], choices("bf0000" * 128))
-        with self.assertRaises(ValueError):
+        with self.assertRaises(RegisterFault):
             draw(["oc-zzzzzz42"], choices("0000g0"))
 
     def test_comparison_only_discards_scheme_host_case_and_trailing_separators(self):

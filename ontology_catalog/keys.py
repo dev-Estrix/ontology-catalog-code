@@ -55,13 +55,13 @@ def draw(used_keys: Iterable[str], choose=secrets.choice) -> str:
     occupied = set(reserved())
     for key in used_keys:
         if not valid(key):
-            raise ValueError("Invalid key in register")
+            raise RegisterFault("Invalid key in register")
         occupied.add(key[3:9])
     for _ in range(128):
         proposed = _key("".join(choose(_ALPHABET) for _ in range(6)))
         if proposed[3:9] not in occupied and valid(proposed):
             return proposed
-    raise ValueError("Could not allocate a free key")
+    raise RegisterFault("Could not allocate a free key")
 
 
 def normalized(iri: str) -> str:

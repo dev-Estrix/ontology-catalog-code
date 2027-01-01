@@ -324,7 +324,7 @@ jobs:
                 ;;
             esac
           fi
-          # How much of the hour's allowance of requests is left to the runs, for whoever paces many submissions.
+          # How much of the hour's allowance of requests is left to the runs.
           gh api rate_limit --jq '.resources.core | "Requests left this hour: \(.remaining) of \(.limit)"' || true
 
   fault:

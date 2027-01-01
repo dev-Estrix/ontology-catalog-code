@@ -203,7 +203,6 @@ def about():
             "The check at the previously chosen ontology IRI stopped. See latest for that stop. "
             "The earlier pair stays in submitted and alternate and cannot authorize listing.",
             "A server pause at the ontology IRI or after a redirect does not count as a failed request. "
-            "Earlier records may count a pause as one of the two unsuccessful checks. "
             "When present, pending_iri_stop_at dates an earlier failed check at the ontology IRI.",
             "If previous_iri_stop_at is present, it dates the earlier of the two unsuccessful checks at the "
             "ontology IRI that led to a change of candidate address. The later check, recorded in alternate, "
@@ -216,6 +215,8 @@ def about():
             "Older records lack it.",
             "Each full reading records the files it checked in documents. For an import, look there for its own "
             "version_iri and sha256.",
+            "If local_names is present on a document, the file makes names from a path on one computer. The catalog then "
+            "keeps the counts of its axiom reading and leaves out the examples.",
             "In a history event, imports lists the recorded imports. An empty list means that no import request was "
             "recorded. After a catalog error, requests may have been made without a record.",
             "An event may give imports_as_in in place of imports. It is the ordinal of an earlier event in the same "

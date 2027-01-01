@@ -278,10 +278,8 @@ def approve(n, address, records, data, answer, marker, *, decided_at=None, said=
         return finish("There is no submission with this reference. Submit the address using the form.")
     if not address or row["address"] != address:
         return finish("The address on this issue differs from the recorded address. No listing changed.")
-    if original := row.get("duplicate_of"):
-        if submissions(data)[number(original)].get("status") != "withdrawn":
-            return finish(f"This ontology already has a reference at #{original}.")
-        row = dict(row, duplicate_of=None)
+    if row["duplicate_of"]:
+        return finish(f"This ontology already has a reference at #{number(row['duplicate_of'])}.")
     known = active(records, data, repair=n)
     key = row["key"]
     # A retry after a refused push must use both trees as they now stand.
