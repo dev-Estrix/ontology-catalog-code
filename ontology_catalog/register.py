@@ -187,14 +187,14 @@ def withdraw(key, reason, records, data):
     return result
 
 
-def recheck(data, row, reading):
+def recheck(data, row, reading, recorded_at=None):
     key = row["key"]
     saved = load(data / "submissions" / f"{number(row['number'])}.json", 6 * MAX_RESULT)
     require(saved.get("status", "listed") == row.get("status", "listed") == "listed")
     require(saved["key"] in (None, key) and keys.valid(key))
     validate(reading, row["listed_address"])
     folder = data / "readings" / key
-    history.append(data / "history" / f"{key}.jsonl", reading)
+    history.append(data / "history" / f"{key}.jsonl", reading, recorded_at)
     if successful(reading, row["listed"]["ontology_iri"]):
         save(folder / "last-successful.json", reading)
     save(folder / "latest.json", reading)
@@ -217,6 +217,16 @@ def _issue(records, active_rows, row):
         require(not row["practice"] and keys.valid(key) and key not in active_rows)
         return key, former, None, by_address
     return keys.draw(active_rows), [], None, False
+
+
+def _recorded(row):
+    """No page showed the latest reading before this time.
+
+    An older record lacks the time of recording, and the time of its check stands in for it.
+    """
+    newest = row["history"][-1] if row["key"] else row
+    checked = utc(row["latest"]["checked_at"])
+    return max(checked, utc(newest.get("recorded_at", checked)))
 
 
 def approve(n, address, records, data, answer, marker, *, decided_at=None):
@@ -257,12 +267,13 @@ def approve(n, address, records, data, answer, marker, *, decided_at=None):
         repair = not ref.exists() or load(ref) != before
         if not repair and event and event in row["decision"]["runs"]:
             return finish(f"This decision was already recorded for {key}. No newer reading was selected.", key)
-    if decided_at is not None and utc(row["latest"]["checked_at"]) > decided_at:
-        return finish("The latest check finished after the curator’s decision. No listing changed. "
-                      "Review the latest reading and set the label again.")
+    # A repair selects no reading, so it needs no newer label.
     if key and repair:
         save(ref, before)
-        return finish(f"The record for {key} is in place. No new key was issued.", key)
+        return finish(f"The record for {key} is in place. No new key was issued and no newer reading was selected.", key)
+    if decided_at is not None and _recorded(row) > decided_at:
+        return finish(f"The check of {row['latest']['checked_at']} was recorded after the curator’s decision. "
+                      "No listing changed. When the page shows that check, review it and set the label again.")
     # A check of a listing counts as it was recorded, even if the present program would judge it better.
     if not successful(row["latest"], row["latest"]["ontology_iri"]) or key and not row["history"][-1]["read"]:
         return finish("The latest check does not support listing. See the reason on the submission page.")
@@ -289,7 +300,7 @@ def approve(n, address, records, data, answer, marker, *, decided_at=None):
             note = (f" This key was issued earlier for ‘{former_ids[0]}’. Only the address matches that entry, "
                     "so check that this file is the same ontology.")
         row.update(key=key, former_ids=former_ids, day_added=utc_now()[:10])
-        recheck(data, dict(row, listed=result), result)
+        recheck(data, dict(row, listed=result), result, row.pop("recorded_at", None))
     runs = dict(row.get("decision", {}).get("runs", {}))
     if event:
         runs[event] = digest(result)
@@ -301,4 +312,5 @@ def approve(n, address, records, data, answer, marker, *, decided_at=None):
     save(data / "readings" / key / "listed.json", result)
     save(data / "submissions" / f"{n}.json", row)
     save(records / "ontologies" / f"{key}.json", _record(row))
-    return finish(f"The curator listed the reading for {key}. Submission #{n} remains its reference.{note}", key)
+    return finish(f"The curator listed the reading of {result['checked_at']} for {key}. "
+                  f"Submission #{n} remains its reference.{note}", key)

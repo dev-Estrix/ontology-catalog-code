@@ -20,8 +20,8 @@ from tests.test_evidence import simulated_reader
 CASES = (
     ("forest", "Forest habitats", "Matches the listed reading"),
     ("coast", "Coastal birds", "Only the imported file changed"),
-    ("river", "River systems", "Latest check stopped"),
-    ("meadow", "Meadow plants", "The latest check finished after an earlier check stopped"),
+    ("river", "River systems", "No file received at the latest check"),
+    ("meadow", "Meadow plants", "File received again after one attempt that received none"),
     ("orchard", "Orchard trees", "Waiting for review"),
 )
 TIDES = practice.ORIGIN + "/tides"

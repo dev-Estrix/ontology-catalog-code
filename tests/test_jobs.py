@@ -15,7 +15,7 @@ from unittest.mock import patch
 from urllib.parse import urlsplit
 
 from ontology_catalog.__main__ import main, parse, run
-from ontology_catalog import catalog, history, jobs, process, reading, register, waits
+from ontology_catalog import accept, catalog, history, jobs, process, reading, register, waits
 from ontology_catalog.evidence import load
 from ontology_catalog.files import save
 from ontology_catalog.reading import utc_now
@@ -241,9 +241,19 @@ class Jobs(TestCase):
         self.source.routes[ROOT] = 200, turtle(LEAF)
         self.source.routes[LEAF] = 200, b"<!doctype html><html><title>Leaf</title></html>"
         self.submit()
+        reply = self.reply.read_text()
+        self.assertIn("read the file at the submitted address", reply)
+        self.assertIn("identifier returned a web page", reply)
+        self.assertIn("publisher", reply)
         self.assertEqual(self.source.asked, [ROOT, LEAF])
         key = self.approve()
         self.assertTrue(key)
+        initial = self.site("initial-web")
+        for path in ("index.html", "submissions/1/index.html", f"ontologies/{key}/index.html"):
+            page = (initial / path).read_text()
+            self.assertIn("This is the listed reading. No later check is recorded", page)
+            self.assertNotIn("matched the listed reading", page)
+            self.assertIn("identifier returned a web page", page)
         self.source.asked.clear()
         self.submit(None)
         self.assertEqual(self.source.asked, [ROOT])
@@ -256,7 +266,10 @@ class Jobs(TestCase):
             self.assertNotIn("Nobody needs to act", page)
             if path != "index.html":
                 self.assertIn("there was no second copy to compare", page)
-                self.assertIn("publisher can say whether", page)
+                self.assertIn("Optional for the publisher", page)
+                self.assertIn("If the publisher wants", page)
+                self.assertIn("reader recognized HTML", page)
+                self.assertIn("server used the general file label application/octet-stream", page)
                 self.assertIn("not by itself an error", page)
                 self.assertNotIn("different bytes", page)
                 self.assertNotIn("Earlier reading at the submitted address", page)
@@ -264,6 +277,32 @@ class Jobs(TestCase):
         self.assertEqual(api["alternate"]["stop"]["code"], "web-page")
         self.assertEqual(api["listed_address"], ROOT)
         self.assertEqual(api["latest"]["outcome"], "complete")
+
+    def test_stop_at_the_iri_distinguishes_the_submitted_reading(self):
+        self.source.routes[ROOT] = 200, turtle(LEAF, version=LEAF + "/first")
+        self.source.routes[LEAF] = 200, turtle(LEAF, [ORIGIN + "/gone"], version=LEAF + "/next")
+
+        def limited(folder, documents):
+            report = simulated_reader(folder, documents)
+            if documents[0]["asked"] == ROOT:
+                report["documents"][0].update(unparsed=1, unparsed_examples=["urn:test:note"])
+                report["code"] = "axiom-unparsed"
+            return report
+
+        for number, reader, finding in ((1, simulated_reader, "completely"), (2, limited, "with a limitation")):
+            self.submit(number, reader=reader)
+            page = (self.site(f"iri-{number}") / f"submissions/{number}/index.html").read_text()
+            for text in (page, self.reply.read_text()):
+                self.assertIn("read the submitted file " + finding, text)
+                self.assertIn("file at the ontology IRI", text)
+                self.assertIn("if a curator listed this submission", text)
+                self.assertLess(text.index("read the submitted file"), text.index("HTTP 404"))
+            self.assertIsNone(self.approve(number))
+
+        self.source.routes[ROOT] = 200, turtle(LEAF, [ORIGIN + "/absent"])
+        self.submit(3)
+        self.assertNotIn("read the submitted file", self.reply.read_text())
+        self.assertNotIn("read the submitted file", (self.site("both") / "submissions/3/index.html").read_text())
 
     def test_a_paused_import_cannot_hide_a_new_reading_at_the_iri(self):
         self.source.routes[ROOT] = 200, turtle(LEAF)
@@ -320,6 +359,62 @@ class Jobs(TestCase):
         self.assertNotIn("retry_submitted", catalog.submissions(self.data)[1])
         self.assertTrue(self.approve())
 
+    def test_second_failure_at_the_chosen_iri_offers_only_the_fresh_submitted_reading(self):
+        self.source.routes[ROOT] = 200, turtle(LEAF)
+        self.submit()
+        self.source.routes[LEAF] = 404, b""
+        with patch.dict(os.environ, GITHUB_EVENT_NAME="workflow_dispatch"):
+            self.submit()
+            first = catalog.submissions(self.data)[1]
+            self.assertEqual(first["listed_address"], LEAF)
+            for text in (self.reply.read_text(), (self.site("first-stop") / "submissions/1/index.html").read_text()):
+                self.assertIn("No file received at the ontology IRI", text)
+                self.assertIn("If the next check also fails there", text)
+            self.assertIsNone(self.approve())
+            self.source.routes[ROOT] = 200, turtle(LEAF, version=LEAF + "/latest")
+            self.source.routes[LEAF] = 200, b'{"message":"maintenance"}'
+            self.submit()
+        latest = catalog.submissions(self.data)[1]
+        self.assertEqual(latest["previous_iri_stop_at"], first["latest"]["checked_at"])
+        self.assertNotIn("retry_submitted", latest)
+        self.assertEqual(latest["latest"], latest["submitted"])
+        self.assertEqual(latest["listed_address"], ROOT)
+        for text in (self.reply.read_text(), (self.site("second-stop") / "submissions/1/index.html").read_text()):
+            self.assertIn("changed to the submitted address", text)
+        key = self.approve()
+        listed = register.active(self.records, self.data)[key]
+        self.assertEqual(listed["listed_address"], ROOT)
+        self.assertEqual(listed["listed"]["version_iri"], LEAF + "/latest")
+        self.source.asked.clear()
+        self.submit(None)
+        self.assertEqual(self.source.asked, [ROOT])
+
+    def test_unreadable_headers_preserve_the_pair_and_two_failures_explain_both_stops(self):
+        self.source.routes[ROOT] = 200, turtle(LEAF)
+        self.submit()
+        before = catalog.submissions(self.data)[1]
+        with patch.dict(os.environ, GITHUB_EVENT_NAME="workflow_dispatch"):
+            self.source.routes[ROOT] = 200, b'{"message":"maintenance"}'
+            self.submit()
+            kept = catalog.submissions(self.data)[1]
+            self.assertEqual(kept["submitted"], before["submitted"])
+            self.assertEqual(kept["alternate"], before["alternate"])
+            self.assertIsNone(self.approve())
+            self.source.routes[ROOT] = 200, turtle(LEAF, [ORIGIN + "/gone"])
+            self.source.routes[LEAF] = 200, b"Unavailable for maintenance"
+            self.submit()
+            failed = catalog.submissions(self.data)[1]
+            self.assertEqual(failed["listed_address"], LEAF)
+            self.assertEqual(failed["alternate"], before["alternate"])
+            for text in (self.reply.read_text(), (self.site("retry-both") / "submissions/1/index.html").read_text()):
+                self.assertIn("check also stopped", text)
+                self.assertIn("HTTP 404", text)
+                self.assertIn("No axioms read at the ontology IRI", text)
+                self.assertNotIn("The catalog read the file at the submitted address", text)
+            self.assertIsNone(self.approve())
+            self.submit()
+            self.assertIsNone(self.approve())
+
     def test_empty_main_keeps_previous_pair_and_changed_iri_does_not_reuse_it(self):
         self.source.routes[ROOT] = 200, turtle(LEAF)
         self.submit()
@@ -351,12 +446,22 @@ class Jobs(TestCase):
 
     def test_skip_other_issue_and_cap_then_retry(self):
         self.submit(address=None)
-        self.assertEqual(self.reply.read_bytes(), b"")
+        self.assertIn("nothing was checked", self.reply.read_text())
+        self.assertIn("new form", self.reply.read_text())
+        self.submit(address=ROOT + "\nExtra text")
+        self.assertIn("nothing was checked", self.reply.read_text())
+        self.assertNotIn("Extra text", self.reply.read_text())
+        self.assertFalse(self.source.asked)
         self.assertEqual(catalog.submissions(self.data), {})
         self.submit(count=26)
         self.assertFalse(self.source.asked)
-        self.assertIn("25 submissions in the last 24 hours", self.reply.read_text())
+        self.assertIn("25 issues in the last 24 hours", self.reply.read_text())
         self.assertIsNone(catalog.submissions(self.data)[1]["address"])
+        original = catalog.submissions(self.data)
+        with patch.object(accept, "save", side_effect=AssertionError("repeated stop wrote a record")):
+            self.submit(count=26)
+        self.assertEqual(catalog.submissions(self.data), original)
+        self.assertIn("25 issues in the last 24 hours", self.reply.read_text())
         self.submit()
         self.submit(2, ROOT + "#more")
         self.assertIn("#1", self.reply.read_text())
@@ -568,7 +673,7 @@ class Jobs(TestCase):
         for stamp in (previous["latest"]["checked_at"], later):
             with self.subTest(stamp=stamp), patch("ontology_catalog.jobs.utc_now", return_value=stamp):
                 self.assertEqual(self.submit(count=26)["checked"], 0)
-                self.assertIn("25 submissions", self.reply.read_text())
+                self.assertIn("25 issues", self.reply.read_text())
                 self.assertEqual(catalog.submissions(self.data)[1], previous)
         self.assertFalse(self.source.asked)
         self.assertTrue(self.approve())
@@ -633,7 +738,7 @@ class Jobs(TestCase):
         after = catalog.submissions(self.data)[1]
         self.assertEqual(after["latest"]["stop"]["code"], "catalog-error")
         self.assertEqual(after["latest"]["checked_at"], stamp)
-        self.assertEqual(after, dict(before, latest=after["latest"]))
+        self.assertEqual(after, dict(before, latest=after["latest"], recorded_at=after["recorded_at"]))
         self.assertNotIn("must not escape", self.reply.read_text())
         self.assertIsNone(self.approve())
         self.source.asked.clear()
@@ -797,9 +902,63 @@ class Jobs(TestCase):
         with patch("ontology_catalog.accept.utc_now", return_value=limit.strftime("%Y-%m-%dT%H:%M:%SZ")):
             self.assertEqual(self.command(*self.accept)["checked"], 1)
 
+    def test_writer_uses_its_issue_event_to_reject_backdating_on_a_saved_submission(self):
+        for n, claimed in enumerate((True, False), 1):
+            with self.subTest(requested=claimed):
+                self.submit(n)
+                checked = datetime.fromisoformat(catalog.submissions(self.data)[n]["latest"]["checked_at"])
+                stamp = (checked + timedelta(hours=6)).strftime("%Y-%m-%dT%H:%M:%SZ")
+                event = self.folder / "event.json"
+                save(event, {"issue": {"number": n, "updated_at": stamp}})
+                with patch.dict(os.environ, GITHUB_ACTIONS="true", GITHUB_EVENT_NAME="issues",
+                                GITHUB_RUN_ID="104", GITHUB_EVENT_PATH=str(event)), \
+                        patch.object(jobs, "utc_now", return_value=stamp), \
+                        patch.object(reading, "utc_now", return_value=stamp), \
+                        patch("ontology_catalog.accept.utc_now", return_value=stamp):
+                    self.prepare(n)
+                    path = self.out / "summary.json"
+                    summary = load(path)
+                    self.assertTrue(summary["binding"]["requested"])
+                    summary["binding"]["requested"] = claimed
+                    before = checked + timedelta(hours=6, seconds=-3601 if claimed else -1)
+                    summary["started"] = before.strftime("%Y-%m-%dT%H:%M:%SZ")
+                    save(path, summary)
+                    if not claimed:
+                        (self.out / "result-0.json").unlink()
+                    with patch("ontology_catalog.accept._result", side_effect=AssertionError("backdated")):
+                        self.assertEqual(self.command(*self.accept)["checked"], 1)
+                    row = catalog.submissions(self.data)[n]
+                    self.assertEqual(row["latest"]["stop"]["code"], "catalog-error")
+                    self.assertEqual(row["latest"]["checked_at"], stamp)
+                    self.assertEqual(jobs.retry_at(row, self.data),
+                                     (checked + timedelta(hours=12)).strftime("%Y-%m-%dT%H:%M:%SZ"))
+
+    def test_event_in_a_pause_and_fetch_after_it_do_not_displace_the_saved_reading(self):
+        self.submit()
+        saved = catalog.submissions(self.data)[1]
+        checked = datetime.fromisoformat(saved["latest"]["checked_at"])
+        planned = checked + timedelta(hours=6, seconds=-1)
+        stamp = planned.strftime("%Y-%m-%dT%H:%M:%SZ")
+        fetched = (planned + timedelta(seconds=2)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        now = (planned + timedelta(hours=2)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        event = self.folder / "writer-event"
+        event.write_text(json.dumps({"issue": {"number": 1, "updated_at": stamp}}, indent=2))
+        with patch.dict(os.environ, GITHUB_ACTIONS="true", GITHUB_EVENT_NAME="issues",
+                        GITHUB_RUN_ID="104", GITHUB_EVENT_PATH=str(event)):
+            with patch.object(jobs, "utc_now", return_value=stamp), \
+                    patch.object(process, "utc_now", return_value=fetched):
+                self.prepare()
+            self.assertFalse(load(self.out / "summary.json")["binding"]["requested"])
+            with patch.object(jobs, "utc_now", return_value=now), \
+                    patch("ontology_catalog.accept.utc_now", return_value=now):
+                report = self.command(*self.accept)
+            self.assertEqual(report["checked"], 0)
+            self.assertEqual(catalog.submissions(self.data)[1], saved)
+            self.assertIn("reopen this issue now", self.reply.read_text())
+
     def test_issue_skip_must_match_a_recent_pause_at_the_start(self):
         with patch.dict(os.environ, GITHUB_EVENT_NAME="issues"):
-            for n, offset, age, allowed in ((1, -1, 60, True), (2, 0, 1, False), (3, -1, 3601, False)):
+            for n, offset, age, allowed in ((1, -1, 60, True), (2, 0, 1, False), (3, -1, 3601, True)):
                 with self.subTest(offset=offset, age=age):
                     self.submit(n)
                     saved = catalog.submissions(self.data)[n]
@@ -932,7 +1091,7 @@ class Jobs(TestCase):
                 patch("ontology_catalog.accept.utc_now", return_value=stamp):
             self.assertNotIn("refused", self.submit())
         after = catalog.submissions(self.data)[1]
-        self.assertEqual(after, dict(before, latest=after["latest"]))
+        self.assertEqual(after, dict(before, latest=after["latest"], recorded_at=stamp))
         self.assertEqual(after["latest"]["documents"][0]["asked"], ROOT)
         page = (self.site("retry") / "submissions/1/index.html").read_text()
         for message in (page, self.reply.read_text()):
@@ -980,6 +1139,25 @@ class Jobs(TestCase):
         self.submit(reader=timeout)
         self.assertEqual(catalog.submissions(self.data)[1]["latest"]["stop"]["code"], "axiom-time")
         self.assertIsNone(self.approve())
+
+    def test_writer_records_its_own_time_beside_the_time_of_the_check(self):
+        def record():
+            checked = load(self.out / "result-0.json")["submitted"]["checked_at"]
+            later = (datetime.fromisoformat(checked) + timedelta(minutes=9)).strftime("%Y-%m-%dT%H:%M:%SZ")
+            with patch.object(accept, "utc_now", return_value=later):
+                self.command(*self.accept)
+            return checked, later
+
+        self.prepare()
+        checked, recorded = record()
+        shown = json.loads((self.site("intake") / "api/v1/submissions/1.json").read_bytes())
+        self.assertEqual((shown["latest"]["checked_at"], shown["recorded_at"]), (checked, recorded))
+        key = self.approve()
+        self.prepare(None)
+        following = record()
+        shown = json.loads((self.site("check") / f"api/v1/ontologies/{key}.json").read_bytes())
+        times = [(event["checked_at"], event["recorded_at"]) for event in shown["history"]]
+        self.assertEqual(times, [(checked, recorded), following])
 
     def test_missing_record_repaired_with_same_key(self):
         self.submit()
@@ -1030,7 +1208,7 @@ class Jobs(TestCase):
         self.submit(2, LEAF)
         added = self.approve(2, LEAF)
         save(self.data / "runs/wait.json", {"other.example.org": "2099-01-01T00:00:00Z"})
-        self.assertEqual(self.command(*batch), {"checked": 1, "not_checked": 1})
+        self.assertEqual(self.command(*batch), {"checked": 1, "not_checked": 1, "catalog_errors": 0})
         rows = register.active(self.records, self.data)
         self.assertEqual([len(rows[k]["history"]) for k in (first, added)], [2, 1])
         self.assertEqual(load(self.data / "runs/latest.json")["not_checked"], [added])
@@ -1095,6 +1273,20 @@ class Jobs(TestCase):
         self.assertIn("submission #1", self.reply.read_text())
         self.assertEqual(self.source.asked, [LEAF])
 
+    def test_recorded_reader_errors_are_counted_even_when_the_batch_finishes(self):
+        def unavailable(folder, documents):
+            raise ValueError("private error")
+
+        self.submit()
+        self.approve()
+        self.submit(2, LEAF)
+        self.approve(2, LEAF)
+        report = self.submit(None, reader=unavailable)
+        self.assertEqual(report["checked"], 2)
+        self.assertEqual(report["catalog_errors"], 2)
+        self.assertNotIn("private error", str(report))
+        self.assertEqual(self.submit(None)["catalog_errors"], 0)
+
     def test_bad_result_has_no_effect_on_its_neighbor(self):
         self.submit()
         left = self.approve()
@@ -1109,7 +1301,8 @@ class Jobs(TestCase):
         save(item, original)
         report = self.command(*self.accept)
         self.assertRegex(report["faults"].pop(damaged), LINES)
-        self.assertEqual(report, dict(checked=2, not_checked=0, refused=1, faults={}, results_excluded_from_waits=1))
+        self.assertEqual(report, dict(checked=2, not_checked=0, refused=1, faults={},
+                                      results_excluded_from_waits=1, catalog_errors=1))
         rows = register.active(self.records, self.data)
         self.assertEqual(rows[damaged]["latest"]["outcome"], "error")
         self.assertEqual(rows[damaged]["last_successful"], rows[damaged]["listed"])
@@ -1156,7 +1349,7 @@ class Jobs(TestCase):
         other = self.approve(2, LEAF)
         self.prepare(None)
         (self.out / "result-1.json").unlink()
-        self.assertEqual(self.command(*self.accept), {"checked": 1, "not_checked": 1})
+        self.assertEqual(self.command(*self.accept), {"checked": 1, "not_checked": 1, "catalog_errors": 0})
         self.assertEqual(sorted(len(r["history"]) for r in register.active(self.records, self.data).values()), [1, 2])
         summary = load(self.data / "runs/latest.json")
         self.assertEqual(set(summary["checked"] + summary["not_checked"]), {key, other})
@@ -1170,6 +1363,22 @@ class Jobs(TestCase):
         self.assertEqual(observed["document_indices"], [0, 2])
         self.assertEqual(observed["outcome"], "incomplete")
         self.assertEqual(observed["documents"][1]["stop"]["code"], "status-not-200")
+        self.assertIsNone(self.approve())
+
+    def test_zero_axioms_with_unread_statements_cannot_be_offered_for_listing(self):
+        def reader(folder, documents):
+            report = simulated_reader(folder, documents)
+            report["documents"][0].update(axioms=0, unparsed=1, unparsed_examples=["urn:test:triple"])
+            return dict(report, code="axiom-unparsed", closure_axioms=0)
+
+        self.source.routes[ROOT] = 200, turtle(ROOT)
+        self.submit(reader=reader)
+        latest = catalog.submissions(self.data)[1]["latest"]
+        self.assertEqual(latest["outcome"], "refused")
+        self.assertEqual(latest["stop"]["code"], "axiom-unparsed")
+        for text in (self.reply.read_text(), (self.site("zero") / "submissions/1/index.html").read_text()):
+            self.assertNotIn("A curator can now review", text)
+            self.assertIn("close and reopen", text)
         self.assertIsNone(self.approve())
 
     def test_a_whole_reading_with_a_caveat_can_be_listed(self):
@@ -1283,5 +1492,5 @@ class Jobs(TestCase):
                     self.assertNotIn("sample@example.org", path.read_text())
 
     def test_empty_schedule_still_writes_summary(self):
-        self.assertEqual(self.submit(None), {"checked": 0, "not_checked": 0})
+        self.assertEqual(self.submit(None), {"checked": 0, "not_checked": 0, "catalog_errors": 0})
         self.assertEqual(load(self.data / "runs/latest.json")["checked"], [])

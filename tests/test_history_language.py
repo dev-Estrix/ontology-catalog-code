@@ -5,7 +5,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
 
-from ontology_catalog import pages, stops
+from ontology_catalog import history, pages, stops
 from ontology_catalog.header import read_header
 from tests.test_pages import Markup, reading, row
 
@@ -34,6 +34,34 @@ class HistoryLanguage(TestCase):
         self.assertIn("The reader did not select one.", page)
         self.assertNotIn("has no ontology header", page)
 
+        # The same two-header file can be the response at the ontology IRI.
+        other = dict(reading(2, doc["version_iri"]), ontology_iri=doc["ontology_iri"], syntax=doc["syntax"])
+        other["documents"][0].update(asked=address, sha256=doc["sha256"])
+        for version in (None, address + "/v1"):
+            submitted = dict(reading(1, version), ontology_iri=address)
+            comparison = pages._file_comparison(submitted, other)
+            self.assertIn("different bytes", comparison)
+            self.assertIn("could not compare their stated versions", comparison)
+            self.assertNotIn("states a version IRI", comparison)
+
+    def test_repeated_import_details_do_not_imply_receipt_of_identical_files(self):
+        item = row()
+        missing = dict(asked=item["listed"]["imports"][0], header_read=False,
+                       sha256=None, query_omitted=False, version_iri=None)
+        first = dict(checked_at=reading(2, None)["checked_at"], outcome="refused",
+                     code="status-not-200", status=404, imports=[missing], reading_sha256="a" * 64)
+        second = dict(checked_at=reading(3, None)["checked_at"], outcome="refused",
+                      code="timed-out", imports_as_in=1, reading_sha256="b" * 64)
+        item.update(history=[first, second])
+        saved = deepcopy(item)
+        for render in (pages.submission, pages.listing):
+            page = Markup(render(item))
+            self.assertIn("Recorded import details The same record as at check 1", page.text)
+            self.assertNotIn("Imported files The same record as at", page.text)
+            self.assertIn("No complete file confirmed", page.text)
+            self.assertIn("#check-1", page.links)
+        self.assertEqual(item, saved)
+
     def test_import_with_no_confirmed_end_keeps_the_original_evidence(self):
         item = row()
         check = reading(2, None, "incomplete")
@@ -55,16 +83,27 @@ class HistoryLanguage(TestCase):
         self.assertEqual(saved, item)
 
     def test_old_size_stop_keeps_the_distinction_between_limits(self):
+        for imported in (False, True):
+            self.assertEqual(history.reason(dict(code="too-large", status=200, imported=imported)),
+                             "The check reached a size limit.")
+        self.assertIn("document exceeded", stops.explain("too-large", total_limit=False)["cause"])
         item = row()
         check = reading(2, None, "refused")
         old = stops.explain("too-large", total_limit=True)
         old["where"] = "The catalog did not receive a complete file."
         check["stop"] = old
         check["documents"][0].update(stop=old, sha256=None)
-        item.update(latest=check)
-        page = Markup(pages.listing(item)).text
-        self.assertNotIn(old["where"], page)
-        self.assertIn("all its files together", page)
+        compact = dict(checked_at=check["checked_at"], outcome="refused", code="too-large",
+                       reason="The document exceeded the size limit.", reading_sha256="b" * 64)
+        item.update(latest=check, history=[item["listed"], compact])
+        saved = deepcopy(item)
+        for render in (pages.submission, pages.listing):
+            page = Markup(render(item)).text
+            self.assertNotIn(old["where"], page)
+            self.assertIn("all its files together", page)
+            self.assertEqual(page.count("The check reached a size limit."), 2)
+            self.assertNotIn(compact["reason"], page)
+        self.assertEqual(item, saved)
 
     def test_neither_check_recorded_a_version(self):
         item = row()

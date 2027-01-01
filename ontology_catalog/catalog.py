@@ -104,16 +104,18 @@ def _visible(row):
     return public
 
 
-def _render(rows, site, run, base_url, preview):
+def _render(rows, site, run, base_url, preview, records=None):
     from . import exchange, pages
 
     def emit(route, html, record):
         if preview and route in ("", "about"):
             banner = ('<p class="notice"><strong>Practice preview</strong> · '
                       'The ontologies, addresses, dates and check scenarios are invented. '
-                      'The header reader ran on the example files. The axiom reports are simulated. '
+                      'The header reader ran on the example files. It looks for identifiers and imports. '
+                      'The axiom reports are simulated. '
                       '“Complete as read” describes the simulated result in this preview. '
-                      'The run count includes only entries scheduled at the time of that run.</p>')
+                      'The preview shows selected days. It skips some daily checks. '
+                      'The run count excludes submissions awaiting review and entries listed after that run.</p>')
             html = html.replace('<main class="wrap" id="main">', '<main class="wrap" id="main">' + banner, 1)
         page = site / route / "index.html"
         page.parent.mkdir(parents=True, exist_ok=True)
@@ -142,7 +144,7 @@ def _render(rows, site, run, base_url, preview):
         key = row["key"]
         try:
             other = owners.get(target(row["address"])) if not key and row.get("address") else None
-            submission = pages.submission(row, other=other)
+            submission = pages.submission(row, other=other, records=records)
             encode(row).encode()
             if key:
                 record, detail = exchange.listing(row), pages.listing(row)
@@ -176,10 +178,17 @@ def _render(rows, site, run, base_url, preview):
             timeline = row.get("history", [])
             if not row["key"]:
                 label = "Waiting for review"
+            elif pages._outcome(row["latest"]) == "No file received":
+                label = "No file received at the latest check"
             elif row["latest"]["stop"]:
                 label = "Latest check stopped"
+            elif (len(timeline) >= 3 and timeline[-3].get("received")
+                  and pages._outcome(timeline[-2]) == "No file received" and timeline[-1].get("received")):
+                label = "File received again after one attempt that received none"
             elif len(timeline) > 1 and timeline[-2]["outcome"] != "complete":
                 label = "The latest check finished after an earlier check stopped"
+            elif run and row.get("listed_at") and row["listed_at"] > run["checked_at"]:
+                label = "Listed after the latest run"
             elif row["change"] == "imports":
                 label = "Only the imported file changed"
             elif row["change"] == "unchanged":
@@ -187,9 +196,7 @@ def _render(rows, site, run, base_url, preview):
             else:
                 label = "Review the latest check"
             links.append(f'<li><a href="submissions/{n}/index.html">{label} · submission #{n}</a></li>')
-        hub = ('<section class="notice"><h2>Try the five examples</h2>'
-               '<p>The ontologies, addresses, dates and check scenarios are invented. '
-               'The header reader ran on the example files. The axiom reports are simulated.</p>'
+        hub = ('<section class="notice"><h2>Try the examples</h2>'
                f'<ul>{"".join(links)}</ul></section>')
         home = home.replace('<section class="flow">', hub + '<section class="flow">', 1)
     emit("", home, index)
@@ -219,7 +226,7 @@ def build(data, out, *, records=None, base_url="", preview=False):
     with TemporaryDirectory(dir=out.parent) as staging:
         site = Path(staging) / "site"
         site.mkdir()
-        unavailable = _render(rows, site, run, base_url, preview)
+        unavailable = _render(rows, site, run, base_url, preview, records)
         site.rename(out)
     return {"submissions": len(rows), "listings": sum(bool(r["key"]) for r in rows),
             "unavailable_submissions": unavailable}

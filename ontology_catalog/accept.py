@@ -2,6 +2,7 @@
 
 from datetime import datetime, timedelta
 import os
+from pathlib import Path
 import re
 
 from .catalog import number, submissions
@@ -12,7 +13,7 @@ from .files import comment, save
 from .jobs import address_stop, binding, check_plan, next_check, plan, secondary
 from .reading import target, utc_now
 from .register import active, pending, recheck, site_url
-from .pages import _outcome, issue_stop
+from .pages import address_change, attempt_outcome, issue_stop, november_notice, separate_result
 from .process import _stopped
 from .stops import place
 
@@ -21,6 +22,19 @@ _COUNT = re.compile(r"result-(0|[1-9][0-9]{0,5})\.json")
 
 class CheckBatchTooOld(ValueError):
     """A new Check run is needed. Repeating the record job cannot refresh this batch."""
+
+
+def _intake_origin(wanted, start):
+    """Use a clock outside the artifact, before the reader opened a file."""
+    if (wanted["execution"] and os.getenv("GITHUB_ACTIONS") == "true"
+            and os.getenv("GITHUB_EVENT_NAME") == "issues"):
+        # This event belongs to the record job. The fetch may start after a pause ends.
+        path = Path(os.environ["GITHUB_EVENT_PATH"])
+        require(path.is_absolute())
+        issue = load(path)["issue"]
+        require(issue["number"] == wanted["number"])
+        return utc(issue["updated_at"])
+    return start
 
 
 def _could_have_skipped(previous, data, start, form_changed):
@@ -120,9 +134,13 @@ def _package(args):
             form_changed = sent["form"] != wanted["form"]
             row_changed = sent["before"] != wanted["before"]
             late = age > timedelta(minutes=60)
+            origin = _intake_origin(wanted, start)
             if not wanted["requested"]:
                 if row_changed or sent["requested"] or form_changed:
                     changed[str(expected["number"])] = "submission-changed"
+            elif start < origin:
+                # A claim to predate the run cannot erase the wait, even on a retry.
+                discard = True
             elif late and sent["requested"] and expected["number"] in submissions(args.data):
                 # The record job may be delayed or repeated after a successful
                 # write. An expired result says nothing about the saved reading.
@@ -130,9 +148,9 @@ def _package(args):
             elif row_changed and os.getenv("GITHUB_EVENT_NAME") == "workflow_dispatch":
                 # Manual checks bypass the wait and can legitimately race.
                 changed[str(expected["number"])] = "submission-changed"
-            elif not sent["requested"] and not row_changed and not late:
+            elif not sent["requested"] and not row_changed:
                 previous = submissions(args.data).get(expected["number"])
-                if _could_have_skipped(previous, args.data, start, form_changed):
+                if _could_have_skipped(previous, args.data, origin, form_changed):
                     expected.update(skip="retry-now", items=[])
             else:
                 # For an issue event a concurrent check of this address
@@ -199,10 +217,9 @@ def _link(n):
 
 
 def _missing_main(check):
-    """An import stop alone says nothing about receipt of the main file."""
+    """Keep the last usable pair when the main header could not be read."""
     docs = check["documents"]
-    return (check["outcome"] == "error" or not docs or not docs[0].get("sha256")
-            or (docs[0].get("stop") or {}).get("code") in ("web-page", "empty-body"))
+    return check["outcome"] == "error" or not docs or not docs[0].get("syntax")
 
 
 def _pending_attempt(number, address, first, alternate, previous):
@@ -219,13 +236,17 @@ def _pending_attempt(number, address, first, alternate, previous):
         kept.pop("retry_submitted", None)
         return kept
     iri = first["ontology_iri"]
-    earlier = previous.get("alternate")
-    if (alternate and _missing_main(alternate) and earlier and iri
+    chosen = previous.get("alternate")
+    if (alternate and _missing_main(alternate) and chosen and iri
             and iri == previous["listed_address"] == previous["submitted"]["ontology_iri"]
-            and successful(earlier, iri)):
-        # Preserve the earlier pair without silently switching the candidate
-        # address. Save both new results. The failed one controls approval.
-        return dict(previous, retry_submitted=first, latest=alternate)
+            and successful(chosen, iri)):
+        if not previous.get("retry_submitted"):
+            # The first failure keeps both new results and the earlier choice.
+            # The failed reading at the IRI blocks approval.
+            return dict(previous, retry_submitted=first, latest=alternate)
+        # On a second failure use the current submission, just as on a new
+        # form. No earlier reading can make this new reading listable.
+        row["previous_iri_stop_at"] = previous["latest"]["checked_at"]
     if "first_checked_at" in previous:
         row["first_checked_at"] = previous["first_checked_at"]
     return row
@@ -241,7 +262,7 @@ def _intake(args, expected, results):
         if skip == "retry-now":
             message += " Close and reopen this issue now to check again."
         if skip == "open-limit":
-            message += " Please wait until you have no more than 25 submissions in the last 24 hours."
+            message += " Please wait until you have no more than 25 issues in the last 24 hours."
             if not expected["retry_at"]:
                 message += " Then close and reopen this issue."
         if expected["retry_at"]:
@@ -259,11 +280,19 @@ def _intake(args, expected, results):
         return f"{state}. [Open submission #{skip}]({_link(skip)})."
     require(len(results) == 1)
     item, first, alternate = results[0]
-    row = _pending_attempt(n, item["address"], first, alternate, submissions(args.data).get(n))
-    save(args.data / "submissions" / f"{n}.json", row)
+    previous = submissions(args.data).get(n)
+    row = _pending_attempt(n, item["address"], first, alternate, previous)
+    repeated_limit = (previous and not previous["address"] and item.get("stop") == "open-limit"
+                      and (previous["latest"]["stop"] or {}).get("code") == "open-limit"
+                      and (first["stop"] or {}).get("code") == "open-limit")
+    if not repeated_limit:
+        # A label cannot choose a reading recorded after it. The page shows the reading only some minutes later.
+        save(args.data / "submissions" / f"{n}.json", dict(row, recorded_at=utc_now()))
     latest = row["latest"]
-    result = _outcome(latest)
+    result = attempt_outcome(row)
     detail = issue_stop(row) if latest["stop"] else "A curator can now review the reading."
+    detail = " ".join(filter(None, (detail, separate_result(row), address_change(row),
+                                    november_notice(args.records, row))))
     message = f"{result}. {detail}\n\n[Open submission #{n}]({_link(n)})."
     if item["address"]:
         for prior in sorted(submissions(args.data).values(), key=lambda p: p["number"]):
@@ -279,7 +308,8 @@ def _intake(args, expected, results):
 def accept(args):
     expected, results, changed, report = _package(args)
     if expected["kind"] == "none":
-        comment(args.comment, "")
+        comment(args.comment, "This issue does not match the submission form, so nothing was checked. "
+                              "Please submit a new form with just one address.")
         return {"checked": 0}
     if args.kind == "intake":
         if changed:
@@ -296,8 +326,9 @@ def accept(args):
             comment(args.comment, _intake(args, expected, results))
     else:
         rows = active(args.records, args.data)
+        report["catalog_errors"] = sum(first["outcome"] == "error" for _, first, _ in results)
         for item, first, _ in results:
-            recheck(args.data, rows[item["ref"]], first)
+            recheck(args.data, rows[item["ref"]], first, utc_now())
         checked = [item["ref"] for item, _, _ in results]
         missing = [item["ref"] for item in expected["items"] if item["ref"] not in checked]
         note = {"checked_at": utc_now(), "checked": checked, "not_checked": missing}

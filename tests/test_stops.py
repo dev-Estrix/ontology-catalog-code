@@ -37,8 +37,15 @@ class Explanations(TestCase):
         for imported in (False, True):
             stop = explain("retry-later", imported=imported)
             self.assertIn("asked the catalog to wait", stop["cause"])
+            self.assertIn("says nothing about the file or its address", stop["actor"])
+            self.assertIn("seven days", stop["remedy"])
             # The pause can follow HTTP 503, and it can lack a named end.
             self.assertNotRegex(" ".join(stop.values()), "429|period")
+
+    def test_reference_may_be_a_web_address(self):
+        stop = explain("local-reference")
+        self.assertIn("looks like a path on one computer", stop["cause"])
+        self.assertIn("write the full address", stop["remedy"])
 
     def test_fetch_vocabulary(self):
         for code in CODES:

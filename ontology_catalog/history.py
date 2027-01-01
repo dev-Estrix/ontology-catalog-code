@@ -54,6 +54,9 @@ _FIELDS = {
 _IMPORT_FIELDS = {"asked", "version_iri", "sha256", "header_read", "query_omitted"}
 # As many as one check can have beside its main file. It may rise and never fall.
 MOST_IMPORTS = 99
+# A longer list stays out of its line, so that a file with an import that
+# changes at every check cannot fill the data branch. 99 usual imports need half.
+MOST_IMPORT_BYTES = 64 * 1024
 
 
 def reason(row):
@@ -92,7 +95,7 @@ def _main_facts(reading):
     }
 
 
-def _event(reading, earlier):
+def _event(reading, earlier, recorded_at):
     docs = reading["documents"]
     root = docs[0] if docs else {}
     received, read = progress(reading)
@@ -108,13 +111,18 @@ def _event(reading, earlier):
     # Imports seldom change from one day to the next. Name the newest line that
     # holds the same list, so that the history does not repeat it every day.
     same = next((e["ordinal"] for e in reversed(earlier) if imports and e.get("imports") == imports), None)
+    if same:
+        kept = {"imports_as_in": same}
+    else:
+        kept = {"imports": imports} if len(packed(imports)) <= MOST_IMPORT_BYTES else {}
     row = {
         "ordinal": len(earlier) + 1,
         "previous_sha256": earlier[-1]["event_sha256"] if earlier else None,
         **_main_facts(reading),
+        **({"recorded_at": recorded_at} if recorded_at else {}),
         "status": status, "imported": imported,
         "received": received, "read": read,
-        **({"imports_as_in": same} if same else {"imports": imports}),
+        **kept,
         "fingerprint": None if reading["stop"] else reading["fingerprint"],
         "answered_sha256": digest(sorted((d["asked"], d["answered"]) for d in docs)),
     }
@@ -164,6 +172,8 @@ def _verify(row, earlier):
     require(type(row["checked_at"]) is str)
     stamp = utc(row["checked_at"])
     require(not earlier or earlier[-1]["checked_at"] <= stamp)
+    if "recorded_at" in row:
+        require(type(row["recorded_at"]) is str and utc(row["recorded_at"]))
     for field in ("root_sha256", "fingerprint", "answered_sha256", "reading_sha256"):
         value = row[field]
         if field in ("root_sha256", "fingerprint") and value is None:
@@ -209,8 +219,11 @@ def _stored(history_file):
     return events
 
 
-def append(history_file: Path, reading: dict) -> bool:
-    """Atomically add one observation, including a repeat with the same result."""
+def append(history_file: Path, reading: dict, recorded_at=None) -> bool:
+    """Atomically add one observation, including a repeat with the same result.
+
+    Leave recorded_at out where nobody knows when the catalog recorded the reading.
+    """
     docs = reading["documents"]
     validate(reading, docs[0].get("asked") if docs else None)
     folder = history_file.parent
@@ -219,7 +232,7 @@ def append(history_file: Path, reading: dict) -> bool:
     try:
         fcntl.flock(lock, fcntl.LOCK_EX)
         events = _stored(history_file)
-        row = _event(reading, events)
+        row = _event(reading, events, recorded_at)
         _verify(row, events)
         temp = NamedTemporaryFile(dir=folder, delete=False)
         try:

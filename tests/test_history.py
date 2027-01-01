@@ -169,6 +169,26 @@ class HistoryTests(TestCase):
             with self.assertRaises(ValueError):
                 history.load_history(self.path)
 
+    def test_time_of_recording_has_to_be_a_time(self):
+        history.append(self.path, self.listed, "2099-02-01T14:10:00Z")
+        row = evidence.decode(self.path.read_bytes())
+        self.assertEqual(row["recorded_at"], "2099-02-01T14:10:00Z")
+        for bad in ("", "2099-02-01", "2099-02-30T00:00:00Z", 5, None):
+            self.refused([], dict(row, recorded_at=bad))
+
+    def test_a_list_of_imports_over_the_bound_stays_out_of_its_line(self):
+        history.append(self.path, self.listed)
+        size = len(evidence.packed(history.load_history(self.path)[0]["imports"]))
+        for bound, kept in ((size, True), (size - 1, False)):
+            with self.subTest(bound=bound), patch.object(history, "MOST_IMPORT_BYTES", bound):
+                self.path.unlink()
+                history.append(self.path, self.listed)
+                history.append(self.path, self.listed)
+                first, second = history.load_history(self.path)
+                self.assertEqual(("imports" in first, second.get("imports_as_in")), (kept, 1 if kept else None))
+                self.assertNotIn("imports", second)
+                self.assertTrue(history.matches(second, self.listed))
+
     def test_bound_covers_every_import_that_a_check_can_have(self):
         self.assertLessEqual(MAX_DOCUMENTS - 1, history.MOST_IMPORTS)
 

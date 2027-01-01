@@ -300,7 +300,8 @@ class PageTests(unittest.TestCase):
         text = Markup(pages.listing(item))
         self.assertNotIn("spans", text.tags)
         self.assertIn(item["name"], Markup(pages.home([item])).text)
-        for phrase in ("92 logical axioms, as read by the OWL API 4.5.29", "Name source · dcterms:title",
+        for phrase in ("92 logical axioms, as read by the OWL API 4.5.29", "Name taken from the title",
+                       "Logical axioms make assertions", "excluding built-in properties and guesses already counted",
                        "https://example.org/acorn", "Statement 20 <span>"):
             self.assertIn(phrase, text.text)
         self.assertNotIn("Statement 21", text.text)
@@ -364,6 +365,8 @@ class PageTests(unittest.TestCase):
     def test_corrections_use_only_the_current_project(self):
         with patch.dict(os.environ, GITHUB_REPOSITORY="example-org/collection"):
             self.assertIn("https://github.com/example-org/collection/issues/new", Markup(pages.about()).links)
+            self.assertIn("https://github.com/example-org/collection", Markup(pages.about()).links)
+            self.assertIn("maintainers are the people who run the checks", Markup(pages.about()).text)
         for value in ("", "example-org/..", "example-org/collection#secret"):
             with patch.dict(os.environ, GITHUB_REPOSITORY=value):
                 self.assertFalse(any(urlsplit(url).scheme for url in Markup(pages.about()).links))
@@ -393,6 +396,36 @@ class PageTests(unittest.TestCase):
         item["withdrawn_reason"] = "<script>example</script>"
         self.assertNotIn("script", Markup(pages.listing(item)).tags)
 
+    def test_compare_only_after_another_check_of_the_listed_reading(self):
+        item = row()
+        event = {"reading_sha256": pages.digest(item["listed"]), "outcome": "complete"}
+        # A curator can choose a new reference after earlier checks.
+        item["history"] = [dict(event, reading_sha256="a" * 64), event]
+        for render in (pages.submission, pages.listing, lambda r: pages.home([r])):
+            text = Markup(render(item)).text
+            self.assertIn("This is the listed reading. No later check is recorded", text)
+            self.assertNotIn("matched the listed reading", text)
+        # Even the time and the digests can coincide if both checks run within a second.
+        item["history"].append(event)
+        text = Markup(pages.home([item])).text
+        self.assertNotIn("No later check is recorded", text)
+        self.assertIn("the files matched the listed reading", text)
+
+    def test_title_label_and_address_are_distinguished(self):
+        item = row()
+        item["name"] = "Forest"
+        for prop, source in (("http://purl.org/dc/terms/title", "title"),
+                             ("http://purl.org/dc/elements/1.1/title", "title"),
+                             ("http://www.w3.org/2000/01/rdf-schema#label", "label")):
+            item["listed"].update(title="Forest", title_property=prop)
+            page = Markup(pages.listing(item)).text
+            self.assertIn(f"Name taken from the {source} in the ontology file.", page)
+            self.assertIn(prop, page)
+        item["name_source"] = "Address"
+        item["listed"].update(title=None, title_property=None)
+        self.assertIn("Name taken from the address", Markup(pages.listing(item)).text)
+        self.assertIn("A version IRI identifies", Markup(pages.home([item])).text)
+
     def test_change_after_a_catalog_error_is_explicitly_historical(self):
         item = row()
         latest = reading(3, None, "error")
@@ -402,8 +435,9 @@ class PageTests(unittest.TestCase):
             page = Markup(html)
             self.assertIn("Latest attempt · Catalog error", page.text)
             self.assertIn("The latest attempt did not give a reliable comparison.", page.text)
-            self.assertIn("At the last successful check, on 2026-01-01", page.text)
-            self.assertIn("the files matched the listed reading.", page.text)
+            self.assertIn("The last successful check, on 2026-01-01", page.text)
+            self.assertIn("produced the listed reading. No later check has succeeded", page.text)
+            self.assertNotIn("the files matched the listed reading.", page.text)
             self.assertNotIn("The checked files match", page.text)
         detail = Markup(pages.listing(item))
         self.assertIn("no reliable result about the file", detail.text)

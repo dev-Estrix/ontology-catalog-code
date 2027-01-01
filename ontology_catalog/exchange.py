@@ -202,14 +202,20 @@ def about():
             "If retry_submitted is present, it holds the new reading at the entered address. "
             "The check at the previously chosen ontology IRI stopped. See latest for that stop. "
             "The earlier pair stays in submitted and alternate and cannot authorize listing.",
+            "If previous_iri_stop_at is present, it dates the first unsuccessful retry at the ontology IRI. "
+            "After a second failure the candidate address changed to the entered address. "
+            "The second IRI result is in alternate. Listing still requires a curator’s decision.",
             "When present, first_checked_at gives the time of the first recorded submission check.",
+            "In an unlisted submission, recorded_at is the time at which the catalog recorded the latest check. In a "
+            "history event, it is the time at which that check was recorded. It can be hours after checked_at. "
+            "Older records lack it.",
             "Each full reading records the files it checked in documents. For an import, look there for its own "
             "version_iri and sha256.",
             "In a history event, imports lists the recorded imports. An empty list means that no import request was "
             "recorded. After a catalog error, requests may have been made without a record.",
             "An event may give imports_as_in in place of imports. It is the ordinal of an earlier event in the same "
-            "history, whose imports list applies to this event too. Older events lack both fields and cannot "
-            "establish which imports were checked.",
+            "history, whose imports list applies to this event too. An event with neither field cannot establish "
+            "which imports were checked. It is an older event, or its list was too long to keep.",
             "For each import, asked records the address and query_omitted flags a removed query. "
             "A null sha256 means the catalog did not confirm that the whole file arrived. "
             "If header_read is false, the version is unknown. If true, a null version_iri means the reader "

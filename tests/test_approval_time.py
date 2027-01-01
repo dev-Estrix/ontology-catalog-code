@@ -37,9 +37,10 @@ class DecisionTests(TestCase):
         result = evidence.combine(headers, answer(headers["documents"]))
         return evidence.validate(result, address)
 
-    def submit(self, number=1, address=ROOT, iri=ROOT):
+    def submit(self, number=1, address=ROOT, iri=ROOT, recorded_at=None):
         result = self.check(address, iri, 2, ROOT + "/v1")
         row = register.pending(number, address, result)
+        row["recorded_at"] = recorded_at or result["checked_at"]
         save(self.data / "submissions" / f"{number}.json", row)
         return result["checked_at"]
 
@@ -67,6 +68,48 @@ class DecisionTests(TestCase):
         self.assertEqual(self.snapshot(), before)
         self.assertIsNotNone(self.decide(stamp, 2))
 
+    def test_a_label_cannot_choose_a_reading_recorded_after_it(self):
+        checked, recorded = self.submit(recorded_at="2020-01-02T00:09:00Z"), "2020-01-02T00:09:00Z"
+        before = self.snapshot()
+        for when in (checked, "2020-01-02T00:08:59Z"):
+            self.assertIsNone(self.decide(when, 1))
+            self.assertIn(f"The check of {checked} was recorded after the curator’s decision", self.comment.read_text())
+        self.assertEqual(self.snapshot(), before)
+        key = self.decide(recorded, 2)
+        self.assertIn(f"listed the reading of {checked} for {key}", self.comment.read_text())
+        row = register.active(self.records, self.data)[key]
+        self.assertEqual(row["history"][0]["recorded_at"], recorded)
+        self.assertNotIn("recorded_at", row)
+        following = self.check(ROOT, ROOT, 3, ROOT + "/v2")
+        register.recheck(self.data, row, following, "2020-01-03T02:00:00Z")
+        before = self.snapshot()
+        self.assertIsNone(self.decide("2020-01-03T01:59:59Z", 3))
+        self.assertEqual(self.snapshot(), before)
+        self.assertEqual(self.decide("2020-01-03T02:00:00Z", 4), key)
+        self.assertEqual(register.active(self.records, self.data)[key]["listed"], following)
+
+    def test_an_older_record_goes_by_the_time_of_its_check(self):
+        stamp = self.submit()
+        path = self.data / "submissions/1.json"
+        row = evidence.load(path)
+        del row["recorded_at"]
+        save(path, row)
+        self.assertIsNone(self.decide("2020-01-01T23:59:59Z", 1))
+        key = self.decide(stamp, 2)
+        self.assertNotIn("recorded_at", register.active(self.records, self.data)[key]["history"][0])
+        self.assertIsNone(self.decide("2020-01-01T23:59:59Z", 3))
+        self.assertEqual(self.decide(stamp, 4), key)
+
+    def test_a_missing_record_comes_back_at_any_label_and_selects_nothing(self):
+        stamp = self.submit()
+        key = self.decide(stamp, 1)
+        listing = register.active(self.records, self.data)[key]
+        register.recheck(self.data, listing, self.check(ROOT, ROOT, 3, ROOT + "/v2"))
+        before = self.snapshot()
+        (self.records / f"ontologies/{key}.json").unlink()
+        self.assertEqual(self.decide(stamp, 2), key)
+        self.assertEqual(self.snapshot(), before)
+
     def test_bad_or_future_decision_time_writes_nothing(self):
         self.submit()
         original = self.snapshot()
@@ -82,7 +125,7 @@ class DecisionTests(TestCase):
         key = self.decide(stamp, 1)
         current = register.active(self.records, self.data)[key]
         next_check = self.check(ROOT, ROOT, 3, ROOT + "/v2")
-        register.recheck(self.data, current, next_check)
+        register.recheck(self.data, current, next_check, next_check["checked_at"])
         before = self.snapshot()
         self.assertEqual(self.decide(stamp, 1), key)
         self.assertIsNone(self.decide(stamp, 2))

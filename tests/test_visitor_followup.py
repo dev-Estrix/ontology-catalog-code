@@ -170,13 +170,58 @@ class VisitorFollowup(unittest.TestCase):
                 self.assertNotIn("submit the direct address", page)
                 owner = "the ontology's publisher can say whether"
                 count = 2 if other["documents"] else 1
-                self.assertEqual(page.count(owner), 0 if status == 503 else count)
+                self.assertEqual(page.count(owner), 0 if status == 503 or code == "web-page" else count)
                 if status == 503:
                     self.assertEqual(page.count("the publisher can check the server"), count)
                 if code == "web-page":
+                    self.assertIn("optional for the publisher", page)
+                    self.assertIn("reader recognized html", page)
+                    self.assertNotIn("general file label", page)
                     self.assertEqual(page.count("examining the file at the ontology iri"), 2)
                     self.assertIn("submit the direct address", text(pages.submission(
                         register.pending(13, self.address, other))))
+
+    def test_separate_result_on_the_issue_card_and_both_pages(self):
+        source = "https://example.org/submitted.ttl"
+        first = deepcopy(self.first)
+        first["documents"][0]["asked"] = source
+        for code, status, role in (
+            ("web-page", 200, "publisher"), ("status-not-200", 404, "publisher"),
+            ("status-not-200", 503, "publisher"), ("connect-failed", None, "maintainers"),
+            ("host-not-found", None, "publisher"), ("retry-later", None, "maintainers"),
+        ):
+            with self.subTest(code=code, status=status):
+                other = missing(self.address, status=status)
+                other["documents"][0]["stop"] = other["stop"] = stops.explain(code, status=status)
+                if code == "web-page":
+                    other["documents"][0]["sha256"] = "2" * 64
+                item = register.pending(12, source, first, other)
+                answer = pages.separate_result(item)
+                self.assertIn("read the file at the submitted address", answer)
+                self.assertNotIn("https://", answer)
+                item.update(key=self.item["key"], listed=first, last_successful=first, change="unchanged")
+                detail = text(pages.listing(item))
+                for view in (answer, text(pages.home([item])), detail, text(pages.submission(item))):
+                    self.assertIn("returned a web page" if code == "web-page" else "received no ontology file", view)
+                    self.assertIn(role, view)
+                    if status == 404:
+                        self.assertIn("http 404", view.lower())
+                    self.assertNotIn("try again later", view)
+                    self.assertNotIn("check again when", view)
+                self.assertIn("does not repeat this separate check", detail)
+                self.assertEqual(pages.separate_result(dict(item, listed_address=self.address)), "")
+
+    def test_a_different_ontology_read_with_a_limitation_did_not_stop(self):
+        other = deepcopy(self.good)
+        other.update(ontology_iri="https://example.org/another", outcome="incomplete",
+                     stop=stops.explain("axiom-guessed"), owl=dict(root_alone=True, with_imports=True))
+        item = register.pending(12, "https://example.org/submitted", self.first, other)
+        answer = pages.separate_result(item)
+        item.update(key=self.item["key"], listed=self.first, last_successful=self.first, change="unchanged")
+        for view in (answer, text(pages.home([item])), text(pages.listing(item)), text(pages.submission(item))):
+            self.assertIn("finished with a limitation", view)
+            self.assertIn("declares a different ontology identifier", view)
+            self.assertNotIn("separate check at the ontology iri stopped", view)
 
     def test_later_checks_at_the_declared_iri_do_not_treat_it_as_typed(self):
         self.item["address"] = "https://example.org/entered"
@@ -270,9 +315,9 @@ class VisitorFollowup(unittest.TestCase):
         html = pages.listing(self.item)
         self.assertIn("nobody needs to act yet", text(html))
         self.assertIn("returned a file on 2026-01-03", text(html))
-        self.assertIn('The same as at <a href="#check-1">check 1</a>.', html)
+        self.assertIn('The same record as at <a href="#check-1">check 1</a>.', html)
         doc["stop"] = latest["stop"] = stops.explain("retry-later", imported=True)
-        self.assertIn("once the server's pause is over", text(pages.listing(self.item)))
+        self.assertIn("once the server's pause is over, or after seven days", text(pages.listing(self.item)))
         pending = register.pending(12, self.address, latest)
         self.assertIn("close and reopen", text(pages.submission(pending)))
         # Its own server was asked. So the six hours stay, and the pause of the import's server counts too.
@@ -284,8 +329,12 @@ class VisitorFollowup(unittest.TestCase):
         row = register.pending(12, self.address, held)
         page = text(pages.submission(row))
         self.assertIn("wait until the server's pause is over", page)
+        self.assertIn("seven days", page)
         self.assertNotIn("six hours", page)
         self.assertNotIn("429", page)
+        held["documents"][0]["hops"] = [{"status": 302, "to": self.address + "/next"}]
+        self.assertIn("six hours and until the server's pause is over", pages.issue_stop(row).replace("’", "'"))
+        held["documents"][0]["hops"] = []
         # The submitted address was asked here. The pause held back only the ontology's own IRI.
         row["address"] = self.address + "/entered"
         self.assertIn("six hours and until the server's pause is over", text(pages.submission(row)))
@@ -457,7 +506,7 @@ class VisitorFollowup(unittest.TestCase):
     def test_new_issue_reply_says_what_happened(self):
         with patch.object(accept, "save") as save, patch.object(accept, "submissions", return_value={}):
             for first in (self.stop, dict(self.first, outcome="refused", stop=stops.explain("axiom-parse"))):
-                reply = accept._intake(SimpleNamespace(data=Path("example")), dict(number=12, skip=None),
+                reply = accept._intake(SimpleNamespace(data=Path("example"), records=None), dict(number=12, skip=None),
                                        [({"address": self.address}, first, None)]).lower()
                 self.assertNotIn("reading refused", reply)
                 self.assertIn("no file received" if first is self.stop else "no axioms read", reply)

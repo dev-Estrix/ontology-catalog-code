@@ -21,7 +21,8 @@ _STOPS = {
         "Use a stable document address without the question mark and query.", _SUBMITTER),
     "retry-later": (
         "The server of this address, or of one it leads to, asked the catalog to wait.",
-        "Check again when that pause is over.", "The file and its address need no change."),
+        "Check again when the pause is over, or after seven days if it is longer.",
+        "This pause says nothing about the file or its address."),
     "xml-entity-limit": (
         "The XML uses an unsupported entity or exceeds the expansion limit.",
         "Reduce the number and nesting of internal entities.", _PUBLISHER),
@@ -102,8 +103,8 @@ _STOPS = {
         "The JSON-LD file refers to a context outside the file. The reader did not request it.",
         "Provide a Turtle, RDF/XML or OWL/XML edition.", _PUBLISHER),
     "open-limit": (
-        "This account opened more than 25 submissions in the last 24 hours.",
-        "Wait until no more than 25 submissions fall within the last 24 hours.",
+        "This account opened more than 25 issues in the last 24 hours.",
+        "Wait until no more than 25 issues fall within the last 24 hours.",
         "The submitter can then close and reopen the issue."),
     "scope-time": (
         "The time allowed for all the files in this check ran out.",
@@ -135,6 +136,9 @@ _STOPS = {
     "invalid-import": (
         "The reader could not assign an import to the ontology.",
         "Use an IRI for each import and declare it on the ontology.", _PUBLISHER),
+    "local-reference": (
+        "This reference looks like a path on one computer.",
+        "If it is meant as a web address, write the full address.", _PUBLISHER),
     "invalid-iri": (
         "The reader could not use an identifier in the header.",
         "Check its spelling and base address. The catalog excludes local file and email addresses.", _PUBLISHER),
@@ -348,7 +352,7 @@ def http_cause(status):
     return f"The server answered HTTP {status} for this address."
 
 
-def explain(code, *, imported=False, status=None, detail=None, redirected=False, total_limit=False):
+def explain(code, *, imported=False, status=None, detail=None, redirected=False, total_limit=None):
     """Explain a known stop without copying server text or private diagnostics."""
     cause, remedy, actor = _STOPS[code]
     what = "an imported file" if imported else "the submitted file"
@@ -377,7 +381,10 @@ def explain(code, *, imported=False, status=None, detail=None, redirected=False,
         elif code == "connect-failed" and type(detail) is dict and detail.get("reason") == "only-ipv6":
             cause = "The redirect led to an IPv6-only host. The catalog can reach only IPv4 addresses."
             remedy = "Review IPv6 support or redirect to a host that also offers IPv4."
-    if code == "too-large" and total_limit:
+    if code == "too-large" and total_limit is None:
+        # A compact history event does not say which limit was reached.
+        cause = "The check reached a size limit."
+    elif code == "too-large" and total_limit:
         cause = "This file would take the listing over the size limit for all its files together."
         remedy = "Review the number and size of the imported files and the total limit."
     if code == "status-not-200" and type(status) is int and 200 < status <= 599 and status != 429:
