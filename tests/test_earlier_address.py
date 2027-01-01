@@ -180,7 +180,9 @@ class EarlierAddress(TestCase):
         """Nobody can request such a name, so the entered address is the listed one. The name keeps out a second key."""
         self.entries(("trees", NAME, NAME, None))
         for n, (name, other) in enumerate((
-            ("urn:example:trees", "URN:example:trees#"), ("doi:10.1000/1", "doi:10.1000/1/"),
+            ("urn:example:trees", "urn:example:trees#"), ("doi:10.1000/1", "doi:10.1000/1/"),
+            ("https://bäume.example.org/trees", "http://BÄUME.example.org/trees#"),
+            ("http://[2001:db8::1]/trees", "https://[2001:DB8::1]/trees/"),
             ("https://files.example.org:8443/trees", "http://FILES.example.org:8443/trees/"),
             ("ftp://Files.example.org/trees", "ftp://files.example.org/trees"),
         ), 1):
@@ -197,14 +199,6 @@ class EarlierAddress(TestCase):
                 self.assertIn(f"already has a listing under submission #{n}", self.reply.read_text())
                 self.assertIsNone(self.approve(n + 10, second))
                 self.assertIn(f"Review the existing listing at #{n}", self.reply.read_text())
-
-    def test_name_that_cannot_be_compared_is_no_fault(self):
-        self.entries(("trees", NAME, NAME, None))
-        for n, name in enumerate(("https://bäume.example.org/trees", "http://[2001:db8::1]/trees"), 1):
-            self.source.routes = {ORIGIN + f"/{n}": (200, turtle(name))}
-            self.submit(n, ORIGIN + f"/{n}")
-            self.assertIsNone(self.approve(n, ORIGIN + f"/{n}"))
-            self.assertIn("cannot compare an identifier or an address of this form", self.reply.read_text())
 
     def test_entry_with_the_same_iri_needs_no_remark(self):
         key, = self.entries(("trees", NAME, None, ROOT))
@@ -309,16 +303,26 @@ class EarlierAddress(TestCase):
             self.assertNotIn("cannot compare this form", reply)
             self.assertNotIn("A curator can now review", reply)
 
-    def test_incomparable_identifier_is_not_a_conflict(self):
+    def test_name_of_another_form_is_held_against_the_entry_at_its_address(self):
         self.entries(("trees", NAME, None, ROOT))
         self.source.routes = {ROOT: (200, turtle("https://bäume.example.org/trees"))}
         self.submit()
         page = (self.site("before") / "submissions/1/index.html").read_text()
         for reply in (self.reply.read_text(), page):
-            self.assertIn("cannot compare this form", reply)
-            self.assertIn("cannot list this submission", reply)
+            self.assertIn("conflicts with the November catalog", reply)
             self.assertNotIn("A curator can now review", reply)
-            self.assertNotIn("conflicts with the November catalog", reply)
+
+    def test_default_port_makes_no_second_place(self):
+        """Two files without a name stand at two addresses only if these lead to two places."""
+        self.entries(("trees", NAME, NAME, None))
+        bare = f"<{ROOT}#Tree> a <http://www.w3.org/2002/07/owl#Class> .".encode()
+        again = ROOT.replace(".org/", ".org:80/")
+        self.source.routes = {ROOT: (200, bare), again: (200, bare)}
+        self.submit()
+        self.assertTrue(self.approve())
+        with patch.object(self.source, "check_address", return_value=None):
+            self.submit(2, again)
+        self.assertIn("already has a listing under submission #1", self.reply.read_text())
 
     def test_key_already_taken_is_not_offered_for_a_second_listing(self):
         copy = ORIGIN + "/second"

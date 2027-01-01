@@ -85,11 +85,11 @@ def failure():
 
 
 class PageTests(unittest.TestCase):
-    def test_about_gives_the_identifier_limit_before_a_submission(self):
+    def test_about_tells_when_two_identifiers_count_as_one(self):
         about = Markup(pages.about()).text
-        for words in ("HTTP or HTTPS at the start is dropped", "question mark", "more than one #", "beyond ASCII",
-                      "cannot list a file that declares such an IRI"):
+        for words in ("HTTP or HTTPS at the start is dropped", "host name is put in lowercase", "at the end is dropped"):
             self.assertIn(words, about)
+        self.assertNotIn("cannot compare", about)
 
     @patch.dict(os.environ, GITHUB_REPOSITORY="")
     def test_links_resolve_under_a_subdirectory_and_no_external_code(self):

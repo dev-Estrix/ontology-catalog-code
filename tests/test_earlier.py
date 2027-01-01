@@ -5,7 +5,7 @@ import unittest
 from unittest.mock import patch
 
 from ontology_catalog.earlier import Conflict, RegisterFault, _load, match
-from ontology_catalog.keys import BFO, Incomparable, normalized, valid
+from ontology_catalog.keys import BFO, normalized, place, valid
 
 
 RECORDS = Path(__file__).resolve().parents[1] / "catalog"
@@ -112,20 +112,23 @@ class EarlierTests(unittest.TestCase):
             with self.subTest(iri=iri, entered=entered, listed=listed), self.assertRaises(Conflict) as stop:
                 match(RECORDS, submission(iri, entered, listed))
             self.assertEqual(stop.exception.former_ids, names)
-        with self.assertRaises(Incomparable):
-            match(RECORDS, submission("urn:example:a?b", OTHER))
+        # A name of any form is held against the entry at its address.
+        with self.assertRaises(Conflict):
+            match(RECORDS, submission("urn:example:a?b", ONE["submit_second"]))
+        self.assertIsNone(match(RECORDS, submission("urn:example:a?b", OTHER)))
 
     def test_name_of_another_form_takes_no_earlier_key(self):
         """No IRI of November has another scheme or a port, so no such name can be one of them."""
         rows = _load(RECORDS)
         names = [row["ontology_iri"] for row in rows if row["ontology_iri"]]
         self.assertTrue(all(name.startswith(("http://", "https://")) for name in names))
-        place = {normalized(a) for row in rows for a in (row["submit_first"], row["submit_second"]) if a}
-        self.assertNotIn(normalized(OTHER), place)
+        places = {place(a) for row in rows for a in (row["submit_first"], row["submit_second"]) if a}
+        self.assertNotIn(place(OTHER), places)
         for name in names:
             scheme, _, rest = name.partition("://")
             host, slash, path = rest.partition("/")
-            for other in (f"ftp://{rest}", f"urn:{rest}", f"{scheme}://{host}:8443{slash}{path}"):
+            for other in (f"ftp://{rest}", f"urn:{rest}", f"{scheme}://{host}:8443{slash}{path}",
+                          f"{scheme}://{host}:{80 if scheme == 'http' else 443}{slash}{path}", f"{name}?a"):
                 with self.subTest(other=other):
                     self.assertIsNone(match(RECORDS, submission(other, OTHER)))
 

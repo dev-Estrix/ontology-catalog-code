@@ -1,9 +1,10 @@
 """Catalog identifiers and duplicate review using invented examples."""
 
+from itertools import product
 from unittest import TestCase
 from unittest.mock import patch
 
-from ontology_catalog.keys import BFO, Incomparable, RegisterFault, draw, normalized, valid, reserved
+from ontology_catalog.keys import BFO, RegisterFault, draw, normalized, place, valid, reserved
 
 
 def choices(sequence):
@@ -53,49 +54,45 @@ class KeyTests(TestCase):
         with self.assertRaises(RegisterFault):
             draw(["oc-zzzzzz42"], choices("0000g0"))
 
-    def test_comparison_only_discards_scheme_host_case_and_trailing_separators(self):
-        base = normalized("http://EXAMPLE.org/Leaf/#")
-        self.assertEqual(base, normalized("https://example.org/Leaf"))
-        for iri in ("https://example.org/leaf", "https://example.org//Leaf",
-                    "https://example.org/Leaf#green", "https://example.org/%4Ceaf"):
-            self.assertNotEqual(base, normalized(iri))
+    def test_two_names_count_as_one_after_three_changes_and_no_other(self):
+        """Each name is put together from parts. The parts alone decide which names have to be equal."""
+        schemes = {"http://": "web", "https://": "web", "HTTP://": "web", "ftp://": "ftp", "FTP://": "FTP", "//": ""}
+        groups, forms = {}, {}
+        for scheme, user, host, port, path, query, end in product(
+            schemes, ("", "Me@"), ("example.org", "EXAMPLE.org", "example.org.", "bäume.example", "BÄUME.example",
+                                   "[2001:DB8::1]", "[2001:db8::1]", "ex%4Dple.org"),
+            ("", ":80", ":443", ":8443", ":"), ("", "/Leaf", "/leaf", "/a b", "/a#b#c"), ("", "?Q"), ("", "/", "#/")
+        ):
+            if query and "#" in path:
+                continue
+            name = scheme + user + host + port + path + query + end
+            groups.setdefault((schemes[scheme], user, host.lower(), port, path, query), set()).add(name)
+            forms.setdefault(normalized(name), set()).add(name)
+        self.assertCountEqual(map(frozenset, groups.values()), map(frozenset, forms.values()))
 
-    def test_written_default_port_says_nothing_new(self):
-        for iri in ("https://example.org:443/Leaf", "HTTP://example.org:80/Leaf#", "https://example.org:443/Leaf/"):
-            self.assertEqual(normalized(iri), normalized("https://example.org/Leaf"))
-        self.assertEqual(normalized("https://example.org:443"), normalized("https://example.org"))
-        # A full stop after the host names the same host.
-        self.assertEqual(normalized("https://example.org./Leaf"), normalized("https://example.org/Leaf"))
-
-    def test_any_other_port_is_a_part_of_the_name(self):
-        base = normalized("http://EXAMPLE.org:8443/Leaf#")
-        self.assertEqual(base, normalized("https://example.org:8443/Leaf"))
-        for iri in ("https://example.org/Leaf", "https://example.org:4430/Leaf", "https://example.org:08443/Leaf",
-                    "https://example.org/8443/Leaf"):
-            self.assertNotEqual(base, normalized(iri))
-        # The port of the other scheme is not the one that the scheme means.
-        for one, other in (("https://example.org:80/Leaf", "http://example.org:80/Leaf"),
-                           ("http://example.org:443/Leaf", "https://example.org:443/Leaf")):
-            self.assertNotEqual(normalized(one), normalized(other))
-
-    def test_name_of_another_scheme_is_compared_as_written(self):
-        for one, other in (("urn:example:Leaf", "URN:example:Leaf/#"), ("doi:10.1000/1", "doi:10.1000/1/"),
-                           ("ftp://FILES.example.org/Leaf", "ftp://files.example.org/Leaf#"),
-                           ("tag:me@example.org,2026:Leaf", "tag:me@example.org,2026:Leaf")):
+    def test_name_without_a_host_is_compared_as_written_but_for_its_end(self):
+        for one, other in (("urn:example:Leaf", "urn:example:Leaf/#"), ("doi:10.1000/1", "doi:10.1000/1/"),
+                           ("https:Leaf", "http:Leaf#"), ("urn:", "urn:#"), ("urn:a?b", "urn:a?b/"),
+                           ("urn:a b", "urn:a b#")):
             self.assertEqual(normalized(one), normalized(other))
-        for one, other in (("urn:example:Leaf", "urn:example:leaf"), ("urn:example:Leaf", "urn:Example:Leaf"),
-                           ("ftp://example.org/Leaf", "https://example.org/Leaf"),
-                           ("ftp://example.org:21/Leaf", "ftp://example.org/Leaf"),
-                           # Without its scheme, the web address would read like the name of another scheme.
-                           ("urn:81/Leaf", "http://urn:81/Leaf")):
+        for one, other in (("urn:example:Leaf", "URN:example:Leaf"), ("urn:example:Leaf", "urn:example:leaf"),
+                           ("urn:a?b", "urn:a"), ("urn:81/Leaf", "http://urn:81/Leaf"), ("http:", "urn:"),
+                           ("urn:https:Leaf", "urn:http:Leaf")):
             self.assertNotEqual(normalized(one), normalized(other))
+        self.assertIsNone(normalized(None))
 
-    def test_unsupported_inputs_do_not_bypass_review(self):
-        for iri in ("", None, "leaf", "urn:", "urn:/#", "http:", "http:leaf", "http:///leaf",
-                    "https://example.org:/Leaf", "https://example.org/Leaf?q=1", "urn:leaf?q",
-                    "https://a:443@example.org/Leaf",
-                    "ftp://me@example.org/Leaf", "https://example.org/a#b#c", "urn:a#b#c", "https://example.org/a b",
-                    "urn:a b", "https://bäume.example.org/Leaf", "ftp://bäume.example.org/Leaf", "http://[::1]/Leaf",
-                    "https://ex%61mple.org/Leaf"):
-            with self.subTest(iri=iri), self.assertRaises(Incomparable):
-                normalized(iri)
+    def test_name_without_a_scheme_never_equals_one_with_a_scheme(self):
+        bare = ("", "/", "#", "Leaf", ":Leaf", "//example.org/Leaf", "://example.org/Leaf", "example.org/Leaf", "http",
+                "https")
+        named = [scheme + rest for scheme in ("http:", "https:", "HTTPS:", "urn:", "x:") for rest in bare]
+        self.assertFalse({normalized(name) for name in bare} & {normalized(name) for name in named})
+
+    def test_written_default_port_leads_to_the_same_place(self):
+        """In a name it is a part like any other. Two addresses with and without it are one place."""
+        for iri, same in (("https://Example.org:443/Leaf", True), ("HTTP://example.org:80/Leaf#", True),
+                          ("https://example.org:80/Leaf", False), ("http://example.org:443/Leaf", False),
+                          ("https://example.org:4430/Leaf", False), ("https://example.org/a:443/Leaf", False)):
+            with self.subTest(iri=iri):
+                self.assertEqual(place(iri), normalized("https://example.org/Leaf" if same else iri))
+                self.assertNotEqual(normalized(iri), normalized("https://example.org/Leaf"))
+        self.assertEqual(place("https://example.org:443"), place("https://example.org"))

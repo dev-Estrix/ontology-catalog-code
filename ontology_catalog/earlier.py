@@ -5,7 +5,7 @@ import json
 from pathlib import Path
 from typing import NamedTuple
 
-from .keys import RegisterFault, normalized, reserved, valid
+from .keys import RegisterFault, normalized, place, reserved, valid
 
 
 _REGISTER = "6e777ed99d92c3fcecf5424c29b28af39fa959767001cd82dc9848716a5d0210"
@@ -48,7 +48,7 @@ class Match(NamedTuple):
         """Say what else differs from the entry, in sentences that quote nothing from the submitted file."""
         facts = []
         if self.by == "address":
-            if normalized(_place(row.get("listed_address") or row["address"])) != normalized(self.address):
+            if place(_document(row.get("listed_address") or row["address"])) != place(self.address):
                 # The file at the recorded address names an IRI, and somebody else may hold the address of that IRI.
                 facts.append(f"The recorded address is {self.address}. The file for listing was read elsewhere, "
                              "at its ontology IRI.")
@@ -60,7 +60,7 @@ class Match(NamedTuple):
         return facts
 
 
-def _place(address):
+def _document(address):
     return address.partition("#")[0]
 
 
@@ -72,12 +72,12 @@ def match(records: Path, row: dict) -> Match | None:
     or the address alone has to be told to the curator before the decision.
     """
     iri = row["latest"]["ontology_iri"]
-    iri = normalized(iri) if iri is not None else None
-    listed, entered = (normalized(_place(a)) for a in (row.get("listed_address") or row["address"], row["address"]))
+    iri = normalized(iri)
+    listed, entered = (place(_document(a)) for a in (row.get("listed_address") or row["address"], row["address"]))
     found, against = [], []
     for entry in _load(records):
-        recorded = {normalized(a): a for a in (entry["submit_first"], entry["submit_second"]) if a}
-        declared = normalized(entry["ontology_iri"]) if entry["ontology_iri"] is not None else None
+        recorded = {place(a): a for a in (entry["submit_first"], entry["submit_second"]) if a}
+        declared = normalized(entry["ontology_iri"])
         here = recorded.get(listed) or recorded.get(entered)
         if iri is not None and iri == declared:
             by = "both" if here or iri in (listed, entered) else "iri"

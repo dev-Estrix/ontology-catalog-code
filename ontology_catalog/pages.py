@@ -1468,7 +1468,7 @@ def _listing_notice(row, assigned):
         place = other["listed_address"]
         other_iri = other["listed"]["ontology_iri"]
         same = identity == _identity(other_iri, place)
-        if not same and keys.normalized(target(address)) != keys.normalized(target(place)):
+        if not same and keys.place(target(address)) != keys.place(target(place)):
             continue
         ref = f"submission #{_number(other)} ({_key(other)})"
         if not same:
@@ -1822,9 +1822,7 @@ def about(*, preview=False):
   It reads RDF/XML, Turtle and OWL/XML. Files in other formats go unread.
   The other program reads the axioms, the statements in the ontology.</p>
   <p>Two ontology IRIs count as the same if they are equal after three changes: HTTP or HTTPS at the start is dropped,
-  the host name is put in lowercase, and any / or # at the end is dropped. The catalog cannot compare some forms yet,
-  such as an IRI with a question mark, with more than one # sign, or with a host name beyond ASCII.
-  It cannot list a file that declares such an IRI.</p>
+  the host name is put in lowercase, and any / or # at the end is dropped.</p>
   <p>The catalog can finish reading a submission before the curator decides whether to list it.
   In its JSON record,
   <code>latest</code> gives the result. Until listing, <code>listed_address</code> is a candidate address

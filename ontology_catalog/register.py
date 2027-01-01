@@ -104,7 +104,7 @@ def _record(row):
 
 
 def _identity(iri, address):
-    return ("iri", keys.normalized(iri)) if iri else ("address", keys.normalized(target(address)))
+    return ("iri", keys.normalized(iri)) if iri else ("address", keys.place(target(address)))
 
 
 def current(row, data):
@@ -225,7 +225,7 @@ def _issue(records, active_rows, row):
                 raise _Taken(f"The {'ontology IRI' if iri else 'address'} is that of the listing at {_holder(other)}. "
                              "The catalog cannot list it again yet, and a new label does not change that.")
             return None, [], other["number"], "both"
-        if keys.normalized(target(address)) == keys.normalized(target(other["listed_address"])):
+        if keys.place(target(address)) == keys.place(target(other["listed_address"])):
             raise _Taken(f"The address is that of the listing at {_holder(other)}, but the two files do not declare the "
                          "same ontology identifier. A curator must check which ontology the address serves.")
     known = earlier.match(records, row)

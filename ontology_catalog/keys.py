@@ -8,11 +8,9 @@ from pathlib import Path
 BFO = "oc-bf000088"
 _ALPHABET = "0123456789abcdefghjkmnpqrstvwxyz"
 _SPELLING = re.compile(rf"oc-([{_ALPHABET}]{{6}})[0-9]{{2}}")
-# The scheme, the host and the port if the name has a host, and the rest. A name with a query, a second '#', or a
-# space does not fit, nor does a host in brackets, with a percent sign, with a user's name, or beyond ASCII.
-_IRI = re.compile(r"([A-Za-z][A-Za-z0-9+.-]*):(?://([A-Za-z0-9._~!$&'()*+,;=-]*)(:[0-9]+)?(?=[/#]|$)|(?!//))"
-                  r"([^?#\s]*(?:#[^?#\s]*)?)")
-_DEFAULT_PORT = {"http": ":80", "https": ":443"}
+# What stands before the host of a name, the host, and the rest. A colon in brackets is a part of the host.
+_HOST = re.compile(r"((?:[A-Za-z][A-Za-z0-9+.-]*:)?//(?:[^/?#]*@)?)(\[[^]/?#]*\]|[^:/?#]*)(.*)", re.S)
+_DEFAULT_PORT = re.compile(r"(?<=\Ahttp:)(//[^:/?#]*):80(?=[/?#]|\Z)|(?<=\Ahttps:)(//[^:/?#]*):443(?=[/?#]|\Z)", re.I)
 
 
 class RegisterFault(RuntimeError):
@@ -20,7 +18,7 @@ class RegisterFault(RuntimeError):
 
 
 class Incomparable(ValueError):
-    """A name of a form that the catalog cannot compare with others yet, such as one with a query."""
+    """No name is refused for its form any more. Nothing raises this."""
 
 
 def _key(body):
@@ -66,23 +64,26 @@ def draw(used_keys: Iterable[str], choose=secrets.choice) -> str:
     raise RegisterFault("Could not allocate a free key")
 
 
-def normalized(iri: str) -> str:
-    """Return the form in which two IRIs are equal if they count as the same.
+def normalized(iri: str | None) -> str | None:
+    """Return the form in which two ontology IRIs are equal if they count as the same.
 
-    The scheme is dropped if it is http or https. The host is put in lowercase. Any '/' or '#' at the end is dropped.
-    Any other scheme stays, since it is a part of the name, but its case says nothing. A port stays too, unless it is
-    the one that the scheme means anyway. A full stop after the host says nothing. Keep the original IRI in the record.
-    The forms that no rule covers raise an error, so that nobody takes two names for one or one for two.
+    The rule makes three changes and no other. The scheme is dropped if it is http or https, which means here that
+    both are written as http. The host is put in lowercase. Any '/' or '#' at the end is dropped. Each change is made
+    where the name has the part. The rest is compared character for character, a port and the case of any other scheme
+    included. No form is refused, and a file without a name has none to compare. Keep the original IRI in the record.
     """
-    match = _IRI.fullmatch(iri) if isinstance(iri, str) else None
-    if not match:
-        raise Incomparable("Cannot compare this ontology IRI")
-    scheme, host, port, rest = match[1].lower(), match[2], match[3] or "", match[4].rstrip("/#")
-    web = scheme in _DEFAULT_PORT
-    if not host and (web or not rest):
-        raise Incomparable("Cannot compare this ontology IRI")
-    if host is not None:
-        port = "" if port == _DEFAULT_PORT.get(scheme) else port
-        # No scheme begins with a slash. So 'http://urn:81/a' without its scheme is never taken for 'urn:81/a'.
-        rest = "//" + host.lower().removesuffix(".") + port + rest
-    return rest if web else f"{scheme}:{rest}"
+    if iri is None:
+        return None
+    # Only a name of these two schemes begins with 'http:' then. So no other name can have the same form.
+    iri = re.sub(r"(?i)\Ahttps?:", "http:", iri)
+    if match := _HOST.fullmatch(iri):
+        iri = match[1] + match[2].lower() + match[3]
+    return iri.rstrip("/#")
+
+
+def place(address: str) -> str:
+    """Return the form in which two addresses are equal if the catalog takes them for one place.
+
+    That is the form for names, but without a written default port. The port is a part of a name and leads nowhere else.
+    """
+    return normalized(_DEFAULT_PORT.sub(lambda match: match[1] or match[2], address))
