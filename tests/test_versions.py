@@ -1,14 +1,18 @@
 """What the records say of the versions of one ontology, and of what its own IRI returned."""
 
+from copy import deepcopy
 from unittest import TestCase
 from unittest.mock import patch
 
 from ontology_catalog import register, versions
+from ontology_catalog.reading import utc_now
 from tests.practice import LEAF, ORIGIN, turtle
 from tests.test_as_entered import CHOICE, NAME, NEW, OLD, UNREAD, Forest, version
+from tests.test_jobs import Patient
 from tests.test_live_reader import Discreet
 
 PARK = ORIGIN + "/park.ttl"
+NAMELESS = b"@prefix owl: <http://www.w3.org/2002/07/owl#> . <> a owl:Ontology . <#Oak> a owl:Class ."
 
 
 class Versions(Forest, TestCase):
@@ -119,6 +123,74 @@ class Versions(Forest, TestCase):
         for n, address in ((1, NAME), (2, LEAF)):
             self.assertEqual([(file["ontology_iri"], file["version_iri"], file["listed"])
                               for file in self.told(self.approve(n, address))[0]], [(address, address + "#one", True)])
+
+    def test_the_same_bytes_from_two_final_addresses_keep_their_own_days(self):
+        """The file names itself by the address where it stands. A line of the history says what was asked and no more."""
+        first, second, third = (ORIGIN + "/" + name for name in "abc")
+        self.source = Patient()
+        self.source.routes = {PARK: (200, turtle(PARK, [LEAF])), **dict.fromkeys((first, second, third), (200, NAMELESS))}
+        self.source.routes[LEAF] = 302, first
+        self.submit(1, PARK)
+        self.approve(1, PARK)
+        self.submit(2, first)
+        self.submit(3, second)
+        names = {address: self.approve(n, address) for n, address in ((2, first), (3, second))}
+        for day, final in ((1, first), (2, second), (3, third), (4, second)):
+            self.source.routes[LEAF] = 302, final
+            self.on(day, self.submit, None)
+        days = {}
+        for address, key in names.items():
+            (file,), _ = self.told(key)
+            self.assertEqual(file["ontology_iri"], address)
+            days[address] = [(spot["address"], spot["first_seen"][:10], spot["last_seen"][:10])
+                             for spot in file["places"] if spot["how"] == "import"]
+        # No whole reading of the third day is left, so nothing says which name the file had then, and it counts for none.
+        self.assertEqual(days, {first: [(LEAF, utc_now()[:10], "2099-01-01")], second: [(LEAF, "2099-01-02", "2099-01-04")]})
+
+    def test_a_line_takes_a_name_only_where_it_is_certain(self):
+        """A line of the history names no import. Only the same file, read whole and from the same places, can name it."""
+        key = self.alone((NEW, (200, version(NEW, "Oak", "Elm"))), (PARK, (200, turtle(PARK, [NEW]))))
+        self.submit(2, PARK)
+        other = self.approve(2, PARK)
+        self.on(1, self.submit, None)
+        rows = register.active(self.records, self.data)
+
+        def last(change=lambda row: None, others=()):
+            """Let only the line of the last check tell of it, and give the last day on which the import was seen."""
+            changed = deepcopy(rows)
+            row = changed[other]
+            change(row)
+            row.update(latest=row["listed"], last_successful=row["listed"])
+            book = versions.Book(changed, {**register.submissions(self.data), **dict(others)})
+            new = next(file for file in book.seen(rows[key]) if file["version_iri"] == NEW)
+            return next(spot["last_seen"] for spot in new["places"] if spot["how"] == "import")[:10]
+
+        self.assertEqual(last(), "2099-01-01")
+        today = utc_now()[:10]
+        self.assertEqual(last(lambda row: row["history"][-1].update(answered_sha256="0" * 64)), today)
+        self.assertEqual(last(lambda row: row["history"][0]["imports"][0].update(header_read=False)), today)
+        self.assertEqual(last(lambda row: row["history"][0]["imports"][0].update(query_omitted=True)), today)
+        # Another reader found another name in the same file, and the records hold both readings.
+        twice = deepcopy(rows[other]["listed"])
+        twice["documents"][1]["ontology_iri"] = LEAF
+        self.assertEqual(last(others={9: dict(rows[other], number=9, key=None, latest=twice)}), today)
+
+    def test_an_import_that_was_dropped_was_an_answer_of_its_iri(self):
+        """The listing stands elsewhere, and only an import of another one asks its ontology IRI."""
+        self.source.routes = {NEW: (200, version(NEW, "Oak")), NAME: (200, version(OLD, "Oak")),
+                              PARK: (200, turtle(PARK, [NAME]))}
+        self.submit(1, NEW)
+        key = self.approve(1, NEW, *CHOICE)
+        self.submit(2, PARK)
+        self.approve(2, PARK)
+        for day in (1, 2):
+            self.on(day, self.submit, None)
+        self.source.routes[PARK] = 200, turtle(PARK)
+        self.on(3, self.submit, None)
+        files, iri = self.told(key)
+        old = next(file for file in files if file["version_iri"] == OLD)
+        self.assertEqual((old["last_seen"], iri["checked_at"], iri["version_iri"]),
+                         ("2099-01-02T05:17:00Z", "2099-01-02T05:17:00Z", OLD))
 
     def test_a_listing_without_a_name_has_no_versions(self):
         self.source.routes = {LEAF: (200, b"@prefix owl: <http://www.w3.org/2002/07/owl#> . <#Oak> a owl:Class .")}

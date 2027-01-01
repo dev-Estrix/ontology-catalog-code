@@ -21,6 +21,11 @@ def same_file(one, other):
     return bool(first.get("sha256")) and all(first[key] == second.get(key) for key in ("sha256", "answered"))
 
 
+def finals(documents):
+    """Give a digest of the address that was asked for each file with the one that answered. Each line of a history keeps it."""
+    return digest(sorted((doc["asked"], doc["answered"]) for doc in documents))
+
+
 _HEADER_FACTS = ("syntax", "ontology_iri", "version_iri", "imports", "other_headers", "title", "title_property")
 _AXIOM_FACTS = ("axioms", "logical_axioms", "unparsed", "guessed")
 
@@ -206,7 +211,7 @@ def _event(reading, earlier, recorded_at):
         "received": received, "read": read,
         **kept,
         "fingerprint": None if reading["stop"] else reading["fingerprint"],
-        "answered_sha256": digest(sorted((d["asked"], d["answered"]) for d in docs)),
+        "answered_sha256": finals(docs),
     }
     return dict(row, event_sha256=digest(row))
 

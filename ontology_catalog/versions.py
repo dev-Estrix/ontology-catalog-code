@@ -4,6 +4,7 @@ The ontology IRI and the version IRI together identify one version of an ontolog
 file states it, is the key of a file here. Its SHA-256 stands beside it, since one pair can stand for two files.
 """
 
+from .history import finals
 from .keys import normalized
 from .reading import target
 from .register import address_at, known_iri
@@ -28,7 +29,6 @@ class Book:
     """
 
     def __init__(self, listings, submissions):
-        # The names by address, bytes, and version: a relative name in the same bytes is another name at another address.
         self._files, self._answers, self._names = {}, {}, {}
         for row in listings.values():
             for event in row["history"]:
@@ -38,6 +38,7 @@ class Book:
                     "ontology_iri": event["ontology_iri"], "version_iri": event["version_iri"],
                     "stop": None if event["imported"] else {"code": event["code"]}})
             for reading in (row["listed"], row["last_successful"], row["latest"]):
+                self._learn(reading)
                 for doc in reading["documents"][1:] if reading else ():
                     self._add(row["practice"], "import", row["key"], True, reading, doc)
         for row in submissions.values():
@@ -45,17 +46,26 @@ class Book:
             # What else a listed submission holds are copies of the curator's choice, and its history tells of those.
             for field in ("submitted", "alternate") + (() if row["key"] else ("retry_submitted", "latest")):
                 reading = row.get(field)
+                self._learn(reading)
                 for i, doc in enumerate(reading["documents"] if reading else ()):
                     self._add(row["practice"], "submitted-import" if i else "submission", row["number"], decided, reading, doc)
-        # A line of a history does not say which name an import stated. A full reading of the same file there does. Where a
-        # query was left out, two addresses look like one.
-        names = {where: sorted(found) for where, found in self._names.items()}
+        # A line of a history does not say which name an import stated, and a relative name is another one at another final
+        # address. A full reading says it, if every address led to the same place then. Without one, the line tells nothing.
         for row in listings.values():
             for event, imports in _imports(row["history"]):
                 for doc in imports:
-                    for name in () if doc["query_omitted"] else names.get((row["practice"], doc["asked"], doc["sha256"], doc["version_iri"]), ()):
-                        self._see(row["practice"], "import", row["key"], True, event["checked_at"],
-                                  dict(doc, ontology_iri=name))
+                    names = self._names.get((event["answered_sha256"], doc["asked"], doc["sha256"], doc["version_iri"]), ())
+                    if doc["header_read"] and not doc["query_omitted"] and len(names) == 1:
+                        self._add(row["practice"], "import", row["key"], True, event, dict(doc, ontology_iri=min(names)))
+
+    def _learn(self, reading):
+        """Note which name each import of a full reading stated, and where all the addresses led then."""
+        docs = reading["documents"] if reading else ()
+        led = finals(docs)
+        for doc in docs[1:]:
+            if doc["ontology_iri"] and not doc["query_omitted"]:
+                where = led, doc["asked"], doc["sha256"], doc["version_iri"]
+                self._names.setdefault(where, set()).add(doc["ontology_iri"])
 
     def _add(self, practice, how, by, decided, check, doc):
         code, when = (doc.get("stop") or {}).get("code"), check["checked_at"]
@@ -70,8 +80,6 @@ class Book:
 
     def _see(self, practice, how, by, decided, when, doc):
         pair = doc["ontology_iri"], doc["version_iri"]
-        if not doc.get("query_omitted"):
-            self._names.setdefault((practice, doc["asked"], doc["sha256"], pair[1]), set()).add(pair[0])
         places = self._files.setdefault((practice, normalized(pair[0])), {}).setdefault((*pair, doc["sha256"]), {})
         spot = places.setdefault((doc["asked"], how, bool(doc.get("query_omitted"))), {
             "by": set(), "first_seen": when, "last_seen": when, "decided": False})
@@ -81,6 +89,8 @@ class Book:
 
     def seen(self, row):
         """Give every file that stated the name of a listing, in any spelling that counts as the same, the last seen first.
+
+        The dates are those of the first and the last sighting that the records tell in full. There can have been others.
 
         A version IRI is a name and carries no order, so nothing here says which version is newer. 'unreviewed' marks a
         file that only submissions brought which no curator has decided on, and that did not come from the ontology IRI
@@ -104,6 +114,9 @@ class Book:
         return shown
 
     def returned(self, row):
-        """Say what the ontology IRI of a listing returned when a check last asked it, or None if none ever did."""
+        """Say what the ontology IRI of a listing returned at the last check whose answer the records hold, or None.
+
+        A later check can have asked it for an import. The records do not hold every answer to that in full.
+        """
         name = known_iri(row)
         return self._answers.get((row["practice"], target(name))) if name else None
