@@ -8,7 +8,7 @@ from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import patch
 
-from ontology_catalog import keys
+from ontology_catalog import catalog, keys
 from tests import preview
 
 
@@ -77,6 +77,14 @@ class PreviewTests(TestCase):
                         self.assertIn(doc["sha256"] or "No complete file confirmed", record)
                 records.append(detail)
             matching, changed, stopped, recovered = records
+            first = json.loads((out / "api/v1/submissions/1.json").read_bytes())
+            first.update(latest=first["listed"], last_successful=first["listed"], history=first["history"][:1])
+            with TemporaryDirectory() as blank:
+                site = Path(blank)
+                self.assertFalse(catalog._render([first], site, None, "", True))
+                initial = (site / "index.html").read_text()
+                self.assertIn("Listed, not checked again yet", initial)
+                self.assertNotIn("Matches the listed reading", initial)
             self.assertEqual(matching["change"], "unchanged")
             self.assertEqual(matching["latest"]["fingerprint"], matching["listed"]["fingerprint"])
             self.assertEqual(changed["change"], "imports")

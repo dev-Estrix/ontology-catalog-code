@@ -59,6 +59,12 @@ def reading(day, version, outcome="complete"):
     }
 
 
+def matching_report(check):
+    from tests.test_evidence import answer
+    check["documents"][0].update({k: check[k] for k in ("syntax", "ontology_iri", "version_iri", "imports")})
+    return answer(check["documents"])
+
+
 def row():
     first = reading(1, "https://example.org/trees/v1")
     return {
@@ -79,6 +85,11 @@ def failure():
 
 
 class PageTests(unittest.TestCase):
+    def test_about_gives_the_identifier_limit_before_a_submission(self):
+        about = Markup(pages.about()).text
+        for words in ("HTTP or HTTPS", "ASCII host name", "no query", "at most one #", "default"):
+            self.assertIn(words, about)
+
     @patch.dict(os.environ, GITHUB_REPOSITORY="")
     def test_links_resolve_under_a_subdirectory_and_no_external_code(self):
         item = row()
@@ -258,6 +269,10 @@ class PageTests(unittest.TestCase):
         item["alternate"].update(stop=failure(), ontology_iri=None, documents=[])
         text = Markup(pages.listing(item)).text
         self.assertIn("Check at the ontology IRI No file received", text)
+        item["latest"] = reading(3, None)
+        text = Markup(pages.listing(item)).text
+        self.assertIn("This panel shows the earlier submission check", text)
+        self.assertNotIn("This comparison uses", text)
         self.assertIn("Latest attempt · Complete as read", text)
         self.assertIn("The ontology’s publisher can say whether", text)
         self.assertNotIn(failure()["remedy"], text)
@@ -450,7 +465,7 @@ class PageTests(unittest.TestCase):
         item = row()
         for code in ("axiom-guessed", "axiom-unparsed"):
             second = reading(2, item["listed"]["version_iri"], "incomplete")
-            second.update(owl={"root_alone": True, "with_imports": True, "documents": []},
+            second.update(owl=matching_report(second),
                           stop=dict(failure(), code=code, cause="There is a reading limit."))
             item.update(latest=second, last_successful=second)
             text = Markup(pages.listing(item)).text

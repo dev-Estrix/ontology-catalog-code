@@ -202,9 +202,13 @@ def about():
             "If retry_submitted is present, it holds the new reading at the entered address. "
             "The check at the previously chosen ontology IRI stopped. See latest for that stop. "
             "The earlier pair stays in submitted and alternate and cannot authorize listing.",
-            "If previous_iri_stop_at is present, it dates the first unsuccessful retry at the ontology IRI. "
-            "After a second failure the candidate address changed to the entered address. "
-            "The second IRI result is in alternate. Listing still requires a curator’s decision.",
+            "If a server pause prevented a request at the ontology IRI, it does not count as a failed request. "
+            "During a pause, pending_iri_stop_at, when present, dates an earlier failed check at that IRI.",
+            "If previous_iri_stop_at is present, it dates the earlier of the two unsuccessful checks at the "
+            "ontology IRI that led to a change of candidate address. The later check, recorded in alternate, "
+            "changed the candidate address to the entered address. Listing still requires a curator’s decision.",
+            "The change field also reads unchanged when the listed reading is the only one. "
+            "In that case there is no later reading to compare with it.",
             "When present, first_checked_at gives the time of the first recorded submission check.",
             "In an unlisted submission, recorded_at is the time at which the catalog recorded the latest check. In a "
             "history event, it is the time at which that check was recorded. It can be hours after checked_at. "

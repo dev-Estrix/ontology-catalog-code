@@ -13,7 +13,7 @@ from .files import comment, save
 from .jobs import address_stop, binding, check_plan, next_check, plan, secondary
 from .reading import target, utc_now
 from .register import active, pending, recheck, site_url
-from .pages import address_change, attempt_outcome, issue_stop, november_notice, separate_result
+from .pages import address_change, attempt_outcome, iri_held_back, issue_stop, november_notice, separate_result
 from .process import _stopped
 from .stops import place
 
@@ -37,16 +37,18 @@ def _intake_origin(wanted, start):
     return start
 
 
-def _could_have_skipped(previous, data, start, form_changed):
+def _could_have_skipped(previous, data, origin, start, form_changed):
     if not previous or not previous["address"]:
         return False
     if os.getenv("GITHUB_EVENT_NAME") == "workflow_dispatch":
         # Manual jobs take fresh copies of both the form and the account count.
         return form_changed
     # An issue job cannot establish that no check was due by its own account
-    # of the form or count. Verify the pause against the saved reading.
+    # of the form or count. A rerun can reuse an event older than the saved
+    # reading. Conversely, the fetch can start after a pause ends.
     until = next_check(previous, data)
-    return bool(until) and utc(previous["latest"]["checked_at"]) <= start < until
+    checked = utc(previous["latest"]["checked_at"])
+    return bool(until) and (checked <= origin < until or checked <= start < until)
 
 
 def _checked(value, address, start):
@@ -150,7 +152,7 @@ def _package(args):
                 changed[str(expected["number"])] = "submission-changed"
             elif not sent["requested"] and not row_changed:
                 previous = submissions(args.data).get(expected["number"])
-                if _could_have_skipped(previous, args.data, origin, form_changed):
+                if _could_have_skipped(previous, args.data, origin, start, form_changed):
                     expected.update(skip="retry-now", items=[])
             else:
                 # For an issue event a concurrent check of this address
@@ -234,19 +236,26 @@ def _pending_attempt(number, address, first, alternate, previous):
         # A failed retry must not authorize listing either older reading.
         kept = dict(previous, latest=first)
         kept.pop("retry_submitted", None)
+        kept.pop("pending_iri_stop_at", None)
         return kept
     iri = first["ontology_iri"]
     chosen = previous.get("alternate")
     if (alternate and _missing_main(alternate) and chosen and iri
             and iri == previous["listed_address"] == previous["submitted"]["ontology_iri"]
             and successful(chosen, iri)):
-        if not previous.get("retry_submitted"):
-            # The first failure keeps both new results and the earlier choice.
-            # The failed reading at the IRI blocks approval.
-            return dict(previous, retry_submitted=first, latest=alternate)
+        failed_at = previous.get("pending_iri_stop_at")
+        if previous.get("retry_submitted") and not iri_held_back(previous["latest"]):
+            failed_at = previous["latest"]["checked_at"]
+        # Keep the latest stop to block approval. A pause before the request
+        # neither counts as a failure nor erases the date of an earlier one.
+        if iri_held_back(alternate) or not failed_at:
+            kept = dict(previous, retry_submitted=first, latest=alternate)
+            if failed_at:
+                kept["pending_iri_stop_at"] = failed_at
+            return kept
         # On a second failure use the current submission, just as on a new
         # form. No earlier reading can make this new reading listable.
-        row["previous_iri_stop_at"] = previous["latest"]["checked_at"]
+        row["previous_iri_stop_at"] = failed_at
     if "first_checked_at" in previous:
         row["first_checked_at"] = previous["first_checked_at"]
     return row
@@ -280,7 +289,8 @@ def _intake(args, expected, results):
         return f"{state}. [Open submission #{skip}]({_link(skip)})."
     require(len(results) == 1)
     item, first, alternate = results[0]
-    previous = submissions(args.data).get(n)
+    saved = submissions(args.data)
+    previous = saved.get(n)
     row = _pending_attempt(n, item["address"], first, alternate, previous)
     repeated_limit = (previous and not previous["address"] and item.get("stop") == "open-limit"
                       and (previous["latest"]["stop"] or {}).get("code") == "open-limit"
@@ -290,12 +300,13 @@ def _intake(args, expected, results):
         save(args.data / "submissions" / f"{n}.json", dict(row, recorded_at=utc_now()))
     latest = row["latest"]
     result = attempt_outcome(row)
-    detail = issue_stop(row) if latest["stop"] else "A curator can now review the reading."
-    detail = " ".join(filter(None, (detail, separate_result(row), address_change(row),
-                                    november_notice(args.records, row))))
+    assigned = {r["key"] for r in saved.values() if r.get("key") and not r.get("duplicate_of")}
+    notice = november_notice(args.records, row, assigned)
+    detail = issue_stop(row, notice=notice) if latest["stop"] else notice or "A curator can now review the reading."
+    detail = " ".join(filter(None, (detail, separate_result(row), address_change(row))))
     message = f"{result}. {detail}\n\n[Open submission #{n}]({_link(n)})."
     if item["address"]:
-        for prior in sorted(submissions(args.data).values(), key=lambda p: p["number"]):
+        for prior in sorted(saved.values(), key=lambda p: p["number"]):
             check = prior.get("submitted") or prior["latest"]
             if (prior["number"] < n and check.get("syntax") and check.get("documents")
                     and check["documents"][0].get("asked") == target(item["address"])):

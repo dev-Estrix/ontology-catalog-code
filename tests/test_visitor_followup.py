@@ -7,7 +7,7 @@ import unittest
 from unittest.mock import patch
 
 from ontology_catalog import accept, pages, register, stops
-from tests.test_pages import Markup, reading, row
+from tests.test_pages import Markup, matching_report, reading, row
 
 
 def text(html):
@@ -133,8 +133,8 @@ class VisitorFollowup(unittest.TestCase):
                     self.assertIn("close and reopen", answer)
 
     def test_an_eligible_limitation_is_reviewable_without_another_attempt(self):
-        limited = dict(self.first, outcome="incomplete", stop=stops.explain("axiom-guessed"),
-                       owl=dict(root_alone=True, with_imports=True))
+        limited = dict(self.first, outcome="incomplete", stop=stops.explain("axiom-guessed"))
+        limited["owl"] = matching_report(limited)
         item = register.pending(12, self.address, limited)
         answer = pages.issue_stop(item)
         self.assertIn("curator", answer)
@@ -169,7 +169,7 @@ class VisitorFollowup(unittest.TestCase):
                 self.assertNotIn("submitted address contains a query", page)
                 self.assertNotIn("submit the direct address", page)
                 owner = "the ontology's publisher can say whether"
-                count = 2 if other["documents"] else 1
+                count = 2 if other["documents"] else 0
                 self.assertEqual(page.count(owner), 0 if status == 503 or code == "web-page" else count)
                 if status == 503:
                     self.assertEqual(page.count("the publisher can check the server"), count)
@@ -211,10 +211,91 @@ class VisitorFollowup(unittest.TestCase):
                 self.assertIn("does not repeat this separate check", detail)
                 self.assertEqual(pages.separate_result(dict(item, listed_address=self.address)), "")
 
+    def test_separate_check_keeps_the_role_and_remedy_for_the_actual_stop(self):
+        for code, detail, received, remedy, role in (
+            ("header-time", None, True, "review the reading time", "maintainers"),
+            ("header-memory", None, True, "review the reader's memory limit", "maintainers"),
+            ("unsupported-syntax", None, True, "review support for this format", "maintainers"),
+            ("too-large", None, False, "review the file size", "maintainers"),
+            ("scope-time", None, True, "review the response times", "maintainers"),
+            ("tls-failed", {"reason": "expired"}, False, "renew the expired certificate", "publisher"),
+            ("answer-not-read", {"rule": "length"}, False, "send one content-length header", "publisher"),
+            ("connect-failed", {"reason": "only-ipv6"}, False, "review ipv6 support", "maintainers"),
+        ):
+            with self.subTest(code=code):
+                other = missing(self.address, status=200 if received else None)
+                stop = other["stop"] = stops.explain(code, detail=detail, total_limit=False)
+                other["documents"][0].update(detail=detail, stop=stop, sha256="a" * 64 if received else None)
+                item = register.pending(12, "https://example.org/submitted", self.first, other)
+                answer = text(pages.separate_result(item))
+                item.update(key=self.item["key"], listed=self.first, last_successful=self.first, change="unchanged")
+                for view in (answer, text(pages.home([item])), text(pages.listing(item)), text(pages.submission(item))):
+                    self.assertIn(remedy, view)
+                    self.assertIn(role, view)
+                    self.assertNotIn("publisher can say whether", view)
+                    self.assertNotIn("schedule another check", view)
+                    if role == "publisher":
+                        self.assertNotIn("maintainers can investigate", view)
+
+    def test_separate_import_uses_its_own_limit_and_role(self):
+        other = deepcopy(self.first)
+        stop = stops.explain("too-large", imported=True, total_limit=True)
+        doc = missing(self.address + "/leaf")["documents"][0]
+        doc.update(stop=stop, depth=1, status=200)
+        other["documents"].append(doc)
+        other.update(ontology_iri=self.address + "/other", outcome="incomplete", stop=stop)
+        item = register.pending(12, "https://example.org/input", self.first, other)
+        answer = text(pages.separate_result(item))
+        item.update(key=self.item["key"], listed=self.first, last_successful=self.first, change="unchanged")
+        for view in (answer, text(pages.home([item])), text(pages.listing(item))):
+            self.assertIn("problem concerns an imported file", view)
+            self.assertIn("size of the imported files and the total limit", view)
+            self.assertIn("catalog maintainers can investigate", view)
+            self.assertNotIn("publisher can check the import", view)
+
+    def test_an_iri_outside_the_address_rules_was_never_requested(self):
+        for code, rule, iri, reason in (
+            ("address-not-accepted", "scheme", "urn:x:y", "http or https"),
+            ("address-not-accepted", "port", "https://example.org:8443/trees", "unsupported port"),
+            ("address-query", None, "https://example.org/trees", "contains a query"),
+        ):
+            with self.subTest(code=code, rule=rule):
+                stop = stops.explain(code, detail={"rule": rule})
+                other = dict(missing(iri), documents=[], stop=stop, address_rule=rule)
+                first = dict(self.first, ontology_iri=iri)
+                item = register.pending(12, "https://example.org/input", first, other)
+                answer, submission = text(pages.separate_result(item)), text(pages.submission(item))
+                self.assertIn("outcome no request made", submission)
+                item.update(key=self.item["key"], listed=first, last_successful=first,
+                            latest=self.good, change="unchanged")
+                for view in (answer, submission, text(pages.home([item])), text(pages.listing(item))):
+                    self.assertIn("did not request the ontology iri", view)
+                    self.assertIn(reason, view)
+                    self.assertIn("not an error in the ontology", view)
+                    for wrong in ("received no ontology file", "no file received", "publisher can say whether",
+                                  "could not confirm a complete document", "two requests", "repeat this separate check"):
+                        self.assertNotIn(wrong, view)
+
+    def test_all_files_read_even_when_no_axioms_could_be_used(self):
+        refusal = deepcopy(self.good)
+        refusal["ontology_iri"] = "https://example.org/another"
+        refusal["outcome"] = "refused"
+        refusal["stop"] = stops.explain("axiom-unparsed")
+        refusal["stop"]["where"] = "The check read every file and found this in the submitted file."
+        refusal["owl"] = matching_report(refusal)
+        refusal["owl"]["documents"][0].update(axioms=0, unparsed=1)
+        item = register.pending(12, "https://example.org/submitted", self.first, refusal)
+        self.assertIn("read every file but found a problem", pages.separate_result(item))
+        item.update(retry_submitted=refusal, latest=self.stop)
+        answer = pages.issue_stop(item)
+        self.assertIn("read every file", answer)
+        self.assertNotIn("its check also stopped", answer)
+
     def test_a_different_ontology_read_with_a_limitation_did_not_stop(self):
         other = deepcopy(self.good)
         other.update(ontology_iri="https://example.org/another", outcome="incomplete",
-                     stop=stops.explain("axiom-guessed"), owl=dict(root_alone=True, with_imports=True))
+                     stop=stops.explain("axiom-guessed"))
+        other["owl"] = matching_report(other)
         item = register.pending(12, "https://example.org/submitted", self.first, other)
         answer = pages.separate_result(item)
         item.update(key=self.item["key"], listed=self.first, last_successful=self.first, change="unchanged")

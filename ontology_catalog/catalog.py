@@ -132,8 +132,10 @@ def _render(rows, site, run, base_url, preview, records=None):
     listed, unavailable = [], []
     # Match the form's duplicate test. Never put a link into the stored reading.
     owners = {}
+    assigned = set()
     for row in rows:
         if row.get("key") and not row.get("duplicate_of"):
+            assigned.add(row["key"])
             for address in (row.get("address"), row.get("listed_address")):
                 if isinstance(address, str) and address:
                     owners.setdefault(target(address), row)
@@ -144,7 +146,7 @@ def _render(rows, site, run, base_url, preview, records=None):
         key = row["key"]
         try:
             other = owners.get(target(row["address"])) if not key and row.get("address") else None
-            submission = pages.submission(row, other=other, records=records)
+            submission = pages.submission(row, other=other, records=records, assigned=assigned)
             encode(row).encode()
             if key:
                 record, detail = exchange.listing(row), pages.listing(row)
@@ -191,6 +193,8 @@ def _render(rows, site, run, base_url, preview, records=None):
                 label = "Listed after the latest run"
             elif row["change"] == "imports":
                 label = "Only the imported file changed"
+            elif row["change"] == "unchanged" and pages._only_listed_reading(row, row["last_successful"]):
+                label = "Listed, not checked again yet"
             elif row["change"] == "unchanged":
                 label = "Matches the listed reading"
             else:

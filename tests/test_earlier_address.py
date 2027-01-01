@@ -145,6 +145,7 @@ class EarlierAddress(TestCase):
             self.assertIn("conflicts with the November catalog", reply)
             self.assertIn("‘trees’", reply)
             self.assertNotIn("cannot compare this form", reply)
+            self.assertNotIn("A curator can now review", reply)
 
     def test_incomparable_identifier_is_not_a_conflict(self):
         self.entries(("trees", NAME, None, ROOT))
@@ -153,4 +154,21 @@ class EarlierAddress(TestCase):
         page = (self.site("before") / "submissions/1/index.html").read_text()
         for reply in (self.reply.read_text(), page):
             self.assertIn("cannot compare this form", reply)
+            self.assertIn("cannot list this submission", reply)
+            self.assertNotIn("A curator can now review", reply)
             self.assertNotIn("conflicts with the November catalog", reply)
+
+    def test_key_already_taken_is_not_offered_for_a_second_listing(self):
+        copy = ORIGIN + "/second"
+        key, = self.entries(("trees", None, ROOT, copy))
+        self.source.routes = {ROOT: (200, turtle(NAME)), copy: (200, turtle(ORIGIN + "/unrelated"))}
+        self.submit()
+        self.assertEqual(self.approve(), key)
+        self.submit(2, copy)
+        page = (self.site("assigned") / "submissions/2/index.html").read_text()
+        for reply in (self.reply.read_text(), page):
+            self.assertIn(key, reply)
+            self.assertIn("already belongs to a listing", reply)
+            self.assertNotIn("A curator can now review", reply)
+            self.assertNotIn("Before listing", reply)
+        self.assertIsNone(self.approve(2, copy))
