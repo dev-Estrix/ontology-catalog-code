@@ -2,18 +2,18 @@
 
 The Ontology Catalog is a public list of ontologies, kept for the National Center for Ontological Research (NCOR). For each ontology it says where the ontology's file was found, what the file states about itself, and whether the file and the files that it imports could be retrieved and read on a given day. A daily run checks each listed ontology again, without anyone asking, and each listing's page shows the latest result that was recorded.
 
-A listing is not an endorsement. The catalog does not score, rank, or recommend ontologies. It lists an ontology when the file could be retrieved and read and the catalog's curator decides to list it, and it judges nothing else about the ontology.
+A listing is not an endorsement. The catalog does not score, rank, or recommend ontologies, and what a check finds never decides whether an ontology is listed. The catalog's curator can list any submission whose file arrived, and the listing's page shows what the check found.
 
 ## Add an ontology
 
 Open the form [Add an ontology](../../issues/new?template=add-an-ontology.yml) and enter one thing: the web address at which the ontology can be retrieved. Most often this is the ontology's own IRI.
 
-The number of the page that the form opens is your reference; keep it. The catalog answers on that page, usually within minutes, though no time is promised. The answer says what it found and gives a link to the result, and the same link shows every later check. If the address is listed already, the answer gives the link to that listing. If the catalog could read the ontology, its curator can list it from what is already there: nobody enters the address a second time. Two ontology IRIs count as the same if they are equal after three changes: `http` or `https` at the start is dropped, the host name is put in lowercase, and any `/` or `#` at the end is dropped. What the catalog reads is public as soon as a check ends: the record of each check, with the file's identifiers, its title, and its counts, is written to the branch `data` of this repository, also for a submission that is never listed.
+The number of the page that the form opens is your reference; keep it. The catalog answers on that page, usually within minutes, though no time is promised. The answer says what it found and gives a link to the result, and the same link shows every later check. If the address is listed already, the answer gives the link to that listing. Once the file has arrived, the curator can list the ontology from what is already there, whatever the check found: nobody enters the address a second time. A web page, an empty answer, or a transfer that broke off is no file. The catalog keeps one listing for one ontology. Two ontology IRIs count as the same if they are equal after three changes: `http` or `https` at the start is dropped, the host name is put in lowercase, and any `/` or `#` at the end is dropped. What the catalog reads is public as soon as a check ends: the record of each check, with the file's identifiers, its title, and its counts, is written to the branch `data` of this repository, also for a submission that is never listed.
 
 ## What the catalog does with an address
 
 1. It asks the address, follows the redirects that the server gives, and records what was asked, what answered, when, and the SHA-256 of the bytes that arrived.
-2. It decides from the bytes, not from the server's label, whether they are an ontology document, and in which syntax.
+2. It decides from the bytes, not from the server's label, whether they are an ontology document, and in which syntax. It reads RDF/XML, Turtle, and OWL/XML. A file in another syntax can be listed, and its page says that the catalog did not read it.
 3. It reads what the file states about itself: its ontology IRI, its version IRI, and the files that it imports.
 4. It retrieves each imported file at the address that the importing file writes, and the imports of those files, to five levels and one hundred files.
 5. It reads the axioms of the file and of its imports with the OWL API, in a step that has no network.
@@ -31,8 +31,8 @@ Every result carries one of four labels.
 
 A listing's page keeps three readings apart, each with its date.
 
-- **The listed reading** is the one on which the listing rests. Only the curator changes it.
-- **The last successful reading** is the most recent reading in which every file arrived and was read, and in which the ontology's file states the listed ontology IRI, or states none where the listing has none. It can be newer than the listed reading, since the file may have changed, and it can carry a limit that its page names.
+- **The listed reading** is the check that the curator chose to show for the listing. It can be a check that stopped after the ontology's own file had arrived. Only the curator changes it; a later check never replaces it.
+- **The last successful reading** is the most recent check in which every file arrived and was read, and in which the ontology's file states the listed ontology IRI, in any spelling that counts as the same, or states none where the listing has none. It can be newer or older than the listed reading, and it can carry a limit that its page names. A listing whose checks have all stopped has none yet.
 - **The latest attempt** is the most recent check, whatever came of it.
 
 When a check stops, the page says where it stopped, what is known of the cause, what would resolve it, and who can act: the ontology's publisher, the person who submitted it, the curator, or the catalog's maintainers. A fault of the catalog itself is reported as the catalog's, not as the file's.
