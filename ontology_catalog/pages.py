@@ -152,6 +152,9 @@ def _outcome(reading):
 
 def _explanation(reading, row=None):
     if reading and reading["outcome"] == "complete":
+        if row and not row.get("key") and reading == row.get("alternate"):
+            return ("<p>The catalog read the file at the ontology IRI and any imports of that file. "
+                    "This says nothing about the ontology’s quality or consistency.</p>")
         if row and _separate_stop(row):
             return ("<p>The catalog read the file at the submitted address and any imports. "
                     "This says nothing about the ontology’s quality or consistency.</p>")
@@ -837,6 +840,10 @@ def _stop_words(stop, row, reading, doc, limitation=False):
                           "If the publisher wants this address to return the ontology file, "
                           "the publisher can change what it returns.")
             actor = ""
+    elif not imported and row.get("moves") and reading.get("documents"):
+        main = reading["documents"][0]
+        if not main.get("query_omitted") and main.get("asked") == target(row["listed_address"]):
+            where = where.replace("the submitted file", "the file at the listing address")
     prior = _prior_file(row, reading, doc) if code in _ADDRESS_STOPS else None
     if prior and not transient:
         events = row.get("history", [])
@@ -889,7 +896,7 @@ def _retry_advice(row):
 def attempt_outcome(row):
     reading = row.get("latest")
     outcome = _outcome(reading)
-    if row.get("retry_submitted"):
+    if row.get("retry_submitted") or (reading and not row.get("key") and reading == row.get("alternate")):
         return outcome + " at the ontology IRI"
     return outcome
 
@@ -911,6 +918,13 @@ def address_change(row, *, notice=""):
     return ""
 
 
+def _check_advice(row, reading):
+    stop = reading["stop"]
+    where, cause, _, remedy, actor = _stop_words(
+        stop, row, reading, _stopped_document(reading, stop), _limitation(reading))
+    return " ".join(filter(None, (where, cause, remedy, actor)))
+
+
 def _submission_context(row):
     retry = row.get("retry_submitted")
     if retry:
@@ -922,9 +936,7 @@ def _submission_context(row):
                 first = "The submitted file arrived. Both readers finished."
             else:
                 first = "The file at the submitted address arrived, but its check also stopped."
-            where, cause, _, remedy, actor = _stop_words(
-                retry["stop"], row, retry, _stopped_document(retry, retry["stop"]), _limitation(retry))
-            first = " ".join(filter(None, (first, where, cause, remedy, actor)))
+            first += " " + _check_advice(row, retry)
         latest = row["latest"]
         if latest["stop"]["code"] == "retry-later":
             paused = ("A server pause prevented the next request after a redirect."
@@ -1652,7 +1664,24 @@ def _alternate_note(row, alternate, submitted):
     return "".join(parts) + "</aside>"
 
 
-def _duplicate(row, *, comparison=""):
+def duplicate_advice(row, listings):
+    """Match the intake decision for a new form at the duplicate’s address."""
+    from .register import frees_its_address
+
+    address = row.get("address")
+    for listing in listings:
+        if not listing.get("key") or listing.get("duplicate_of") or frees_its_address(listing):
+            continue
+        if not address or target(listing.get("listed_address") or listing["address"]) != target(address):
+            continue
+        if _withdrawn(listing):
+            return (f"The earlier listing at this address (submission #{_number(listing)}) was withdrawn. "
+                    "The catalog no longer accepts this address.")
+        return "This address is already listed. The daily check requests the file at this address."
+    return "If the file now describes a different ontology, submit its address on a new form."
+
+
+def _duplicate(row, *, comparison="", listings=()):
     n = _number(row)
     original = _number({"number": row["duplicate_of"]})
     if n == original:
@@ -1667,7 +1696,7 @@ def _duplicate(row, *, comparison=""):
   share one listing. Their files can differ.</p>
   <p><a href="../../submissions/{original}/index.html">Open the {"first " if original < n else ""}submission #{original}</a></p>
   <p>If you reopen this issue, the catalog does not check the address again.
-  If the file now describes a different ontology, submit its address on a new form.</p>
+  {duplicate_advice(row, listings)}</p>
   <p><a href="../../api/v1/submissions/{n}.json">View this record as JSON</a></p>
 </div>"""
     return _frame(f"Submission #{n}", "../../", body, noindex=True)
@@ -1844,6 +1873,16 @@ def version_choice(records, row, assigned, notice, *, issue=False, book=None):
             description += f" (SHA-256 {name(checksum[:12])}…)"
         return description
 
+    def result(label, check):
+        stamp = _text(check["checked_at"]) if issue else _date(check)
+        words = f"File at the {label} · {_outcome(check)} · {stamp} · {version(check)}."
+        # A duplicate has no latest-attempt panel. Elsewhere that panel and the issue
+        # already explain the latest stop and any submitted file kept beside a failed retry.
+        if check.get("stop") and (row.get("duplicate_of") or check not in (row["latest"], row.get("retry_submitted"))):
+            advice = _check_advice(row, check)
+            words += " " + (_plain(advice) if issue else _text(advice))
+        return words
+
     parts = [f"Ontology IRI as read at the submitted address · {name(iri)}."]
     both = second and same_ontology(iri, second.get("ontology_iri"))
     if both:
@@ -1852,11 +1891,11 @@ def version_choice(records, row, assigned, notice, *, issue=False, book=None):
                 parts.append("The two files state different version IRIs, as read.")
             elif _main_digest(first) != _main_digest(second):
                 parts.append("Different files state this same version IRI, as read.")
-    parts.append(f"File at the submitted address · {version(first)}.")
+    parts.append(result("submitted address", first))
     if match and not _withdrawn(match):
         parts.append(_seen_before(book, match, first, issue, _number(row)))
     if both:
-        parts.append(f"File at the ontology IRI · {version(second)}.")
+        parts.append(result("ontology IRI", second))
     if match and not _withdrawn(match):
         parts.append(f"Listed reading for {_key(match)} · {version(match['listed'])}.")
     if choice == "move":
@@ -2138,7 +2177,7 @@ def submission(row, *, other=None, records=None, assigned=None, book=None, impor
             comparison = version_choice(records, row, assigned, "", book=book)
             note = f"<p>{comparison}</p>" if comparison else ""
             link = f'<p><a href="../../ontologies/{key}/index.html#versions">Versions of {key}</a></p>'
-            return _duplicate(row, comparison=note + link)
+            return _duplicate(row, comparison=note + link, listings=assigned.values())
         return _duplicate(row)
     return _detail(row, False, other, records, assigned, book, import_keys)
 

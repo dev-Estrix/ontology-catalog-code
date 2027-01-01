@@ -14,7 +14,7 @@ from .jobs import address_stop, binding, check_plan, next_check, plan, secondary
 from .reading import target, utc_now
 from .register import active, can_be_listed, candidate, pending, recheck, site_url
 from .pages import REVIEW, address_change, attempt_outcome, header_notice, issue_stop, november_notice, separate_result
-from .pages import version_choice
+from .pages import duplicate_advice, version_choice
 from .process import _stopped
 from .stops import place
 
@@ -302,7 +302,7 @@ def _intake(args, expected, results):
                         f"[submission #{skip}]({_link(skip)}). Reopening this issue did not check the address again.")
             return (f"This submission was marked as a duplicate of [submission #{skip}]({_link(skip)}). "
                     "Reopening this issue did not check the address again. "
-                    "If the file now describes a different ontology, submit its address on a new form.")
+                    f"{duplicate_advice(saved[n], saved.values())}")
         prior = saved[skip]
         state = "The earlier listing was withdrawn" if prior.get("status") == "withdrawn" else "This address is already listed"
         return f"{state}. [Open submission #{skip}]({_link(skip)})."
