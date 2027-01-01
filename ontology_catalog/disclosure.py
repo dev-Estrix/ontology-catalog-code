@@ -7,12 +7,16 @@ import re
 WITHHELD = "[Value withheld for privacy]"
 _TEXT = ("title", "etag", "last_modified")
 _SAMPLES = ("guessed_examples", "unparsed_examples", "undeclared_examples")
-# A drive letter in place of a scheme, or 'file:' or 'mailto:', also behind another scheme as in 'jar:file:'.
-PRIVATE_IRI = re.compile(r"(?i)(?:[a-z]:/|(?:[a-z][a-z0-9+.-]*:)*(?:file|mailto):)")
+# A file's path on one computer, also behind another scheme as in 'jar:file:/' or 'git+file:/', or a mailbox.
+# A name that only has the word 'file' in it, such as 'urn:example:file:formats', is neither.
+PRIVATE_IRI = re.compile(r"(?i)(?:file|mailto):|"
+                         r"(?:[a-z][a-z0-9+.-]*:)*(?:(?:[a-z0-9.-]+\+)?file|[a-z]):(?:/|%2f|%5c)")
 _LOCAL = re.compile(
     r"(?i)(?:^|[\s(<\"'\x60=:,;\[{|>])(?:[~][\\/]|[a-z]:[\\/]|\\\\|"
     r"/(?:home|root|tmp|var|private|__w|github/workspace|users|opt|etc|mnt|volumes)(?:/|$))"
-    r"|(?:file:/|mailto:)|[a-z0-9._%+-]{1,64}@(?:[a-z0-9-]{1,63}\.){1,8}[a-z]{2,24}(?![a-z0-9-])"
+    r"|(?:file:/|mailto:)"
+    # A mail address in any script, but no '@' inside the path of a web address.
+    r"|(?<![/#\w.%+-])[\w.%+-]{1,64}@(?:[\w-]{1,63}\.){1,8}(?:xn--[a-z0-9-]{1,59}|[^\W\d_]{2,24})(?![^\W_])"
 )
 
 

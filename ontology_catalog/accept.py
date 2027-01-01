@@ -121,6 +121,9 @@ def _package(args):
             changed[ref] = "same-or-newer-check"
             continue
         results.append((item, first, alternate))
+    if args.kind == "intake" and planned and not (results or changed):
+        # The reading job ended before it could report. The waiting period begins all the same.
+        results.append((expected["items"][0], fault(), None))
     return expected, results, changed
 
 

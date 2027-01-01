@@ -203,14 +203,20 @@ class Jobs(TestCase):
         self.assertFalse(self.source.asked)
         self.assertEqual(catalog.submissions(self.data)[1], previous)
 
-    def test_reply_that_cannot_be_accepted_also_starts_the_wait(self):
+    def test_reply_that_is_missing_or_cannot_be_accepted_also_starts_the_wait(self):
         self.prepare()
         save(self.out / "result-0.json", {"ref": 1})
         self.command(*self.accept)
-        self.assertIn("Catalog error", self.reply.read_text())
+        self.prepare(2, LEAF)
+        (self.out / "result-0.json").unlink()
+        self.command(*self.accept)
         self.source.asked.clear()
-        self.assertEqual(self.submit()["checked"], 0)
-        self.assertIn("six hours", self.reply.read_text())
+        for n, address in ((1, ROOT), (2, LEAF)):
+            with self.subTest(n=n):
+                latest = catalog.submissions(self.data)[n]["latest"]
+                self.assertEqual(latest["stop"]["code"], "catalog-error")
+                self.assertEqual(self.submit(n, address)["checked"], 0)
+                self.assertIn("six hours", self.reply.read_text())
         self.assertFalse(self.source.asked)
 
     def test_run_started_by_hand_repeats_a_check_at_once(self):

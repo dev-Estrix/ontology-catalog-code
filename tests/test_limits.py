@@ -43,13 +43,15 @@ class Limits(TestCase):
 
     def test_identifiers_of_one_computer_are_rejected_by_both_validators(self):
         from ontology_catalog import checks, header
-        for value in ("C:/" + "Users/a/x.owl", "d:/x.owl", "jar:file:/C:/x.jar!/x.owl", "ZIP:File:/x", "jar:mailto:a"):
+        for value in ("C:/" + "Users/a/x.owl", "d:/x.owl", "C:%5Cx.owl", "file:x", "jar:file:/C:/x.jar!/x.owl",
+                      "ZIP:File:/x", "jar:C:/x.owl", "git+file:///x.owl", "jar:file:%2Fx.owl"):
             with self.subTest(value=value):
                 with self.assertRaises(header.HeaderError):
                     header._iri(value)
                 with self.assertRaises(ValueError):
                     checks._iri(value)
-        for value in ("urn:x:y", "x:y", ORIGIN + "/C:/x", ORIGIN + "/profile:/x", "tag:example.org,2026:x"):
+        for value in ("urn:x:y", "x:y", ORIGIN + "/C:/x", ORIGIN + "/profile:/x", "tag:example.org,2026:x",
+                      "urn:example:file:formats", "urn:example:File:1", "profile:x", ORIGIN + "/a#file:x"):
             with self.subTest(value=value):
                 self.assertEqual(header._iri(value), value)
                 checks._iri(value)
@@ -57,7 +59,9 @@ class Limits(TestCase):
     def test_excerpts_withhold_paths_and_mail_addresses_but_no_web_address(self):
         from ontology_catalog.disclosure import protect, WITHHELD
         for text, hidden in (("source:/" + "home/a/x", True), ("[/tmp/x]", True), ("Trees, user@example.org", True),
-                             ("Trees @ 2026", False), ("See https://example.org/home/x", False), ("v1.0@beta", False)):
+                             ("user@example.org-2026", True), ("<us\u00e9r@example.xn--p1ai>", True),
+                             ("Trees @ 2026", False), ("See https://example.org/home/x", False), ("v1.0@beta", False),
+                             ("See https://example.org/shapes@next.dist/x", False), ('"Trees"@en', False)):
             with self.subTest(text=text):
                 doc = {"title": text}
                 self.assertEqual(protect(dict(doc, documents=[doc]))["title"], WITHHELD if hidden else text)
