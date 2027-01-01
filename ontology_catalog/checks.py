@@ -36,7 +36,7 @@ def _iri(value, limit=2000):
     _check(type(value) is str and 0 < len(value) <= limit and not _UNSAFE.search(value))
     _check(value.count("#") <= 1)
     parts = urlsplit(value)
-    _check(parts.scheme and parts.scheme != "file" and parts.username is None)
+    _check(parts.scheme and parts.scheme not in ("file", "mailto") and parts.username is None)
     if parts.scheme in ("http", "https"):
         _check(parts.hostname)
     return parts

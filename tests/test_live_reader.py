@@ -220,6 +220,29 @@ class LiveReader(TestCase):
                    "sha256": sha256(body).hexdigest()}
             report = type(self).reader(folder, [doc])
         self.assertEqual(report["code"], "axiom-external-xml")
+        self.assertEqual(report["xml_stop_index"], 0)
         self.assertFalse(report["root_alone"])
         self.assertFalse(report["with_imports"])
         self.assertIsNone(report["documents"][0]["axioms"])
+
+    def test_xml_guard_identifies_the_file_after_an_earlier_parse_failure(self):
+        # The malformed first file fails the SAX parse. The second trips the guard.
+        # A third file remains unread, so neither the first nor last missing count locates the stop.
+        for code, declaration in (
+            ("axiom-external-xml", '<!ENTITY unused SYSTEM "urn:example:unused">'),
+            ("axiom-xml-limit", '<!ENTITY % unused "unused">'),
+        ):
+            body = f'<!DOCTYPE rdf:RDF [{declaration}]><rdf:RDF xmlns:rdf="{_RDF}"/>'.encode()
+            with self.subTest(code=code), TemporaryDirectory() as temporary:
+                folder = Path(temporary)
+                docs = []
+                for i, data in enumerate((b"<unfinished>", body, b"<unread/>")):
+                    (folder / str(i)).mkdir()
+                    (folder / str(i) / "document").write_bytes(data)
+                    address = f"{ORIGIN}/{i}"
+                    docs.append({"asked": address, "answered": address, "syntax": "RDF/XML",
+                                 "sha256": sha256(data).hexdigest()})
+                report = type(self).reader(folder, docs)
+                self.assertEqual(report["code"], code)
+                self.assertEqual(report["xml_stop_index"], 1)
+                self.assertTrue(all(row["axioms"] is None for row in report["documents"]))

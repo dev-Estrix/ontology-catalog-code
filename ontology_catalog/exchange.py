@@ -113,6 +113,7 @@ def listing(row):
         "name": _name(row), "name_source": row.get("name_source"),
         "ontology_iri": ontology, "version_iri": version, "version": {"iri": version},
         "added": {"date": row["day_added"], "by": None, "source": "act"},
+        "listed_at": row.get("listed_at"),
         "status": row.get("status", "listed"), "number": row["number"],
         "withdrawn_reason": row.get("withdrawn_reason"),
         "address": row["address"], "listed_address": row["listed_address"],
@@ -191,7 +192,7 @@ def about():
     """Identify omissions explicitly so a client can distinguish gaps from zeroes."""
     return {
         "name": NAME, "notice": NOTICE, "non_endorsement": NOTICE, "principle": "The catalog ties each claim to the files it read.",
-        "conformance_claimed": False, "scope": dict(_SCOPE),
+        "scope": dict(_SCOPE),
         "limits": [
             "The API provides a subset of the version 1 fields.",
             "The listed reading supplies formats, distributions, imports and available axiom counts as read.",

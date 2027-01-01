@@ -63,6 +63,35 @@ class EvidenceTests(TestCase):
         self.assertIn("imported file", result["stop"]["where"])
         self.assertEqual(evidence.validate(result, ROOT), result)
 
+    def test_xml_stop_after_a_parse_failure_names_the_import(self):
+        self.headers["documents"][1]["syntax"] = "RDF/XML"
+        self.report.update(root_alone=False, with_imports=False, closure_axioms=None, xml_stop_index=1)
+        for row in self.report["documents"]:
+            row.update(ontology_iri=None, version_iri=None, imports=[], axioms=None, logical_axioms=None,
+                       unparsed=None, guessed=None, guessed_annotations=None, undeclared_annotations=None,
+                       file_names=None)
+        for code in ("axiom-external-xml", "axiom-xml-limit"):
+            report = dict(self.report, code=code)
+            result = evidence.combine(self.headers, report)
+            self.assertEqual(result["stop"]["code"], code)
+            self.assertIn("imported file", result["stop"]["where"])
+            self.assertEqual(evidence.validate(result, ROOT), result)
+            for invalid in (None, True, "1", -1, 0, 2):
+                with self.assertRaises(ValueError):
+                    evidence.combine(self.headers, dict(report, xml_stop_index=invalid))
+            del report["xml_stop_index"]
+            with self.assertRaises(ValueError):
+                evidence.combine(self.headers, report)
+
+    def test_xml_stop_requires_a_matching_code_and_an_unread_xml_file(self):
+        self.headers["documents"][0]["syntax"] = "OWL/XML"
+        self.report.update(xml_stop_index=0)
+        with self.assertRaises(ValueError):
+            evidence.combine(self.headers, self.report)
+        self.report.update(code="axiom-xml-limit", with_imports=False, closure_axioms=None)
+        with self.assertRaises(ValueError):
+            evidence.combine(self.headers, self.report)
+
     def test_same_files_and_readings(self):
         result = evidence.combine(self.headers, self.report)
         self.assertEqual(evidence.validate(result, ROOT)["outcome"], "complete")
@@ -171,6 +200,15 @@ class EvidenceTests(TestCase):
                     reader(Path(temp), [])
                 guard.assert_called_once()
             call.assert_not_called()
+
+    def test_java_source_encoding_is_independent_of_the_runner_locale(self):
+        with patch.object(axioms, "check_isolation"), patch.object(axioms, "_check_jar"), patch.object(
+            axioms.subprocess, "run"
+        ) as run:
+            with axioms.StructuralReader(Path("example.jar")):
+                command = run.call_args.args[0]
+                self.assertEqual(command[0], "javac")
+                self.assertEqual(command[command.index("-encoding") + 1], "UTF-8")
 
     def test_loopback_alone_does_not_prove_the_runner_has_no_route(self):
         with patch.object(axioms.sys, "platform", "linux"), patch.object(

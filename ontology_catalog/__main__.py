@@ -123,9 +123,9 @@ def run(args, transport):
     if args.command == "read":
         from .process import read
         return 0, read(args.work, args.robot)
+    if args.command in ("intake", "check") and transport is None:
+        return 1, {"error": "use-plan-fetch-isolated-read-and-accept"}
     if args.command == "check":
-        if transport is None:
-            return 1, {"error": "use-plan-fetch-isolated-read-and-accept"}
         from .axioms import check_isolation
         check_isolation()
     if transport is None:

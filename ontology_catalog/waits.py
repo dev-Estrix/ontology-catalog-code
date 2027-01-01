@@ -10,7 +10,7 @@ from urllib.parse import urlsplit
 from .checks import _address
 from .evidence import digest, load, packed, require, utc
 from .fetch import check_address
-from .reading import utc_now
+from .reading import MAX_WAIT_SECONDS, utc_now
 
 
 def _host(name):
@@ -29,7 +29,7 @@ def _until(row):
     delay = row["seconds"]
     require(type(delay) is int and 1 <= delay <= 999999999)
     try:
-        return (end + timedelta(seconds=delay)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        return (end + timedelta(seconds=min(delay, MAX_WAIT_SECONDS))).strftime("%Y-%m-%dT%H:%M:%SZ")
     except OverflowError:
         raise ValueError("Invalid waiting period") from None
 
@@ -58,9 +58,14 @@ def current(data):
     if legacy.exists():
         previous = load(legacy)
         require(type(previous) is dict)
+        ceiling = datetime.fromisoformat(now) + timedelta(seconds=MAX_WAIT_SECONDS)
         for host, until in previous.items():
             require(type(until) is str)
-            include(_host(host), utc(until))
+            _host(host)
+            # These old deadlines have no response timestamp. Ignore implausibly
+            # distant ones instead of silently renewing a seven-day wait on every run.
+            if datetime.fromisoformat(utc(until)) <= ceiling:
+                include(host, until)
 
     root = _folder(runs / "waits")
     if root.exists():

@@ -8,7 +8,8 @@ from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import patch
 
-from ontology_catalog import waits
+from ontology_catalog import reading, waits
+from tests.practice import Practice, ROOT
 from ontology_catalog.evidence import digest
 
 
@@ -73,6 +74,39 @@ class Waits(TestCase):
         self.assertEqual(len(list(self.root.iterdir())), 1)
         for path in self.root.rglob("*.json"):
             self.assertNotIn("/item", path.read_text())
+
+    def test_seven_day_ceiling_preserves_the_requested_duration_across_runs(self):
+        source = Practice()
+        source.routes[ROOT] = 429, b""
+        original = source.fetch
+        def delayed(*args, **kwargs):
+            response = original(*args, **kwargs)
+            response.update(started=_FINISHED, finished=_FINISHED)
+            response["stop"] = {"code": "too-many-requests", "stage": "status",
+                                "detail": {"retry_after_seconds": 999999999}}
+            return response
+        source.fetch = delayed
+        budget = reading.Budget()
+        doc, _, code = reading._receive(ROOT, self.home / "transfer", source, budget)
+        self.assertEqual(code, "too-many-requests")
+        self.assertEqual(doc["retry_after_seconds"], 999999999)
+        expected = {"example.org": "2026-01-08T00:00:00Z"}
+        self.assertEqual(budget.blocked, expected)
+        waits.record(self.data, _readings(doc))
+        path, = self.root.rglob("*.json")
+        self.assertEqual(json.loads(path.read_text())["seconds"], 999999999)
+        self.now.return_value = "2026-01-07T23:59:59Z"
+        self.assertEqual(waits.current(self.data), expected)
+        self.now.return_value = "2026-01-08T00:00:00Z"
+        self.assertEqual(waits.current(self.data), {})
+
+    def test_legacy_deadlines_cannot_create_a_rolling_seven_day_wait(self):
+        self.runs.mkdir(parents=True)
+        path = self.runs / "wait.json"
+        path.write_text(json.dumps({_HOST: "2057-01-01T00:00:00Z"}))
+        for day in ("01", "08"):
+            self.now.return_value = f"2026-01-{day}T00:00:00Z"
+            self.assertEqual(waits.current(self.data), {})
 
     def test_no_explicit_pause_needs_no_file(self):
         self.assertEqual(waits.current(self.data), {})

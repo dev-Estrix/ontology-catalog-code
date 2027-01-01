@@ -1,8 +1,10 @@
 """Boundary cases for the header process, submitted addresses and saved readings."""
 
 from pathlib import Path
+import os
 from tempfile import TemporaryDirectory
 from unittest import TestCase
+from unittest.mock import patch
 
 from ontology_catalog import accept, catalog, evidence, jobs, reading
 from ontology_catalog.stops import explain
@@ -14,6 +16,40 @@ def names(count, padding=0):
 
 
 class Limits(TestCase):
+    def test_only_the_runner_directory_is_a_hard_stop(self):
+        from ontology_catalog.disclosure import check_runner, protect, WITHHELD
+        folder = "/tmp/active-job"
+        with patch.dict(os.environ, RUNNER_TEMP=folder):
+            for value in (folder, folder + "/copy", "document " + folder + "/2"):
+                with self.assertRaises(ValueError):
+                    check_runner({"title": value})
+            for value in (folder + "-example", "/tmp/other"):
+                doc = {"title": "See " + value}
+                result = protect(dict(doc, documents=[doc]))
+                self.assertEqual(result["title"], WITHHELD)
+                self.assertEqual(result["withheld_values"], 1)
+            title = "See https://example.org/tmp/ontology"
+            doc = {"title": title}
+            self.assertEqual(protect(dict(doc, documents=[doc]))["title"], title)
+
+    def test_stored_email_identifiers_are_rejected_by_both_validators(self):
+        from ontology_catalog import checks, header
+        for scheme in ("mailto", "mAiLtO"):
+            value = scheme + ":user@example.org"
+            with self.assertRaises(header.HeaderError):
+                header._iri(value)
+            with self.assertRaises(ValueError):
+                checks._iri(value)
+
+    def test_direct_command_cannot_evade_the_hosted_plan(self):
+        from ontology_catalog.__main__ import parse, run
+        options = parse(["intake", "--number", "1", "--address", ROOT, "--data", str(self.data)])
+        with patch.dict(os.environ, GITHUB_ACTIONS="true", GITHUB_REPOSITORY="example/site"):
+            code, reply = run(options, None)
+        self.assertEqual(code, 1)
+        self.assertEqual(reply["error"], "use-plan-fetch-isolated-read-and-accept")
+        self.assertFalse(catalog.submissions(self.data))
+
     def setUp(self):
         tmp = TemporaryDirectory()
         self.addCleanup(tmp.cleanup)

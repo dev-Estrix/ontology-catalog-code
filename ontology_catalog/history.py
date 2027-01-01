@@ -7,7 +7,7 @@ import re
 from tempfile import NamedTemporaryFile
 
 from .checks import _iri
-from .evidence import decode, digest, packed, require, utc, validate
+from .evidence import decode, digest, packed, require, successful, utc, validate
 from .stops import explain
 
 
@@ -47,18 +47,43 @@ _FIELDS = {
     "ordinal", "previous_sha256", "event_sha256", "checked_at", "outcome", "code",
     "root_sha256", "fingerprint", "answered_sha256", "reading_sha256", "ontology_iri", "version_iri",
 }
+_DETAIL = {"reason", "received", "read", "status", "imported"}
+
+
+def _reason(code, status, imported):
+    if not code:
+        return None
+    if imported and code == "status-not-200":
+        return f"The server answered HTTP {status} for an imported file."
+    return explain(code, status=status, imported=imported)["cause"]
+
+
+def progress(reading):
+    """A transfer, a usable reading and a matching identity are separate facts."""
+    if reading["outcome"] == "error":
+        return None, False
+    docs = reading["documents"]
+    received = bool(docs and docs[0]["sha256"])
+    return received, successful(reading, reading["ontology_iri"])
 
 
 def _event(reading, ordinal, previous):
     docs = reading["documents"]
     root = docs[0] if docs else {}
     validate(reading, root.get("asked"))
+    received, read = progress(reading)
+    stop = reading["stop"]
+    code = stop["code"] if stop else None
+    source = next((d for d in docs if stop and d.get("stop") == stop), root)
+    status = source.get("status")
+    imported = bool(source.get("depth"))
     row = {
         "ordinal": ordinal,
         "previous_sha256": previous,
         "checked_at": reading["checked_at"],
         "outcome": reading["outcome"],
-        "code": reading["stop"]["code"] if reading["stop"] else None,
+        "code": code, "status": status, "imported": imported,
+        "received": received, "read": read, "reason": _reason(code, status, imported),
         "root_sha256": root.get("sha256"),
         "fingerprint": None if reading["stop"] else reading["fingerprint"],
         "answered_sha256": digest(sorted((d["asked"], d["answered"]) for d in docs)),
@@ -72,11 +97,14 @@ def _event(reading, ordinal, previous):
 def matches(history_row, reading) -> bool:
     """The newest event must agree with the exact check, including its time."""
     expected = _event(reading, history_row["ordinal"], history_row["previous_sha256"])
+    if history_row.keys() == _FIELDS:
+        expected = {k: v for k, v in expected.items() if k not in _DETAIL and k != "event_sha256"}
+        expected["event_sha256"] = digest(expected)
     return packed(history_row) == packed(expected)
 
 
 def _verify(row, earlier):
-    require(type(row) is dict and row.keys() == _FIELDS)
+    require(type(row) is dict and row.keys() in (_FIELDS, _FIELDS | _DETAIL))
     require(type(row["ordinal"]) is int and row["ordinal"] == len(earlier) + 1)
     require(row["previous_sha256"] == (earlier[-1]["event_sha256"] if earlier else None))
     require(type(row["checked_at"]) is str)
@@ -100,6 +128,14 @@ def _verify(row, earlier):
             explain(row["code"])
         except KeyError:
             raise ValueError("Unknown stop code") from None
+    if "reason" in row:
+        status = row["status"]
+        require(status is None or (type(status) is int and 100 <= status <= 599))
+        require(type(row["imported"]) is bool and type(row["read"]) is bool)
+        require(row["received"] is (None if row["outcome"] == "error" else bool(row["root_sha256"])))
+        require(not row["read"] or row["received"] and row["outcome"] in ("complete", "incomplete"))
+        require(row["outcome"] != "complete" or row["read"])
+        require(row["reason"] == _reason(row["code"], status, row["imported"]))
     require(row["event_sha256"] == digest({k: v for k, v in row.items() if k != "event_sha256"}))
 
 

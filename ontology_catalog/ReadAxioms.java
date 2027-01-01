@@ -287,7 +287,8 @@ public final class ReadAxioms {
 
     private record Parsed(OWLOntology ontology, Map<String,Object> doc) {}
 
-    private static Parsed read(FileInfo file, OWLOntologyManager manager) throws Exception {
+    private Parsed read(int index, OWLOntologyManager manager) throws Exception {
+        FileInfo file = files.get(index);
         byte[] bytes = file.verifiedBytes();
         OWLParser parser = switch (file.syntax) {
             case "Turtle" -> new TurtleOntologyParser();
@@ -295,7 +296,14 @@ public final class ReadAxioms {
             case "OWL/XML" -> new OWLXMLParser();
             default -> throw new IllegalArgumentException();
         };
-        if (!file.syntax.equals("Turtle")) checkXml(bytes);
+        if (!file.syntax.equals("Turtle")) {
+            try {
+                checkXml(bytes);
+            } catch (ExternalXml | XmlLimit e) {
+                xmlStopIndex = index;
+                throw e;
+            }
+        }
         IRI base = IRI.create(file.answered);
         OWLOntology ontology = manager.createOntology();
         manager.setOntologyDocumentIRI(ontology, base);
@@ -310,6 +318,7 @@ public final class ReadAxioms {
     private boolean rootAlone;
     private boolean withImports;
     private Integer closureAxioms;
+    private Integer xmlStopIndex;
     private boolean cycle;
 
     private void order(int i, Map<String,Integer> positions, Set<Integer> seen, List<Integer> result) {
@@ -330,14 +339,12 @@ public final class ReadAxioms {
         for (int i = 0; i < files.size(); ++i) {
             try {
                 OWLOntologyManager isolated = manager();
-                Parsed result = read(files.get(i), isolated);
+                Parsed result = read(i, isolated);
                 if (isolated.getOntologies().size() != 1) return "axiom-reader";
                 documents.set(i, result.doc);
                 if (i == 0) rootAlone = true;
-            } catch (ExternalXml e) {
-                return "axiom-external-xml";
-            } catch (XmlLimit e) {
-                return "axiom-xml-limit";
+            } catch (ExternalXml | XmlLimit e) {
+                throw e;
             } catch (OWLParserException | SAXException e) {
                 failed = true;
             }
@@ -365,7 +372,7 @@ public final class ReadAxioms {
         if (cycle) return "axiom-cycle";
         for (int i : sequence) {
             FileInfo file = files.get(i);
-            Parsed result = read(file, shared);
+            Parsed result = read(i, shared);
             shared.addCopy(file.asked, result.ontology);
             if (supplied.put(file.asked, result.ontology) != null) return "axiom-scope";
             for (String field : List.of("ontology_iri", "version_iri", "imports")) {
@@ -428,6 +435,7 @@ public final class ReadAxioms {
         }
         Map<String,Object> answer = new LinkedHashMap<>();
         answer.put("code", code);
+        if (xmlStopIndex != null) answer.put("xml_stop_index", xmlStopIndex);
         answer.put("owlapi_version", VersionInfo.getVersionInfo().getVersion());
         answer.put("documents", documents);
         answer.put("root_alone", rootAlone);

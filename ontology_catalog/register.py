@@ -81,11 +81,14 @@ def _record(row):
     status = row.get("status", "listed")
     require(status in ("listed", "withdrawn"))
     details = {}
+    if "listed_at" in row:
+        details["listed_at"] = utc(row["listed_at"])
+        require(row["listed"]["checked_at"] <= details["listed_at"])
     if status == "withdrawn":
         code = row.get("withdrawal_code")
         require(type(code) is str and code in WITHDRAWAL_REASONS)
         require(row.get("withdrawn_reason") == WITHDRAWAL_REASONS[code])
-        details = {"withdrawal_code": code, "withdrawn_reason": WITHDRAWAL_REASONS[code]}
+        details.update(withdrawal_code=code, withdrawn_reason=WITHDRAWAL_REASONS[code])
     else:
         require("withdrawal_code" not in row and "withdrawn_reason" not in row)
     return {
@@ -282,7 +285,8 @@ def approve(n, address, records, data, answer, marker, *, decided_at=None):
     if event:
         runs[event] = digest(result)
     row["decision"] = {"before": digest(before), "reading": digest(result), "runs": runs}
-    row.update(status="listed", listed=result, last_successful=result, change="unchanged")
+    row.update(status="listed", listed=result, listed_at=decided_at or utc_now(),
+               last_successful=result, change="unchanged")
     row.pop("history", None)
     row["name"], row["name_source"] = _name(row)
     save(data / "readings" / key / "listed.json", result)

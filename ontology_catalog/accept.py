@@ -1,50 +1,35 @@
 """Reconstruct the requested work without running any parser or trusting its filenames."""
 
-import os
-from pathlib import Path
 import re
 
 from .catalog import number, submissions
-from . import keys, waits
-from .evidence import MAX_RESULT, digest, fault, load, packed, require, utc, validate
+from . import history, keys, waits
+from .disclosure import check_runner, protect
+from .evidence import MAX_RESULT, fault, load, packed, require, utc, validate
 from .files import comment, save
 from .jobs import address_stop, binding, check_plan, plan, secondary
 from .reading import target, utc_now
 from .register import active, pending, recheck, site_url
-from .pages import OUTCOMES
+from .pages import _outcome
 
-_PATH = re.compile(r"(?i)(?:^|[\s(\"'=])/(?:home|tmp|var/tmp|private/tmp|__w|github/workspace|users)/")
 _COUNT = re.compile(r"result-(0|[1-9][0-9]{0,5})\.json")
 
 
-def _clean(value):
-    # Even an escaped string must be checked after JSON decoding.
-    paths = {os.environ.get(k, "") for k in ("HOME", "TMPDIR", "RUNNER_TEMP", "GITHUB_WORKSPACE")}
-    paths.add(str(Path.cwd()))
-    paths = {p.rstrip("/") for p in paths if len(p) > 1}
-    stack = [value]
-    while stack:
-        v = stack.pop()
-        if type(v) is dict:
-            stack.extend(v.keys())
-            stack.extend(v.values())
-        elif type(v) is list:
-            stack.extend(v)
-        elif type(v) is str:
-            require(not _PATH.search(v) and not any(p in v for p in paths))
-            require("file:/" not in v.lower() and "\x00" not in v)
-
-
 def _checked(value, address, start):
-    result = validate(value, address)
+    result = validate(protect(value), address)
     require(start <= result["checked_at"] <= utc_now())
     require(not result["documents"] or start <= result["documents"][0]["started"])
     return result
 
 
 def _result(path, item, intake, start):
-    row = load(path, 2 * MAX_RESULT)
-    _clean(row)
+    # A result is bound to its ordinal in the run. Never decode an oversized
+    # reply. Keep an explicit catalog fault for that check and continue.
+    require(path.is_file() and not path.is_symlink())
+    if path.stat().st_size > MAX_RESULT and not item["stop"]:
+        return fault(), None
+    row = load(path, MAX_RESULT)
+    check_runner(row)
     require(type(row) is dict and row.keys() == {"ref", "submitted", "alternate"})
     require(packed(row["ref"]) == packed(item["ref"]))
     address = item["address"]
@@ -98,8 +83,11 @@ def _package(args):
         else:
             require(sent["form"] == wanted["form"] and type(sent["requested"]) is bool)
             planned = [None] if sent["requested"] else []
-            if sent["before"] != wanted["before"] or sent["requested"] != wanted["requested"]:
+            if sent["before"] != wanted["before"] or (sent["requested"] and not wanted["requested"]):
                 changed[str(sent["number"])] = "submission-changed"
+            elif not sent["requested"] and wanted["requested"]:
+                # The retry time passed between planning and the reply.
+                expected.update(skip="retry-now", items=[])
     indices = set()
     for path in folder.iterdir():
         if path.name == "summary.json":
@@ -149,6 +137,16 @@ def _intake(args, expected, results):
     skip = expected["skip"]
     if skip == "edited":
         return "The address changed. The existing submission is unchanged. Use the form for a new address."
+    if skip in ("cooldown", "open-limit", "retry-now"):
+        message = "We kept the previous check."
+        if skip == "retry-now":
+            message += " The wait has ended. You can reopen this issue now."
+        if skip == "open-limit":
+            message += " Please wait until you have no more than 25 submissions in the last 24 hours."
+        if expected["retry_at"]:
+            message += (" We can check this issue once every six hours."
+                        f" Please reopen it at or after {expected['retry_at']}.")
+        return f"{message} [Open submission #{n}]({_link(n)})."
     if skip == "listed":
         if submissions(args.data)[n].get("status") == "withdrawn":
             return f"This listing was withdrawn. [Open the record]({_link(n)})."
@@ -162,7 +160,7 @@ def _intake(args, expected, results):
     row = pending(n, item["address"], first, alternate)
     save(args.data / "submissions" / f"{n}.json", row)
     latest = row["latest"]
-    result = OUTCOMES[latest["outcome"]]
+    result = _outcome(latest)
     reason = latest["stop"]
     detail = (" ".join(reason[k] for k in ("where", "cause", "remedy", "actor"))
               if reason else "A curator can now review the reading.")
@@ -198,6 +196,11 @@ def accept(args):
         checked = [item["ref"] for item, _, _ in results]
         missing = [item["ref"] for item in expected["items"] if item["ref"] not in checked]
         note = {"checked_at": utc_now(), "checked": checked, "not_checked": missing}
+        note.update(read=[], not_received=[], other=[])
+        for item, first, _ in results:
+            received, read = history.progress(first)
+            category = "read" if read else "not_received" if received is False else "other"
+            note[category].append(item["ref"])
         if changed:
             note["skipped"] = changed
         if not (changed and not checked):

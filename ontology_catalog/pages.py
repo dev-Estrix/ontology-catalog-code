@@ -9,10 +9,11 @@ from .reading import repository
 
 NAME = "Ontology Catalog"
 NOTICE = "Inclusion in the catalog does not imply NCOR endorsement or certification."
+COMPLETE = "Every file was retrieved and read. This says nothing about the ontology’s quality or consistency."
 OUTCOMES = {
     "complete": "Complete as read",
     "incomplete": "Incomplete as read",
-    "refused": "Reading refused",
+    "refused": "No axioms read",
     "error": "Catalog error",
     "header-only": "Header only",
 }
@@ -23,10 +24,6 @@ CHANGES = {
         "Relative identifiers may now point elsewhere. A curator needs to review the change."
     ),
     "root": "The main file or its version IRI as read has changed since listing. A curator needs to review the change.",
-    "imports": (
-        "Only the imports changed. The main file has the same bytes. "
-        "A curator needs to review the imports."
-    ),
     "identity": (
         "The file declares a different ontology identifier, as read. "
         "A curator needs to check which ontology this address serves."
@@ -114,7 +111,37 @@ def _frame(title, base, body, current="", *, noindex=False):
 
 
 def _outcome(reading):
-    return OUTCOMES[reading["outcome"]] if reading else "No check recorded"
+    if not reading:
+        return "No check recorded"
+    if reading["outcome"] == "refused":
+        if reading.get("received") is False or (
+                "documents" in reading and not _main_digest(reading)) or (
+                reading.get("code") == "status-not-200" and not reading.get("root_sha256")):
+            return "No file received"
+    return OUTCOMES[reading["outcome"]]
+
+
+def _explanation(reading):
+    if reading and reading["outcome"] == "complete":
+        return f'<p>{COMPLETE}</p>'
+    return ""
+
+
+def _listed_note(row):
+    if not row.get("listed"):
+        return ""
+    when = ""
+    if row.get("listed_at"):
+        when = " on " + _date({"checked_at": row["listed_at"]})
+    elif row.get("day_added"):
+        when = " on " + _value(row["day_added"])
+    return f'<p class="muted">The listed reading is the reading that the curator accepted{when}.</p>'
+
+
+def _simulation(row):
+    if row.get("simulated"):
+        return '<p class="notice">This file is invented, and its axiom report is simulated.</p>'
+    return ""
 
 
 def _practice(row):
@@ -135,30 +162,84 @@ def _withdrawal(row):
             '<p>The catalog no longer checks this listing. Its earlier readings remain available below.</p></aside>')
 
 
+def _event_summary(event, ordinal):
+    reason = event.get("reason") or (event.get("stop") or {}).get("cause")
+    if not reason:
+        if event["outcome"] == "complete":
+            reason = COMPLETE
+        elif event.get("code"):
+            reason = f'The check recorded the stop code {event["code"]}.'
+    summary = f'{_outcome(event)} · {_date(event)}'
+    if reason:
+        summary += f'<br>{_text(reason)}'
+    return (f'{summary} <a href="#check-{ordinal}">Evidence for check {ordinal}</a>')
+
+
 def _timeline(row):
     events = row.get("history", [])
     if len(events) < 2:
         return ""
     entries = []
-    for event in reversed(events):
-        state = _outcome(event)
-        entries.append(f'<li>{_date(event)} · {state}</li>')
+    for ordinal, event in reversed(list(enumerate(events, 1))):
+        entries.append(f'<li>{_event_summary(event, ordinal)}</li>')
     return (f'<details><summary>Recorded listing checks, newest first ({len(events)})</summary>'
             f'<ol>{"".join(entries)}</ol></details>')
+
+
+def _event_evidence(row):
+    events = row.get("history", [])
+    if len(events) < 2:
+        return ""
+    sections = []
+    for ordinal, event in reversed(list(enumerate(events, 1))):
+        facts = [_fact("Outcome", _outcome(event))]
+        for field, label in (("reason", "What happened"), ("status", "HTTP status"),
+                             ("code", "Stop code"), ("root_sha256", "Main file SHA-256"),
+                             ("reading_sha256", "Reading SHA-256")):
+            if event.get(field) is not None:
+                facts.append(_fact(label, _value(event[field])))
+        sections.append(f'<details><summary id="check-{ordinal}">Check {ordinal} · {_date(event)}</summary>'
+                        f'<dl>{"".join(facts)}</dl></details>')
+    return '<h3>Check records</h3>' + "".join(sections)
+
+
+def _import_change(listed, current):
+    before, after = listed["documents"], current["documents"]
+    old = {doc["asked"]: doc for doc in before[1:]}
+    new = {doc["asked"]: doc for doc in after[1:]}
+    changed = sorted(address for address in old.keys() & new.keys()
+                     if old[address].get("sha256") != new[address].get("sha256"))
+    added = sorted(new.keys() - old.keys())
+    removed = sorted(old.keys() - new.keys())
+    moved = before[0].get("answered") != after[0].get("answered")
+    items = []
+    for address in changed:
+        first = old[address].get("version_iri")
+        last = new[address].get("version_iri")
+        then = f"version {_value(first)}" if first else "no version IRI recorded"
+        now = f"version {_value(last)}" if last else "no version IRI recorded"
+        items.append(f"{_requested(new[address])} ({then} then, {now} at this check)")
+    items.extend(f"New in this check · {_requested(new[a])}" for a in added)
+    items.extend(f"Only in the listed reading · {_requested(old[a])}" for a in removed)
+    subject = "One imported file" if len(items) == 1 and changed else "The imports"
+    text = f"{subject} changed since the listed reading of {_date(listed)}"
+    if items:
+        text += ". " + "<br>".join(items)
+    if moved:
+        text += ". The main file has the same bytes but came from a different final address."
+    elif listed.get("imports") is not None and listed["imports"] == current.get("imports"):
+        text += ". The main file and its list of imports are the same."
+    else:
+        text += ". The main file has the same bytes."
+    return text + " A curator needs to review the imports."
 
 
 def _change(row):
     code = row.get("change")
     if code is None:
         return ""
-    text = CHANGES[code]
-    if code == "imports":
-        before = row["listed"]["documents"][0]
-        after = row["last_successful"]["documents"][0]
-        if before.get("answered") != after.get("answered"):
-            text = ("The imports changed. The main file has the same bytes but came from a different final address. "
-                    "A curator needs to review the changes.")
     previous = row.get("last_successful")
+    text = _import_change(row["listed"], previous) if code == "imports" else CHANGES[code]
     if code in ("root", "imports", "address", "unchanged") and previous:
         if row.get("latest") != previous:
             text = f'This comparison uses the last successful reading on {_date(previous)}. {text}'
@@ -224,9 +305,10 @@ def _affected_files(reading):
     docs = reading.get("documents", [])
     affected = {i for i, doc in enumerate(docs) if doc.get("stop")}
     code = reading["stop"]["code"]
-    reports = (reading.get("owl") or {}).get("documents", [])
+    owl = reading.get("owl") or {}
+    reports = owl.get("documents", [])
     indices = reading.get("document_indices", range(len(reports)))
-    for i, report in zip(indices, reports, strict=True):
+    for position, (i, report) in enumerate(zip(indices, reports, strict=True)):
         if type(i) is not int or i < 0:
             raise ValueError("Invalid document index")
         if i >= len(docs):
@@ -235,7 +317,9 @@ def _affected_files(reading):
         if code == "reader-disagreement" and report.get("axioms") is not None:
             if any(report.get(k) != original.get(k) for k in ("ontology_iri", "version_iri", "imports")):
                 affected.add(i)
-        if code in ("axiom-parse", "axiom-xml-limit", "axiom-external-xml", "axiom-depth") and report.get("axioms") is None:
+        if code in ("axiom-xml-limit", "axiom-external-xml") and position == owl.get("xml_stop_index"):
+            affected.add(i)
+        if code in ("axiom-parse", "axiom-depth") and report.get("axioms") is None:
             affected.add(i)
             if code != "axiom-parse":
                 break
@@ -267,6 +351,7 @@ def _latest(row):
         parts.append(" warning")
     parts.append(f'"><h2>Latest attempt · {_outcome(latest)}</h2>')
     if latest:
+        parts.append(_explanation(latest))
         parts.append(f"<p>{_date(latest)}</p>")
         stop = latest.get("stop")
         if stop:
@@ -290,7 +375,7 @@ def _latest(row):
         parts.append(_change(row))
         events = row.get("history", [])
         if len(events) > 1 and latest and latest.get("outcome") == "complete" and events[-2]["outcome"] != "complete":
-            parts.append(f'<p>Previous attempt · {_outcome(events[-2])} · {_date(events[-2])}</p>')
+            parts.append(f'<p>Previous attempt · {_event_summary(events[-2], len(events) - 1)}</p>')
         if latest and (latest.get("stop") or row.get("change") in (
             "root", "imports", "identity", "identity-missing", "address"
         )):
@@ -316,23 +401,26 @@ def _load(value):
     return "Loaded" if value is True else "No successful load recorded"
 
 
-def _owl_count(report, count, unit):
-    if count is None:
-        return "Not recorded"
+def _owl_evidence(report, show_examples, document_indices=None, originals=(), *, simulated=False):
+    reader = "Simulated axiom report" if simulated else "OWL API"
     version = report.get("owlapi_version")
-    reader = "OWL API" + (f" {_text(version)}" if version else "")
-    plural = "properties" if unit == "property" else unit + "s"
-    return f"{_value(count)} {unit if count == 1 else plural}, as read by the {reader}"
+    source = reader if simulated or not version else f"{reader} {_text(version)}"
+
+    def amount(count, unit):
+        if count is None:
+            return "Not recorded"
+        plural = "properties" if unit == "property" else unit + "s"
+        suffix = " (simulated)" if simulated else f", as read by the {source}"
+        return f"{_value(count)} {unit if count == 1 else plural}{suffix}"
 
 
-def _owl_evidence(report, show_examples, document_indices=None, originals=()):
     overview = [
         _fact("Main file alone", _load(report.get("root_alone"))),
         _fact("With imports", _load(report.get("with_imports"))),
-        _fact("Axioms with imports", _owl_count(report, report.get("closure_axioms"), "axiom")),
+        _fact("Axioms with imports", amount(report.get("closure_axioms"), "axiom")),
     ]
     sections = [
-        f'<h3>OWL API {_value(report.get("owlapi_version"))} · Axioms as read</h3>',
+        f'<h3>{source}</h3>' if simulated else f'<h3>{source} · Axioms as read</h3>',
         '<p>Loading files does not establish consistency. File counts below exclude imported axioms. '
         'A missing count means the reader did not report one.</p>',
         '<p>Guessed declarations count the entity types the reader inferred from RDF. '
@@ -354,13 +442,13 @@ def _owl_evidence(report, show_examples, document_indices=None, originals=()):
             _fact("Version IRI", "None found" if parsed and version is None else _value(version)),
             _fact("Direct imports", _imports(doc.get("imports") if parsed else None,
                                              original.get("imports_query_omitted"))),
-            _fact("Axioms", _owl_count(report, doc.get("axioms"), "axiom")),
-            _fact("Logical axioms", _owl_count(report, doc.get("logical_axioms"), "logical axiom")),
-            _fact("Guessed declarations", _owl_count(report, doc.get("guessed"), "declaration")),
+            _fact("Axioms", amount(doc.get("axioms"), "axiom")),
+            _fact("Logical axioms", amount(doc.get("logical_axioms"), "logical axiom")),
+            _fact("Guessed declarations", amount(doc.get("guessed"), "declaration")),
             _fact("Additional undeclared annotation properties",
-                  _owl_count(report, doc.get("undeclared_annotations"), "property")),
-            _fact("Local names withheld", _owl_count(report, doc.get("file_names"), "name")),
-            _fact("Unparsed triples", _owl_count(report, doc.get("unparsed"), "triple")),
+                  amount(doc.get("undeclared_annotations"), "property")),
+            _fact("Local names withheld", amount(doc.get("file_names"), "name")),
+            _fact("Unparsed triples", amount(doc.get("unparsed"), "triple")),
         ]
         if original.get("syntax") == "OWL/XML" and parsed:
             if doc.get("unparsed") is None:
@@ -377,7 +465,7 @@ def _owl_evidence(report, show_examples, document_indices=None, originals=()):
                 if examples:
                     items = "".join(f"<li><code>{_value(s)}</code></li>" for s in examples[:20])
                     facts.append(_fact(label, f"<p>Examples as read</p><ul>{items}</ul>"))
-        sections.append(f'<h4>OWL API · {heading}</h4><dl>{"".join(facts)}</dl>')
+        sections.append(f'<h4>{reader} · {heading}</h4><dl>{"".join(facts)}</dl>')
     return "".join(sections)
 
 
@@ -398,6 +486,8 @@ def _header_facts(data, show_title, imports_query_omitted=False):
     if show_title and data.get("title"):
         facts.append(_fact("Title as read", _value(data["title"])))
         facts.append(_fact("Title property", _value(data.get("title_property"))))
+    elif show_title:
+        facts.append(_fact("Title", "Not recorded in this check"))
     if data.get("syntax"):
         facts.append(_fact("File syntax", _value(data["syntax"])))
         facts.append(_fact("Direct imports as read", _imports(
@@ -469,11 +559,17 @@ def _document_stop(stop):
     return message
 
 
-def _evidence(reading, listed):
+def _evidence(reading, listed, *, show_title, simulated):
     facts = []
     docs = reading.get("documents", [])
+    if reading.get("outcome") == "refused":
+        facts.append(_fact("Label", "refused (no axioms were read)"))
+    if reading.get("withheld_values"):
+        facts.append(_fact("Values withheld", _value(reading["withheld_values"])))
     if docs or reading.get("ontology_iri"):
-        facts.extend(_header_facts(reading, listed, docs and docs[0].get("imports_query_omitted")))
+        facts.extend(_header_facts(reading, show_title, docs and docs[0].get("imports_query_omitted")))
+    elif show_title:
+        facts.append(_fact("Title", "Not recorded in this check"))
     if reading.get("not_requested"):
         facts.append(_fact("Imports not requested in this check", _imports(reading["not_requested"])))
     if reading.get("fingerprint"):
@@ -482,9 +578,12 @@ def _evidence(reading, listed):
         label = "Limitation code" if _limitation(reading) else "Stop code"
         facts.append(_fact(label, f'<code>{_text(reading["stop"]["code"])}</code>'))
     body = f'<dl>{"".join(facts)}</dl>' if facts else ""
-    body += _reader_settings(reading.get("readers", []))
+    readers = reading.get("readers", [])
+    if simulated:
+        readers = [reader for reader in readers if reader.get("rdflib")]
+    body += _reader_settings(readers)
     if reading.get("owl"):
-        body += _owl_evidence(reading["owl"], listed, reading.get("document_indices"), docs)
+        body += _owl_evidence(reading["owl"], listed, reading.get("document_indices"), docs, simulated=simulated)
     for i, doc in enumerate(docs):
         heading = f"Document {i + 1}"
         if doc.get("depth") is not None:
@@ -494,7 +593,7 @@ def _evidence(reading, listed):
             items.append(_fact("Imported by", _value(doc["imported_by"])))
         if doc.get("stop"):
             items.append(_fact("Import stopped" if i else "Check stopped", _document_stop(doc["stop"])))
-        items.extend(_header_facts(doc, listed))
+        items.extend(_header_facts(doc, show_title and i > 0))
         items.extend(_responses(doc))
         for label, name in (("Request started", "started"), ("Request finished", "finished"),
                             ("HTTP status", "status"), ("Media type", "media_type"),
@@ -563,6 +662,7 @@ def _alternate_note(alternate, submitted):
     parts = [
         '<aside class="notice"><h2>Check at the ontology IRI</h2>',
         f'<p>{_outcome(alternate)} · {_date(alternate)}</p>',
+        _explanation(alternate),
     ]
     original = (submitted or {}).get("ontology_iri")
     if original:
@@ -586,6 +686,7 @@ def _duplicate(row):
         raise ValueError("A submission cannot refer to itself")
     body = f"""
 <div class="flow">
+  {_simulation(row)}
   <p class="eyebrow">{_practice(row)}Already submitted</p>
   <h1>Submission #{n}</h1>
   <p>This submission has an earlier reference. It creates no additional listing.</p>
@@ -600,7 +701,8 @@ def _detail(row, is_listing):
     number = _number(row)
     key = _key(row) if is_listing or row.get("key") else None
     path = f"ontologies/{key}" if is_listing else f"submissions/{number}"
-    label = f"Listing {key}" if is_listing else f"Submission #{number}"
+    entry = "Practice entry" if row.get("practice") else "Listing"
+    label = f"{entry} {key}" if is_listing else f"Submission #{number}"
     if _withdrawn(row):
         label = f"Withdrawn · {label}"
     reference = row.get("listed") or row.get("latest") or {}
@@ -615,20 +717,22 @@ def _detail(row, is_listing):
     if is_listing:
         link = f'<a href="../../submissions/{number}/index.html">Submission #{number}</a>'
     elif key:
-        link = f'<a href="../../ontologies/{key}/index.html">Open listing {key}</a>'
+        link = f'<a href="../../ontologies/{key}/index.html">Open {entry.lower()} {key}</a>'
     readings = []
     if key:
         readings.extend([("Listed reading", row.get("listed")), ("Last successful reading", row.get("last_successful"))])
     readings.append(("Latest attempt", row.get("latest")))
-    banner = _practice(row) + (label if title or key else "Intake")
+    banner = label if is_listing else _practice(row) + (label if title or key else "Intake")
     if not key:
         banner += " · Not listed"
     body = f"""
 <div class="flow">
+  {_simulation(row)}
   <p class="eyebrow">{banner}</p>
   <h1>{_value(title or label)}</h1>
   {source}
   {_withdrawal(row)}
+  {_listed_note(row)}
   <p class="muted">Submitted address · {_value(row["address"])}</p>
   {_address_note(row)}
 </div>
@@ -639,8 +743,11 @@ def _detail(row, is_listing):
 </div>"""
     if key:
         cards = "".join(_reading_card(title, r) for title, r in readings)
-        body += f'<section><h2>Reading history</h2><div class="readings">{cards}</div></section>'
-    if key:
+        note = ""
+        complete = [name for name, r in readings if r and r["outcome"] == "complete"]
+        if complete and (_withdrawn(row) or "Latest attempt" not in complete):
+            note = f'<p>“Complete as read” describes one check. {COMPLETE}</p>'
+        body += f'<section><h2>Reading history</h2>{note}<div class="readings">{cards}</div></section>'
         body += _timeline(row)
     submitted = row.get("submitted")
     if submitted and submitted != row.get("latest"):
@@ -660,7 +767,9 @@ def _detail(row, is_listing):
             summary = f'{name} · {_outcome(reading)} · {_date(reading)}'
             listed = bool(key and reading == row.get("listed"))
             body += (f'<details{opened}><summary id="{_anchor(name)}">{summary}</summary>'
-                     f'{_evidence(reading, listed)}</details>')
+                     f'{_evidence(reading, listed, show_title=bool(key), simulated=row.get("simulated"))}</details>')
+    if key:
+        body += _event_evidence(row)
     return _frame(label, "../../", body + "</section>", noindex=not is_listing)
 
 
@@ -686,7 +795,12 @@ def _entries(rows):
             status = f'<p><strong>Withdrawn</strong> · {_value(row["withdrawn_reason"])}</p>'
             status += f'<p>Last recorded check · {_outcome(latest)} · {_date(latest)}</p>'
         else:
-            status = f'<p>Latest attempt · {_outcome(latest)} · {_date(latest)}</p>' + _change(row)
+            status = f'<p>Latest attempt · {_outcome(latest)} · {_date(latest)}</p>'
+        status += _explanation(latest)
+        if (latest or {}).get("stop"):
+            status += f'<p>{_text(latest["stop"]["cause"])}</p>'
+        if not _withdrawn(row):
+            status += _listed_note(row) + _change(row)
         cards.append(f"""
 <li class="panel">
   <div class="row-heading">
@@ -703,11 +817,13 @@ def _run_summary(run):
     if not run:
         return '<p class="muted">No catalog run recorded yet.</p>'
     values = []
-    for field, label in (("checked", "checked"), ("not_checked", "not checked")):
+    for field, label in (("checked", "attempted"), ("read", "read"),
+                         ("not_received", "not received"), ("other", "other attempts"),
+                         ("not_checked", "not attempted")):
         value = run.get(field)
         if isinstance(value, list):
             value = len(value)
-        if type(value) is int and value >= 0:
+        if type(value) is int and value >= 0 and (value or field not in ("other", "not_checked")):
             values.append(f"{value} {label}")
     return f'<p class="muted">Latest catalog run · {" · ".join([_date(run), *values])}</p>'
 
@@ -737,7 +853,7 @@ def home(rows, run=None, submit_url=None):
             else:
                 listings.append(row)
     count = len(listings)
-    cards = _entries(listings) if listings else '<p class="muted">No ontologies are currently listed.</p>'
+    cards = _entries(listings) if listings else '<p class="muted">No real ontologies are listed yet.</p>'
     past = ""
     if withdrawn:
         past = f"""
@@ -780,7 +896,9 @@ def home(rows, run=None, submit_url=None):
     return _frame("Browse", "", body, "Catalog")
 
 
-def about():
+def about(*, preview=False):
+    reporting = ("This preview simulates the axiom reader’s report." if preview
+                 else "OWL API reports the axioms it read.")
     project = repository()
     action = "Open an issue in the catalog’s GitHub repository"
     if project and _project_url(project):
@@ -788,7 +906,7 @@ def about():
     return _frame("About", "../", f"""
 <div class="flow">
   <h1>About the catalog</h1>
-  <p class="intro">The National Center for Ontological Research (NCOR) maintains this catalog.
+  <p class="intro">This catalog is kept for the National Center for Ontological Research (NCOR).
   Each reading describes an ontology file at the time of a check. A publisher can change that file later.</p>
   <a href="../api/v1/about.json">View the catalog information as JSON</a>
 </div>
@@ -819,10 +937,10 @@ def about():
   the catalog records the byte count and SHA-256 digest. It marks any query it omitted from a recorded address.</p>
   <dl>
     <dt>Complete as read</dt>
-    <dd>Both readers read the main file and its imports. See the evidence for limits on what each reader understood.</dd>
+    <dd>{COMPLETE} See the evidence for limits on what each reader understood.</dd>
     <dt>Incomplete as read</dt>
     <dd>The reader reported some axioms. A check stopped, the readers disagreed or the reading has a recorded limitation.</dd>
-    <dt>Reading refused</dt>
+    <dt>No file received or no axioms read</dt>
     <dd>The check returned no usable axiom reading. The record gives the reason and a next step.</dd>
     <dt>Catalog error</dt>
     <dd>The catalog could not produce a reliable result. This tells you nothing about the file.</dd>
@@ -831,7 +949,7 @@ def about():
   <p>OWL 2 expects one ontology header in an RDF document. When a file has none or has several,
   the catalog reports what it found as read. Where several remain after excluding imports,
   the reader chooses by address, then version identifier, then number of statements, then identifier order.</p>
-  <p>OWL API reports the axioms it read. Guessed declarations and statements left unread
+  <p>{reporting} Guessed declarations and statements left unread
   can limit that reading. The evidence shows available counts and up to twenty examples per group
   from the listed reading. A missing count leaves that question open. For OWL/XML the reader
   reports no count of statements left unread. OWL/XML names annotation property types directly,

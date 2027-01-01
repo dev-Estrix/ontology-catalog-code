@@ -41,7 +41,7 @@ The words 'as read' mean that a statement holds of the file as the named tools r
 
 ## Corrections and removal
 
-If a page states something false about an ontology, or if you publish an ontology and want its listing removed, open an issue in this repository. Say which listing and what is wrong.
+If a page states something false about an ontology, or if you publish an ontology and want its listing removed, open an issue in this repository. Say which listing and what is wrong. A listing that is withdrawn is no longer checked, and its page stays, marked as withdrawn with the reason.
 
 ## Run it yourself
 

@@ -7,17 +7,19 @@ import re
 
 from .reading import MAX_TOTAL, MAX_BYTES, header_settings, reading, target
 from .checks import _iri, validate_documents
+from .disclosure import counted
 from .stops import explain
 from .fetch import WORDS, RULES
 
 READER_SHA256 = "16a73c074f3df359a7338a84b4e0788785fe06117f931bb9796e9619ea776105"
-MAX_RESULT = 16 * 1024 * 1024
+MAX_RESULT = 1024 * 1024
 READER = {
     "name": "OWL API", "distribution": "ROBOT", "release": "1.9.10",
     "sha256": READER_SHA256, "network": "disabled", "imports": "supplied files only",
     "base": "final response address", "timeout_seconds": 90,
 }
 HEADER = header_settings("7.6.0")
+XML_STOPS = {"axiom-external-xml", "axiom-xml-limit"}
 HEADER_STOPS = {
     "header-limit", "header-depth", "scope-time",
     "identity-query", "import-query", "xml-entity-limit", "header-time", "header-memory", "web-page", "empty-body", "xml-doctype", "unsupported-syntax", "parse-failed",
@@ -83,14 +85,18 @@ def _missing_annotation_type(row, doc):
 
 def _compare(report, docs):
     """Return a fixed explanation when the structural reader cannot support a full claim."""
-    require(set(report) == {"code", "owlapi_version", "documents", "root_alone",
-                            "with_imports", "closure_axioms"})
+    fields = {"code", "owlapi_version", "documents", "root_alone", "with_imports", "closure_axioms"}
+    xml_stop = report.get("xml_stop_index")
+    if report.get("code") in XML_STOPS:
+        fields.add("xml_stop_index")
+        require(count(xml_stop) and xml_stop < len(docs) and docs[xml_stop]["syntax"] in ("RDF/XML", "OWL/XML"))
+    require(set(report) == fields)
     require(report["owlapi_version"] == "4.5.29")
     require(type(report["root_alone"]) is bool and type(report["with_imports"]) is bool)
     require(count(report["closure_axioms"]) if report["with_imports"] else report["closure_axioms"] is None)
     require(type(report["documents"]) is list and len(report["documents"]) == len(docs))
     reason = report["code"]
-    require(reason in {None, "axiom-parse", "axiom-unparsed", "axiom-guessed", "axiom-scope", "axiom-cycle", "axiom-depth", "axiom-xml-limit", "axiom-external-xml"})
+    require(reason in {None, "axiom-parse", "axiom-unparsed", "axiom-guessed", "axiom-scope", "axiom-cycle", "axiom-depth", *XML_STOPS})
     for i, (row, original) in enumerate(zip(report["documents"], docs, strict=True)):
         require(set(row) == {"ontology_iri", "version_iri", "imports", "axioms", "unparsed", "guessed",
                              "logical_axioms", "guessed_annotations", "unparsed_examples", "guessed_examples",
@@ -111,6 +117,8 @@ def _compare(report, docs):
                 require(type(example) is str and 0 < len(example) <= 512 and "file:" not in example.lower())
         require(len({row[f] is None for f in ("unparsed", "guessed", "guessed_annotations")}) == 1)
         require((row["guessed_annotations"] or 0) <= (row["guessed"] or 0))
+        if xml_stop is not None and i >= xml_stop:
+            require(row["axioms"] is None)
         if row["axioms"] is None:
             require(reason is not None and row["logical_axioms"] is row["file_names"] is None)
         else:
@@ -140,7 +148,7 @@ def _compare(report, docs):
         require(report["root_alone"] and all(count(r["axioms"]) and count(r["undeclared_annotations"])
                                               for r in report["documents"]))
     else:
-        require(report["code"] in ("axiom-scope", "axiom-parse", "axiom-cycle", "axiom-depth", "axiom-xml-limit", "axiom-external-xml"))
+        require(report["code"] in ("axiom-scope", "axiom-parse", "axiom-cycle", "axiom-depth", *XML_STOPS))
     if not reason:
         require(report["root_alone"] and report["with_imports"])
         if not any(row["axioms"] for row in report["documents"]):
@@ -181,15 +189,17 @@ def combine(headers, report):
 
 
 def _reader_stop(code, report, docs):
+    if code in XML_STOPS:
+        return explain(code, imported=bool(report["xml_stop_index"]))
     where = []
     for i, (row, doc) in enumerate(zip(report["documents"], docs)):
         if ((code == "axiom-unparsed" and row["unparsed"])
                 or (code == "axiom-guessed" and _missing_annotation_type(row, doc))
                 or (code == "reader-disagreement" and row["axioms"] is not None and any(
                     row[k] != doc[k] for k in ("ontology_iri", "version_iri", "imports")))
-                or (code in ("axiom-parse", "axiom-external-xml", "axiom-xml-limit", "axiom-depth") and row["axioms"] is None)):
+                or (code in ("axiom-parse", "axiom-depth") and row["axioms"] is None)):
             where.append(i)
-            if code in ("axiom-external-xml", "axiom-xml-limit", "axiom-depth"):
+            if code == "axiom-depth":
                 break
     stop = explain(code, imported=bool(where and where[0]))
     combined = len(docs) > 1 and (not where or (0 in where and len(where) > 1))
@@ -304,5 +314,5 @@ def validate(value, address, *, headers_allowed=False):
             result = combine(result, value["owl"])
     require(not docs or docs[-1]["finished"] <= stamp)
     result["checked_at"] = stamp
-    require(packed(value) == packed(result))
+    require(packed(value) == packed(counted(result)))
     return result

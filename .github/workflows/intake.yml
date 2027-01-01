@@ -213,7 +213,7 @@ jobs:
         run: |
           if [ -s "$RUNNER_TEMP/answer/comment.md" ]; then
             gh issue comment "$NUMBER" --repo "$GITHUB_REPOSITORY" --body-file "$RUNNER_TEMP/answer/comment.md"
-            if [ "$PUBLISHED" != "success" ]; then
+            if [ "$PUBLISHED" = "failure" ]; then
               gh issue comment "$NUMBER" --repo "$GITHUB_REPOSITORY" --body "The result is recorded, and the pages could not be published just now. They follow with the next publication. The fault is the catalog's."
             fi
           fi

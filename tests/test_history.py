@@ -79,6 +79,10 @@ class HistoryTests(TestCase):
         history.append(self.path, stopped)
         event, = history.load_history(self.path)
         self.assertEqual(event["code"], "status-not-200")
+        self.assertTrue(event["received"])
+        self.assertFalse(event["read"])
+        self.assertTrue(event["imported"])
+        self.assertIn("HTTP 404", event["reason"])
         self.assertIsNone(event["fingerprint"])
         self.assertEqual(event["root_sha256"], stopped["documents"][0]["sha256"])
         stopped["stop"]["cause"] = "untrusted"

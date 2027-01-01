@@ -150,7 +150,7 @@ class ExchangeTests(unittest.TestCase):
 
     def test_omissions_are_named_and_never_turn_into_verdicts(self):
         info = exchange.about()
-        self.assertFalse(info["conformance_claimed"])
+        self.assertNotIn("conformance_claimed", info)
         item = exchange.listing(entry())
         index = exchange.index([], None, "")
         for record in (index, item, info):

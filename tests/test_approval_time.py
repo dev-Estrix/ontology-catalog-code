@@ -88,6 +88,7 @@ class DecisionTests(TestCase):
         self.assertIsNone(self.decide(stamp, 2))
         self.assertEqual(before, self.snapshot())
         self.assertEqual(self.decide(next_check["checked_at"], 3), key)
+        self.assertEqual(register.active(self.records, self.data)[key]["listed_at"], next_check["checked_at"])
         after = self.snapshot()
         self.assertEqual(self.decide(next_check["checked_at"], 3), key)
         self.assertEqual(after, self.snapshot())

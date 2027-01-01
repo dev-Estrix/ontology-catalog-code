@@ -1,6 +1,6 @@
 """Public explanations. Keep untrusted error messages out of the output."""
 
-from .fetch import WORDS
+from .fetch import CODES, WORDS
 
 # Each entry contains the observed cause, the next action and the responsible role.
 _PUBLISHER = "The publisher can make this change."
@@ -98,7 +98,8 @@ _STOPS = {
         "Provide a Turtle, RDF/XML or OWL/XML edition.", _PUBLISHER),
     "open-limit": (
         "This account opened more than 25 submissions in the last 24 hours.",
-        "Wait until fewer than 25 fall within the last 24 hours, then reopen the issue.", _SUBMITTER),
+        "Wait until no more than 25 submissions fall within the last 24 hours.",
+        "The submitter can then reopen the issue."),
     "scope-time": (
         "The time allowed for all the files in this check ran out.",
         "Review the response times and schedule another check.", _MAINTAINER),
@@ -126,8 +127,8 @@ _STOPS = {
         "The reader could not assign an import to the ontology.",
         "Use an IRI for each import and declare it on the ontology.", _PUBLISHER),
     "invalid-iri": (
-        "The reader could not interpret an identifier.",
-        "Check the spelling and base address of the identifiers in the header.", _PUBLISHER),
+        "The reader could not use an identifier in the header.",
+        "Check its spelling and base address. The catalog excludes local file and email addresses.", _PUBLISHER),
     "import-identity": (
         "The imported file declares a different identity.",
         "Check the import against the file’s ontology and version IRIs.", _PUBLISHER),
@@ -329,7 +330,14 @@ def explain(code, *, imported=False, status=None, detail=None, redirected=False,
         cause = "This file would take the listing over the size limit for all its files together."
         remedy = "Review the number and size of the imported files and the total limit."
     if code == "status-not-200" and type(status) is int and 200 < status <= 599 and status != 429:
-        cause = f"The server returned HTTP {status} for this file."
+        cause = f"The server answered HTTP {status} for this address."
+        remedy = "Check the address and the server’s response before trying again."
+        actor = "The submitter and publisher can check the address together."
+        if status == 404:
+            remedy = ("The catalog cannot tell why the server had no file at this address. "
+                      "If the file moved or was removed, its publisher can restore it.")
+            actor = ("If the import address is wrong, the publisher can correct the import declaration."
+                     if imported else "If the address was entered wrongly, the submitter can submit the right one.")
     if code == "too-many-requests" and type(detail) is dict and "retry_after_seconds" in detail:
         seconds = detail["retry_after_seconds"]
         if seconds is None:
@@ -337,12 +345,26 @@ def explain(code, *, imported=False, status=None, detail=None, redirected=False,
             remedy = "Wait before checking this host again."
         elif type(seconds) is int and 0 <= seconds <= 253402300799:
             unit = "second" if seconds == 1 else "seconds"
-            remedy = f"Allow at least {seconds} {unit} from the response before checking this host again."
+            if seconds > 7 * 86400:
+                remedy = (f"The server asked for {seconds} seconds. "
+                          "The catalog pauses checks of this host for at most seven days.")
+            else:
+                remedy = f"Allow at least {seconds} {unit} from the response before checking this host again."
     if imported and actor == _SUBMITTER:
         actor = _PUBLISHER
         if code in ("address-not-accepted", "host-not-found", "host-not-public"):
             remedy = "Check the import declaration. " + remedy
         else:
             remedy = "Check the import address in the file that declares it."
-    return dict(code=code, where=f"The check stopped while examining {what}.",
-                cause=cause, remedy=remedy, actor=actor)
+    if code in CODES or code in ("address-query", "open-limit"):
+        if code in ("body-cut", "too-large", "answer-not-read"):
+            where = ("The catalog did not receive the complete imported file." if imported
+                     else "The catalog did not receive a complete file.")
+        else:
+            where = ("The check stopped before an imported file arrived." if imported
+                     else "The check stopped before a file arrived.")
+    elif code == "catalog-error":
+        where = "The catalog could not record a reliable reading."
+    else:
+        where = f"The check stopped while examining {what}."
+    return dict(code=code, where=where, cause=cause, remedy=remedy, actor=actor)

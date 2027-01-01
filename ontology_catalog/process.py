@@ -6,6 +6,7 @@ import subprocess
 from time import monotonic
 
 from . import evidence
+from .disclosure import protect
 from .axioms import StructuralReader, check_isolation
 from .evidence import digest, load, require
 from .files import save
@@ -29,7 +30,7 @@ def _collect(folder, address, transport, budget):
         detail = check_address(address) if code == "address-not-accepted" else None
         return _stopped(code, detail["rule"] if detail else None)
     folder.mkdir(mode=0o700)
-    return collect(address, folder, transport, budget)
+    return protect(collect(address, folder, transport, budget))
 
 
 def _transfer(folder, item, intake, transport, blocked):
@@ -63,7 +64,7 @@ def fetch(job, work, transport):
         folder = work / str(i)
         try:
             header = _transfer(folder, item, job["kind"] == "intake", transport, blocked)
-            require(len(evidence.packed(header)) <= 2 * evidence.MAX_RESULT)
+            require(len(evidence.packed(header)) + 1 <= evidence.MAX_RESULT)
         except Exception:
             header = {"submitted": evidence.fault(), "alternate": None}
         save(folder / "headers.json", header)
@@ -83,7 +84,8 @@ def _read(folder, headers, reader):
         result = evidence.reader_limit(headers, "axiom-time")
     except MemoryError:
         result = evidence.reader_limit(headers, "axiom-memory")
-    return dict(result, checked_at=utc_now())
+    result.pop("withheld_values", None)
+    return protect(dict(result, checked_at=utc_now()))
 
 
 def read(work, robot, *, fixture_reader=None):
@@ -104,19 +106,20 @@ def read(work, robot, *, fixture_reader=None):
                 if not (folder / "headers.json").exists():
                     break
                 try:
-                    headers = load(folder / "headers.json", 2 * evidence.MAX_RESULT)
+                    headers = load(folder / "headers.json")
                     first = _read(folder / "source", headers["submitted"], reader)
                     alternate = _read(folder / "alternate", headers["alternate"], reader)
-                    require(len(evidence.packed([first, alternate])) + 256 <= 2 * evidence.MAX_RESULT)
+                    result = {"ref": item["ref"], "submitted": first, "alternate": alternate}
+                    require(len(evidence.packed(result)) + 1 <= evidence.MAX_RESULT)
                 except Exception:
-                    first, alternate = evidence.fault(), None
+                    result = {"ref": item["ref"], "submitted": evidence.fault(), "alternate": None}
                 finally:
                     # Paths are ordinal numbers in this job's temporary directory.
                     for name in ("source", "alternate"):
                         path = folder / name
                         if path.is_dir() and not path.is_symlink():
                             shutil.rmtree(path)
-                save(out / f"result-{i}.json", {"ref": item["ref"], "submitted": first, "alternate": alternate})
+                save(out / f"result-{i}.json", result)
                 completed += 1
     save(out / "summary.json", summary)
     return {"checked": completed, "not_checked": len(items) - completed}

@@ -1,14 +1,15 @@
 """Trusted plans. Only numbered forms and registered addresses may start work."""
 
+from datetime import datetime, timedelta
 import os
 import re
 
 from .catalog import number, submissions
 from .checks import _address, _iri
-from .evidence import digest, require
+from .evidence import digest, require, utc
 from . import waits
 from .fetch import check_address
-from .reading import target
+from .reading import target, utc_now
 from .register import active
 
 
@@ -58,6 +59,15 @@ def binding(job):
                 before=job["before"], requested=bool(job["items"]))
 
 
+def retry_at(row):
+    """Return the first UTC retry time while an unlisted issue is cooling down."""
+    if not row or not row["address"] or row["key"]:
+        return None
+    checked = datetime.fromisoformat(utc(row["latest"]["checked_at"]))
+    until = (checked + timedelta(hours=6)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return until if until > utc_now() else None
+
+
 def intake_plan(data, n, address, over=False):
     n = number(n)
     if address is None:
@@ -83,8 +93,15 @@ def intake_plan(data, n, address, over=False):
                 break
     if row and row.get("duplicate_of"):
         reason = row["duplicate_of"]
+    retry = retry_at(row) if reason is None else None
+    if reason is None and row and row["address"]:
+        if over:
+            reason = "open-limit"
+        elif retry:
+            reason = "cooldown"
     return {
         "execution": execution(), "kind": "intake", "number": n, "skip": reason,
+        "retry_at": retry,
         "before": digest(row), "wait": waits.current(data),
         "form": digest([address, code, detail, over]),
         "items": [] if reason else [{"ref": n, "address": None if over else address,

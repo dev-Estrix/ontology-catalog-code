@@ -143,11 +143,14 @@ class PageTests(unittest.TestCase):
     def test_plain_http_and_import_only_change(self):
         item = row()
         item.update(change="imports", latest=reading(2, "https://example.org/trees/v1"))
+        item["last_successful"] = item["latest"]
+        for name, digest in (("listed", "a"), ("latest", "b")):
+            item[name]["documents"].append({"asked": "https://example.org/plants", "sha256": digest * 64})
         item["latest"]["documents"][0]["hops"] = [
             {"scheme": "http", "address": "http://example.org/redirect", "status": 301}
         ]
         text = Markup(pages.listing(item)).text
-        self.assertIn("Only the imports changed", text)
+        self.assertIn("One imported file changed since the listed reading", text)
         self.assertIn("plain HTTP", text)
         self.assertIn("http://example.org/redirect", text)
         self.assertIn("HTTP 301", text)
@@ -253,7 +256,7 @@ class PageTests(unittest.TestCase):
         item["alternate"] = reading(2, None, "refused")
         item["alternate"].update(stop=failure(), ontology_iri=None, documents=[])
         text = Markup(pages.listing(item)).text
-        self.assertIn("Check at the ontology IRI Reading refused", text)
+        self.assertIn("Check at the ontology IRI No file received", text)
         self.assertIn("Latest attempt · Complete as read", text)
         self.assertIn(failure()["remedy"], text)
         self.assertNotIn("checks this listing at the ontology IRI", text)
@@ -263,7 +266,7 @@ class PageTests(unittest.TestCase):
         self.assertIn("No catalog run recorded", Markup(pages.home([row()])).text)
         run = {"checked_at": "2026-01-04T12:02:00Z", "checked": 0, "not_checked": 8}
         text = Markup(pages.home([row()], run=run)).text
-        self.assertIn("Latest catalog run · 2026-01-04 12:02:00 UTC · 0 checked · 8 not checked", text)
+        self.assertIn("Latest catalog run · 2026-01-04 12:02:00 UTC · 0 attempted · 8 not attempted", text)
         self.assertIn("Latest attempt · Complete as read · 2026-01-01 10:00:00 UTC", text)
 
     def test_no_header_and_multiple_headers_are_qualified(self):
@@ -352,7 +355,7 @@ class PageTests(unittest.TestCase):
                        "one ontology header", "Guessed declarations", "term search", "comparisons",
                        "The catalog ties each claim to the files it read", "It never edits a file",
                        "“As read” means", "HTTP response code", "SHA-256 digest",
-                       "Complete as read", "Incomplete as read", "Reading refused", "Catalog error", "Header only"):
+                       "Complete as read", "Incomplete as read", "No file received", "Catalog error", "Header only"):
             self.assertIn(phrase, text)
         self.assertNotIn("claim of conformance", text)
 

@@ -108,6 +108,10 @@ def _render(rows, site, run, base_url, preview):
     from . import exchange, pages
 
     def emit(route, html, record):
+        if preview and route in ("", "about"):
+            banner = ('<p class="notice"><strong>Practice preview</strong> · '
+                      'These files are invented and their axiom reports are simulated.</p>')
+            html = html.replace('<main class="wrap" id="main">', '<main class="wrap" id="main">' + banner, 1)
         page = site / route / "index.html"
         page.parent.mkdir(parents=True, exist_ok=True)
         page.write_text(html, encoding="utf-8")
@@ -177,7 +181,7 @@ def _render(rows, site, run, base_url, preview):
                f'<ul>{"".join(links)}</ul></section>')
         home = home.replace('<section class="flow">', hub + '<section class="flow">', 1)
     emit("", home, index)
-    emit("about", pages.about(), exchange.about())
+    emit("about", pages.about(preview=preview), exchange.about())
     return unavailable
 
 

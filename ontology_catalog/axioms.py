@@ -71,7 +71,8 @@ class StructuralReader:
         self.classpath = os.pathsep.join((str(home), str(self.jar)))
         try:
             subprocess.run(
-                ["javac", "-proc:none", "-cp", str(self.jar), "-d", str(home), str(SOURCE.resolve())],
+                ["javac", "-encoding", "UTF-8", "-proc:none", "-cp", str(self.jar),
+                 "-d", str(home), str(SOURCE.resolve())],
                 cwd=home, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL, env=self.environment, check=True, timeout=60,
             )

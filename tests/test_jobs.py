@@ -1,5 +1,6 @@
 """Offline exercises of the job boundaries. No issued keys leave the temporary catalog."""
 
+from datetime import datetime, timedelta
 from hashlib import sha256
 import json
 import os
@@ -110,7 +111,7 @@ class Jobs(TestCase):
         self.assertEqual(latest["latest"]["outcome"], "incomplete")
         self.assertEqual(latest["latest"]["stop"]["code"], "status-not-200")
         self.assertEqual(len(latest["history"]), 3)
-        self.assertIn("Only the imports changed", (two / "submissions/1/index.html").read_text())
+        self.assertIn("One imported file changed since the listed reading", (two / "submissions/1/index.html").read_text())
         self.assertEqual((once / route).read_bytes(), first)
 
     def test_updated_root_preserves_key_and_history(self):
@@ -171,6 +172,58 @@ class Jobs(TestCase):
         self.assertIn("#1", self.reply.read_text())
         self.assertEqual(self.source.asked, [ROOT, LEAF, ROOT, LEAF])
         self.assertEqual(len(catalog.submissions(self.data)), 2)
+
+    def test_reopening_the_same_issue_preserves_the_last_reading_for_six_hours(self):
+        self.submit()
+        previous = catalog.submissions(self.data)[1]
+        checked = datetime.fromisoformat(previous["latest"]["checked_at"])
+        retry = checked + timedelta(hours=6)
+        self.source.asked.clear()
+        with patch("ontology_catalog.jobs.utc_now") as now:
+            now.return_value = (retry - timedelta(seconds=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
+            for _ in range(5):
+                self.assertEqual(self.submit()["checked"], 0)
+                self.assertIn(retry.strftime("%Y-%m-%dT%H:%M:%SZ"), self.reply.read_text())
+            self.assertFalse(self.source.asked)
+            self.assertEqual(catalog.submissions(self.data)[1], previous)
+            now.return_value = retry.strftime("%Y-%m-%dT%H:%M:%SZ")
+            self.assertEqual(self.submit()["checked"], 1)
+            self.assertEqual(self.source.asked, [ROOT, LEAF])
+
+    def test_cooldown_expires_while_the_reply_is_pending(self):
+        self.submit()
+        previous = catalog.submissions(self.data)[1]
+        self.source.asked.clear()
+        self.prepare()
+        checked = datetime.fromisoformat(previous["latest"]["checked_at"])
+        boundary = (checked + timedelta(hours=6)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        with patch("ontology_catalog.jobs.utc_now", return_value=boundary):
+            self.assertEqual(self.command(*self.accept)["checked"], 0)
+        self.assertIn("reopen this issue now", self.reply.read_text())
+        self.assertFalse(self.source.asked)
+        self.assertEqual(catalog.submissions(self.data)[1], previous)
+
+    def test_unlisted_failures_also_wait_but_another_issue_can_be_checked(self):
+        self.source.routes[ROOT] = 404, b""
+        self.submit()
+        self.assertEqual(self.submit()["checked"], 0)
+        self.assertIn("six hours", self.reply.read_text())
+        self.assertEqual(self.submit(2, LEAF)["checked"], 1)
+        self.assertEqual(self.source.asked, [ROOT, LEAF])
+
+    def test_over_limit_reopening_keeps_the_address_and_eligible_reading(self):
+        self.submit()
+        previous = catalog.submissions(self.data)[1]
+        self.source.asked.clear()
+        checked = datetime.fromisoformat(previous["latest"]["checked_at"])
+        later = (checked + timedelta(hours=7)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        for stamp in (previous["latest"]["checked_at"], later):
+            with self.subTest(stamp=stamp), patch("ontology_catalog.jobs.utc_now", return_value=stamp):
+                self.assertEqual(self.submit(count=26)["checked"], 0)
+                self.assertIn("25 submissions", self.reply.read_text())
+                self.assertEqual(catalog.submissions(self.data)[1], previous)
+        self.assertFalse(self.source.asked)
+        self.assertTrue(self.approve())
 
     def test_unread_submission_never_claims_a_new_reference(self):
         self.source.routes[ROOT] = 404, b""
@@ -411,6 +464,73 @@ class Jobs(TestCase):
         with self.assertRaises(ValueError):
             self.command(*self.accept)
         self.assertFalse(catalog.submissions(self.data))
+
+    def test_one_large_header_or_reader_reply_only_costs_one_result(self):
+        from ontology_catalog.evidence import MAX_RESULT
+        self.assertEqual(MAX_RESULT, 1024 * 1024)
+        large = "x" * MAX_RESULT
+        for n, boundary in enumerate(("_transfer", "_read"), 1):
+            with self.subTest(boundary=boundary), patch.object(process, boundary, return_value={"field": large}):
+                self.submit(n)
+                reading = catalog.submissions(self.data)[n]["latest"]
+                self.assertEqual(reading["outcome"], "error")
+                self.assertEqual(reading["stop"]["code"], "catalog-error")
+                self.assertLess((self.out / "result-0.json").stat().st_size, 4096)
+                self.assertIsNone(self.approve(n))
+        self.submit(3)
+        self.assertTrue(self.approve(3))
+
+    def test_document_excerpts_are_withheld_individually_across_rechecks(self):
+        def title(address, text, imports=()):
+            return 200, turtle(address, imports) + (
+                f'<{address}> <http://purl.org/dc/terms/title> "{text}" .\n').encode()
+
+        def reader(folder, documents):
+            report = simulated_reader(folder, documents)
+            report["documents"][1].update(unparsed=1, unparsed_examples=["term /tmp/absent"])
+            return dict(report, code="axiom-unparsed")
+
+        self.source.routes[ROOT] = title(ROOT, "Trees /tmp/seed", [LEAF])
+        self.source.routes[LEAF] = title(LEAF, "Leaves /" + "home/" + "plants")
+        self.submit(reader=reader)
+        record = catalog.submissions(self.data)[1]["latest"]
+        self.assertEqual(record["withheld_values"], 3)
+        self.assertEqual(record["documents"][0]["title"], record["title"])
+        self.assertIn("withheld", record["title"])
+        self.assertEqual(record["ontology_iri"], ROOT)
+        self.assertEqual(record["imports"], [LEAF])
+        key = self.approve()
+        self.assertTrue(key)
+        self.submit(None, reader=reader)
+        self.assertEqual(register.active(self.records, self.data)[key]["latest"]["outcome"], "incomplete")
+        site = self.site("masked")
+        for folder in (self.out, self.data, self.records, site):
+            for path in folder.rglob("*"):
+                if path.is_file():
+                    contents = path.read_bytes()
+                    for private in (b"/tmp/seed", b"/tmp/absent", b"/" + b"home/plants"):
+                        self.assertNotIn(private, contents)
+
+    def test_oversized_result_at_the_writer_is_never_opened_as_json(self):
+        from ontology_catalog.evidence import MAX_RESULT
+        self.prepare()
+        (self.out / "result-0.json").write_bytes(b"x" * (MAX_RESULT + 1))
+        self.command(*self.accept)
+        self.assertEqual(catalog.submissions(self.data)[1]["latest"]["outcome"], "error")
+        self.assertIn("Catalog error", self.reply.read_text())
+        self.assertIsNone(self.approve())
+
+    def test_mail_address_in_a_header_never_enters_a_submission(self):
+        hidden = "MaIlTo:sample@example.org"
+        self.source.routes[ROOT] = 200, turtle(hidden)
+        self.submit()
+        self.assertEqual(self.source.asked, [ROOT])
+        self.assertEqual(catalog.submissions(self.data)[1]["latest"]["stop"]["code"], "invalid-iri")
+        self.assertIsNone(self.approve())
+        for directory in (self.out, self.data, self.site("no-mail")):
+            for path in directory.rglob("*"):
+                if path.is_file():
+                    self.assertNotIn("sample@example.org", path.read_text())
 
     def test_empty_schedule_still_writes_summary(self):
         self.assertEqual(self.submit(None), {"checked": 0, "not_checked": 0})

@@ -195,7 +195,7 @@ jobs:
               else
                 gh issue comment "$NUMBER" --repo "$GITHUB_REPOSITORY" --body "The listing is recorded."
               fi
-              if [ "$PUBLISHED" != "success" ]; then
+              if [ "$PUBLISHED" = "failure" ]; then
                 gh issue comment "$NUMBER" --repo "$GITHUB_REPOSITORY" --body "The pages could not be published just now. They follow with the next publication. The fault is the catalog's."
               fi
               gh issue close "$NUMBER" --repo "$GITHUB_REPOSITORY" --reason completed

@@ -37,7 +37,7 @@ def _iri(value: str) -> str:
         raise HeaderError("invalid-iri")
     try:
         parsed = urlsplit(value)
-        if parsed.scheme == "file" or parsed.username is not None:
+        if parsed.scheme in ("file", "mailto") or parsed.username is not None:
             raise HeaderError("invalid-iri")
         if parsed.scheme in ("http", "https") and not parsed.hostname:
             raise HeaderError("invalid-iri")

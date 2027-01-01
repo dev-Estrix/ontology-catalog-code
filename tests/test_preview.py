@@ -28,6 +28,13 @@ class PreviewTests(TestCase):
             self.assertEqual(index["practice_count"], 4)
             self.assertEqual(index["unavailable_submissions"], [])
             self.assertTrue(index["simulated"])
+            self.assertIn("4 attempted · 3 read · 1 not received", home)
+            self.assertEqual(len(index["run"]["read"]), 3)
+            self.assertEqual(len(index["run"]["not_received"]), 1)
+            for path in out.rglob("*.html"):
+                page = path.read_text()
+                self.assertNotIn("OWL API", page)
+                self.assertIn("simulated", page[:page.index("<h1>")])
             rows = answer["examples"]
             self.assertEqual([row["number"] for row in rows], [1, 2, 3, 4, 5])
             self.assertEqual(len({row["key"] for row in rows}), 5)
@@ -67,6 +74,11 @@ class PreviewTests(TestCase):
             self.assertEqual([event["outcome"] for event in recovered["history"]],
                              ["complete", "refused", "complete"])
             self.assertEqual(recovered["latest"], recovered["last_successful"])
+            earlier = recovered["history"][1]
+            self.assertIn("HTTP 404", earlier["reason"])
+            self.assertEqual(earlier["status"], 404)
+            self.assertIs(earlier["received"], False)
+            self.assertIs(earlier["read"], False)
             self.assertFalse(list(out.rglob("document")))
             with self.assertRaises(ValueError):
                 preview.build(out)

@@ -22,6 +22,7 @@ MAX_REDIRECTS = 5
 TIMEOUT = 60
 MAX_TOTAL = 1024 * 1024 * 1024
 MAX_SECONDS = 300
+MAX_WAIT_SECONDS = 7 * 24 * 60 * 60
 
 
 def repository():
@@ -145,8 +146,8 @@ def _receive(address, folder, transport, budget=None):
         if document["status"] == 429:
             end = None
             if "retry_after_seconds" in document:
-                end = (datetime.fromisoformat(document["finished"]) + timedelta(
-                    seconds=document["retry_after_seconds"])).strftime("%Y-%m-%dT%H:%M:%SZ")
+                wait = timedelta(seconds=min(document["retry_after_seconds"], MAX_WAIT_SECONDS))
+                end = (datetime.fromisoformat(document["finished"]) + wait).strftime("%Y-%m-%dT%H:%M:%SZ")
             budget.blocked[urlsplit(document["answered"] or address).hostname] = end
         return document, None, stop["code"]
 
@@ -230,7 +231,7 @@ def collect(address, folder, transport, budget=None):
             document.update(header, imports=aliases)
             if requested != aliases:
                 document["imports_query_omitted"] = True
-            if document["title"] and (len(document["title"]) > 4096 or "file:/" in document["title"].lower()):
+            if document["title"] and len(document["title"]) > 4096:
                 document.update(title=None, title_property=None)
         except HeaderError as error:
             code = "scope-time" if error.code == "header-time" and seconds < 30 else error.code
@@ -252,8 +253,12 @@ def collect(address, folder, transport, budget=None):
 
 def inspect(address, transport):
     """An exception from a tool is not a finding about an ontology."""
+    from .disclosure import protect
+    from .evidence import MAX_RESULT, packed, require
     try:
         with TemporaryDirectory() as directory:
-            return collect(address, Path(directory), transport)
+            result = protect(collect(address, Path(directory), transport))
+            require(len(packed(result)) + 1 <= MAX_RESULT)
+            return result
     except Exception:
         return reading([], stop=explain("catalog-error"), fault=True)
