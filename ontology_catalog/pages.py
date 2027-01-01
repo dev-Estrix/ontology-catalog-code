@@ -576,6 +576,17 @@ def _reader_counts(reading):
     return total, counts
 
 
+def _version_disputed(reading):
+    """A different choice of header is not itself a disagreement about the version."""
+    reports = (reading.get("owl") or {}).get("documents", [])
+    if not reports or reading.get("document_indices", [0])[0] != 0:
+        return False
+    main, report = reading["documents"][0], reports[0]
+    # Leave the header choice to the readers’ rule. An import dispute alone cannot decide this.
+    return (report.get("version_iri") != main.get("version_iri")
+            and headers_disagree(dict(report, imports=main.get("imports")), main))
+
+
 def _format_change(row):
     from .history import _main_file, matches
 
@@ -592,7 +603,8 @@ def _format_change(row):
     left, right = _main_digest(before), _main_digest(after)
     if (after["checked_at"] != row["compared_at"] or not first or not second or first == second
             or not version or version != after.get("version_iri")
-            or not left or not right or left == right):
+            or not left or not right or left == right
+            or _version_disputed(before) or _version_disputed(after)):
         return ""
     text = (f" The file received at this check was in {_text(second)}. The listed copy was in {_text(first)}. "
             f"Both files state the same version IRI, as read · {_value(version)}.")
@@ -1684,7 +1696,8 @@ def _file_comparison(submitted, alternate):
     if not left:
         return "<p>The catalog could not compare the two main files.</p>"
     data = "The two addresses returned the same bytes." if left == right else "The two addresses returned different bytes."
-    if not all(r.get("syntax") and r.get("ontology_iri") for r in (submitted, alternate)):
+    if not all(r.get("syntax") and r.get("ontology_iri") and not _version_disputed(r)
+               for r in (submitted, alternate)):
         return f"<p>{data} The catalog could not compare their stated versions.</p>"
     first, second = submitted.get("version_iri"), alternate.get("version_iri")
     if not first and not second:
