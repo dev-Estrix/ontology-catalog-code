@@ -64,17 +64,19 @@ def _date(reading):
     return f'<time datetime="{_text(stamp)}">{when:%Y-%m-%d %H:%M:%S} UTC</time>'
 
 
-def _frame(title, base, body, current=""):
+def _frame(title, base, body, current="", *, noindex=False):
     def nav(target, label):
         active = ' aria-current="page"' if current == label else ""
         return f'<a href="{base}{target}"{active}>{label}</a>'
 
+    robots = '<meta name="robots" content="noindex">' if noindex else ""
     return f"""<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="referrer" content="no-referrer">
+{robots}
 <meta http-equiv="Content-Security-Policy" content="script-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
 <title>{_text(title)} · {NAME}</title>
 <link rel="stylesheet" href="{base}static/catalog.css">
@@ -132,6 +134,13 @@ def _reading_card(title, reading):
     return "".join(parts) + "</article>"
 
 
+def _stop_text(stop):
+    return (
+        f'<p>{_text(stop["where"])} {_text(stop["cause"])}</p>'
+        f'<p><strong>Next step</strong> · {_text(stop["remedy"])} {_text(stop["actor"])}</p>'
+    )
+
+
 def _latest(row):
     latest = row.get("latest")
     parts = ['<aside class="notice']
@@ -142,8 +151,7 @@ def _latest(row):
         parts.append(f"<p>{_date(latest)}</p>")
         stop = latest.get("stop")
         if stop:
-            parts.append(f'<p>{_text(stop["where"])} {_text(stop["cause"])}</p>')
-            parts.append(f'<p><strong>Next step</strong> · {_text(stop["remedy"])} {_text(stop["actor"])}</p>')
+            parts.append(_stop_text(stop))
         if latest["outcome"] == "header-only":
             parts.append(
                 "<p>Only the headers have been read. The catalog still needs to check the axioms. "
@@ -164,20 +172,63 @@ def _fact(label, html):
     return f"<dt>{label}</dt><dd>{html}</dd>"
 
 
+def _imports(iris):
+    if iris is None:
+        return "Not recorded"
+    declared = "".join(f"<li>{_value(item)}</li>" for item in iris)
+    return f"<ul>{declared}</ul>" if declared else "None declared"
+
+
+def _load(value):
+    if value is None:
+        return "Not recorded"
+    return "Loaded" if value is True else "No successful load recorded"
+
+
+def _owl_evidence(report):
+    overview = [
+        _fact("Main file alone", _load(report.get("root_alone"))),
+        _fact("With imports", _load(report.get("with_imports"))),
+        _fact("Axioms with imports", _value(report.get("closure_axioms"))),
+    ]
+    sections = [
+        f'<h3>OWL API {_value(report.get("owlapi_version"))} · Axioms as read</h3>',
+        '<p>Loading files does not establish consistency. File counts below exclude imported axioms. '
+        'A missing count means the reader did not report one.</p>',
+        '<p>Guessed declarations count the entity types the reader inferred. '
+        'Unparsed triples count the RDF statements it left unread.</p>',
+        f'<dl>{"".join(overview)}</dl>',
+    ]
+    for i, doc in enumerate(report.get("documents", [])):
+        heading = "Main file" if i == 0 else f"Imported file {i}"
+        parsed = doc.get("axioms") is not None
+        version = doc.get("version_iri")
+        facts = [
+            _fact("Ontology IRI", _value(doc.get("ontology_iri"))),
+            _fact("Version IRI", "None found" if parsed and version is None else _value(version)),
+            _fact("Direct imports", _imports(doc.get("imports") if parsed else None)),
+            _fact("Axioms", _value(doc.get("axioms"))),
+            _fact("Guessed declarations", _value(doc.get("guessed"))),
+            _fact("Unparsed triples", _value(doc.get("unparsed"))),
+        ]
+        sections.append(f'<h4>OWL API · {heading}</h4><dl>{"".join(facts)}</dl>')
+    return "".join(sections)
+
+
 def _evidence(reading):
     facts = []
     if reading.get("ontology_iri"):
         facts.append(_fact("Ontology IRI", _value(reading["ontology_iri"])))
         facts.append(_fact("Version IRI", _value(reading.get("version_iri")) if reading.get("version_iri") else "None declared"))
         facts.append(_fact("Syntax", _value(reading.get("syntax"))))
-        imports = reading.get("imports", [])
-        declared = "".join(f"<li>{_value(item)}</li>" for item in imports)
-        facts.append(_fact("Direct imports", f"<ul>{declared}</ul>" if declared else "None declared"))
+        facts.append(_fact("Direct imports", _imports(reading.get("imports"))))
     if reading.get("fingerprint"):
         facts.append(_fact("Fingerprint", f'<code>{_text(reading["fingerprint"])}</code>'))
     if reading.get("stop"):
         facts.append(_fact("Stop code", f'<code>{_text(reading["stop"]["code"])}</code>'))
     body = f'<dl>{"".join(facts)}</dl>' if facts else ""
+    if reading.get("owl"):
+        body += _owl_evidence(reading["owl"])
     for i, doc in enumerate(reading.get("documents", [])):
         heading = f"Document {i + 1}"
         if doc.get("depth") is not None:
@@ -209,6 +260,35 @@ def _plain_http(reading):
     return False
 
 
+def _address_note(row):
+    listed = row.get("listed_address")
+    if row.get("key") and listed and listed != row["address"]:
+        label = "the ontology IRI" if listed == row["approved"].get("ontology_iri") else "the listed address"
+        return (
+            f'<p><strong>The catalog checks this listing at {label}</strong> · {_value(listed)}</p>'
+            '<p>The latest attempt and last successful reading refer to that address.</p>'
+        )
+    return ""
+
+
+def _alternate_note(alternate, submitted):
+    parts = [
+        '<aside class="notice"><h2>Check at the ontology IRI</h2>',
+        f'<p>{_outcome(alternate)} · {_date(alternate)}</p>',
+    ]
+    original = (submitted or {}).get("ontology_iri")
+    if original:
+        parts.append(f'<p>Identifier in the submitted file · {_value(original)}</p>')
+    if alternate.get("ontology_iri"):
+        if alternate["ontology_iri"] == original:
+            parts.append("<p>The file at that address declares the same ontology IRI.</p>")
+        else:
+            parts.append(f'<p>Ontology IRI as read at that address · {_value(alternate["ontology_iri"])}</p>')
+    if alternate.get("stop"):
+        parts.append(_stop_text(alternate["stop"]))
+    return "".join(parts) + "</aside>"
+
+
 def _detail(row, is_listing):
     number = _number(row)
     key = _key(row) if is_listing or row.get("key") else None
@@ -233,6 +313,7 @@ def _detail(row, is_listing):
   <p class="eyebrow">{banner}</p>
   <h1>{_value(title or label)}</h1>
   <p class="muted">Submitted address · {_value(row["address"])}</p>
+  {_address_note(row)}
 </div>
 {_latest(row)}
 <div class="links">{link}
@@ -242,6 +323,13 @@ def _detail(row, is_listing):
     if key:
         cards = "".join(_reading_card(title, r) for title, r in readings)
         body += f'<section><h2>Reading history</h2><div class="readings">{cards}</div></section>'
+    submitted = row.get("submitted")
+    if submitted and submitted != row.get("latest"):
+        readings.insert(0, ("First reading at the submitted address", submitted))
+    alternate = row.get("alternate")
+    if alternate:
+        body += _alternate_note(alternate, submitted)
+        readings.insert(0, ("Check at the ontology IRI", alternate))
     if any(r and _plain_http(r) for _, r in readings):
         body += '<p class="notice warning">A request used plain HTTP. The connection did not verify the server’s identity.</p>'
     body += '<section id="evidence" class="flow"><h2>Evidence as read</h2>'
@@ -250,8 +338,9 @@ def _detail(row, is_listing):
     for name, reading in reversed(readings):
         if reading:
             opened = " open" if name == "Latest attempt" else ""
-            body += f'<details{opened}><summary>{name} · {_date(reading)}</summary>{_evidence(reading)}</details>'
-    return _frame(label, "../../", body + "</section>")
+            summary = f'{name} · {_outcome(reading)} · {_date(reading)}'
+            body += f'<details{opened}><summary>{summary}</summary>{_evidence(reading)}</details>'
+    return _frame(label, "../../", body + "</section>", noindex=not is_listing)
 
 
 def submission(row):
@@ -280,7 +369,20 @@ def _entries(rows):
     return '<ul class="entries">' + "".join(cards) + "</ul>"
 
 
-def home(rows):
+def _run_summary(run):
+    if not run:
+        return '<p class="muted">No catalog run recorded yet.</p>'
+    values = []
+    for field, label in (("checked", "checked"), ("not_checked", "not checked")):
+        value = run.get(field)
+        if isinstance(value, list):
+            value = len(value)
+        if type(value) is int and value >= 0:
+            values.append(f"{value} {label}")
+    return f'<p class="muted">Latest catalog run · {" · ".join([_date(run), *values])}</p>'
+
+
+def home(rows, run=None):
     listings, practice = [], []
     for row in rows:
         if row.get("key"):
@@ -299,6 +401,7 @@ def home(rows):
 <div class="flow">
   <h1>{NAME}</h1>
   <p class="intro">Find ontologies and see which files the catalog read, when it checked them and what changed.</p>
+  {_run_summary(run)}
   <div class="links"><a href="#submit">How to submit an ontology</a>
     <a href="api/v1/index.json">View the catalog as JSON</a></div>
 </div>

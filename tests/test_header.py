@@ -1,7 +1,12 @@
 """Ontology header checks against invented local documents."""
 
+import json
+from contextlib import contextmanager
+from http.server import BaseHTTPRequestHandler
 from pathlib import Path
+from socketserver import TCPServer
 from tempfile import TemporaryDirectory
+from threading import Thread
 from unittest import TestCase
 from unittest.mock import patch
 
@@ -12,6 +17,29 @@ OWL = "http://www.w3.org/2002/07/owl#"
 RDF = "http://www.w3.org/1999/02/22-rdf-syntax-ns#"
 BASE = "https://example.org/releases/leaf"
 PREFIX = f"@prefix o: <{OWL}> .\n"
+
+
+@contextmanager
+def counting_server():
+    contacts = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def handle(self):
+            contacts.append(True)
+            super().handle()
+
+        def do_GET(self):
+            self.send_response_only(204)
+            self.end_headers()
+
+    with TCPServer(("127.0.0.1", 0), Handler) as server:
+        thread = Thread(target=server.serve_forever, args=(0.01,), daemon=True)
+        thread.start()
+        try:
+            yield f"http://127.0.0.1:{server.server_address[1]}/other", contacts
+        finally:
+            server.shutdown()
+            thread.join()
 
 
 class HeaderTests(TestCase):
@@ -66,6 +94,7 @@ class HeaderTests(TestCase):
         self.assertEqual(result["version_iri"], BASE + "#v1")
 
     def test_turtle_variable_first_token(self):
+        self.stop(f"[] a <{OWL}Ontology> .", "unnamed-ontology")
         for text, expected in [
             ("<>", BASE),
             ("<leaf>", BASE),
@@ -103,7 +132,8 @@ class HeaderTests(TestCase):
             (b" \n ", "empty-body"),
             ("<!doctype html><html>wait</html>", "web-page"),
             ('<?xml version="1.0"?><html xmlns="http://www.w3.org/1999/xhtml"/>', "web-page"),
-            ('{"@context":"https://example.org/ignore"}', "unsupported-syntax"),
+            ('{"@context":"https://example.org/ignore"}', "remote-context"),
+            ('{"@context":{"leaf":"https://example.org/leaf"}}', "unsupported-syntax"),
             (b"\xff", "parse-failed"),
             ("<broken></broken>", "parse-failed"),
             ('<?xml version="1.0" encoding="unknown"?><x/>', "parse-failed"),
@@ -112,6 +142,25 @@ class HeaderTests(TestCase):
         ]:
             with self.subTest(reason=reason):
                 self.stop(body, reason)
+
+    def test_remote_context_never_contacted(self):
+        with counting_server() as (address, contacts):
+            for doc in [
+                {"@context": address},
+                [{"@graph": [{"@context": [None, address]}]}],
+                {"@context": {"leaf": {"@context": {"@import": address}}}},
+            ]:
+                self.stop(json.dumps(doc), "remote-context")
+        self.assertEqual(contacts, [])
+
+    def test_external_entity_never_contacted(self):
+        with counting_server() as (address, contacts):
+            doc = (f'<!DOCTYPE r:RDF [<!ENTITY e SYSTEM "{address}">]>'
+                   f'<r:RDF xmlns:r="{RDF}" xmlns:o="{OWL}">'
+                   '<o:Ontology r:about=""><o:versionInfo>&e;</o:versionInfo></o:Ontology>'
+                   '</r:RDF>')
+            self.stop(doc, "xml-doctype")
+        self.assertEqual(contacts, [])
 
     def test_no_xml_entities(self):
         for root in ["RDF", "Ontology"]:

@@ -1,0 +1,53 @@
+"""Catalog identifiers and duplicate review using invented examples."""
+
+from unittest import TestCase
+
+from ontology_catalog.keys import BFO, draw, normalized, valid
+
+
+def choices(sequence):
+    symbols = iter(sequence)
+    return lambda alphabet: next(symbols)
+
+
+class KeyTests(TestCase):
+    def test_check_digits_and_alphabet(self):
+        self.assertEqual(BFO, "oc-bf000088")
+        for key in (BFO, "oc-zzzzzz02", "oc-qvr40m47", "oc-00ms0038"):
+            self.assertTrue(valid(key), key)
+        for bad in (None, 3, "", "oc-zzzzzz2", "oc-zzzzzz02\n", " oc-zzzzzz02",
+                    "oc-zzzzzz٠٢", "OC-ZZZZZZ02", "oc-zzzzzz03", "ocf-bf000088",
+                    "ocv-zzzzzz02", "oc-bf000087"):
+            self.assertFalse(valid(bad), bad)
+
+    def test_all_single_substitutions_and_body_transpositions(self):
+        key = "oc-qvr40m47"
+        for i in range(3, len(key)):
+            for char in "0123456789abcdefghijklmnopqrstuvwxyz":
+                if char != key[i]:
+                    self.assertFalse(valid(key[:i] + char + key[i+1:]))
+        for i in range(3, 8):
+            self.assertFalse(valid(key[:i] + key[i+1] + key[i] + key[i+2:]))
+
+    def test_draw_avoids_reserved_held_and_hexadecimal_suffixes(self):
+        self.assertFalse(valid("oc-abcdff24"))
+        self.assertFalse(valid("oc-g0000097"))
+        choose = choices("bf0000" "zzzzzz" "abcdff" "g00000" "0000g0")
+        self.assertEqual(draw(["oc-zzzzzz02"], choose), "oc-0000g017")
+        with self.assertRaises(ValueError):
+            draw([], choices("bf0000" * 128))
+        with self.assertRaises(ValueError):
+            draw(["oc-zzzzzz42"], choices("0000g0"))
+
+    def test_comparison_only_discards_scheme_host_case_and_trailing_separators(self):
+        base = normalized("http://EXAMPLE.org/Leaf/#")
+        self.assertEqual(base, normalized("https://example.org/Leaf"))
+        for iri in ("https://example.org/leaf", "https://example.org//Leaf",
+                    "https://example.org/Leaf#green", "https://example.org/%4Ceaf"):
+            self.assertNotEqual(base, normalized(iri))
+
+    def test_unsupported_inputs_do_not_bypass_review(self):
+        for iri in ("", None, "urn:leaf", "https://example.org:443/Leaf",
+                    "https://example.org/Leaf?q=1"):
+            with self.assertRaises(ValueError):
+                normalized(iri)

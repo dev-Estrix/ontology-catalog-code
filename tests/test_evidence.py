@@ -1,0 +1,109 @@
+"""Test the decision boundary separately from the transport and axiom parser."""
+
+from copy import deepcopy
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest import TestCase
+from unittest.mock import patch
+
+from ontology_catalog import axioms, evidence
+from ontology_catalog.reading import collect, inspect
+from tests.practice import Practice, ROOT, LEAF
+
+
+def answer(documents):
+    return {
+        "code": None, "owlapi_version": "4.5.29", "root_alone": True, "with_imports": True,
+        "closure_axioms": len(documents),
+        "documents": [
+            {"ontology_iri": d["ontology_iri"], "version_iri": d["version_iri"], "imports": d["imports"],
+             "axioms": 1, "unparsed": 0, "guessed": 0} for d in documents
+        ],
+    }
+
+
+def simulated_reader(directory, documents):
+    axioms.payload(directory, documents)
+    return answer(documents)
+
+
+class EvidenceTests(TestCase):
+    def setUp(self):
+        self.headers = inspect(ROOT, Practice())
+        self.report = answer(self.headers["documents"])
+
+    def test_same_files_and_readings(self):
+        result = evidence.combine(self.headers, self.report)
+        self.assertEqual(evidence.validate(result, ROOT)["outcome"], "complete")
+        with self.assertRaises(ValueError):
+            evidence.validate(self.headers, ROOT)
+
+    def test_header_and_import_disagreements(self):
+        for field, value in [("ontology_iri", LEAF), ("version_iri", None), ("imports", [])]:
+            report = deepcopy(self.report)
+            report["documents"][0][field] = value
+            result = evidence.combine(self.headers, report)
+            self.assertEqual(result["stop"]["code"], "reader-disagreement")
+            self.assertEqual(evidence.validate(result, ROOT)["outcome"], "incomplete")
+
+    def test_incomplete_and_refused(self):
+        for field, value, reason in [("unparsed", 1, "axiom-unparsed"), ("guessed", 1, "axiom-guessed"),
+                                     ("axioms", 0, "empty-ontology")]:
+            report = deepcopy(self.report)
+            report["documents"][0][field] = value
+            result = evidence.combine(self.headers, report)
+            self.assertEqual(result["stop"]["code"], reason)
+            self.assertNotEqual(result["outcome"], "complete")
+
+    def test_invalid_records(self):
+        base = evidence.combine(self.headers, self.report)
+        for field, value in [("approved", True), ("ontology_iri", LEAF), ("fingerprint", "0" * 64),
+                             ("extra", "hidden"), ("checked_at", "invalid"), ("readers", [])]:
+            with self.assertRaises(ValueError):
+                evidence.validate(dict(base, **{field:value}), ROOT)
+        for field, value in [("root_alone", False), ("with_imports", False),
+                             ("closure_axioms", True), ("owlapi_version", "0.1")]:
+            with self.assertRaises(ValueError):
+                evidence.validate(dict(base, owl=dict(self.report, **{field:value})), ROOT)
+        with self.assertRaises(ValueError):
+            evidence.validate(base, LEAF)
+
+    def test_unread_transfer(self):
+        fixture = Practice()
+        fixture.routes.pop(LEAF)
+        result = inspect(ROOT, fixture)
+        self.assertEqual(evidence.validate(result, ROOT)["outcome"], "refused")
+        result["stop"]["cause"] = "other"
+        with self.assertRaises(ValueError):
+            evidence.validate(result, ROOT)
+
+    def test_transfer_bytes_cannot_change_before_the_second_read(self):
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            docs = collect(ROOT, root, Practice())["documents"]
+            self.assertEqual(len(axioms.payload(root, docs).splitlines()), 2)
+            (root / "1" / "document").write_bytes(b"changed")
+            with self.assertRaises(ValueError):
+                axioms.payload(root, docs)
+
+    def test_reader_requires_isolation_and_a_pinned_distribution(self):
+        with TemporaryDirectory() as temp:
+            jar = Path(temp) / "test.jar"
+            jar.write_bytes(b"invalid distribution")
+            with patch("ontology_catalog.axioms.subprocess.run") as runner:
+                with patch("ontology_catalog.axioms.sys.platform", "linux"), patch(
+                    "ontology_catalog.axioms.socket.if_nameindex", return_value=[(1, "eth0")]
+                ):
+                    with self.assertRaises(ValueError):
+                        with axioms.StructuralReader(jar):
+                            self.fail()
+                with patch("ontology_catalog.axioms.check_isolation"):
+                    with self.assertRaises(ValueError):
+                        with axioms.StructuralReader(jar):
+                            self.fail()
+                runner.assert_not_called()
+
+    def test_duplicate_keys_and_numeric_forms(self):
+        for raw in [b'{"a":1,"a":2}', b'{"a":1.0}', b'{"a":NaN}', b'{"a":Infinity}']:
+            with self.assertRaises(ValueError):
+                evidence.decode(raw)

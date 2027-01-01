@@ -1,0 +1,88 @@
+"""Run the structural reader with no external interfaces and a fixed classpath."""
+
+from base64 import b64encode
+from errno import ENETUNREACH, EHOSTUNREACH
+from hashlib import file_digest
+import os
+from pathlib import Path
+import socket
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+
+from .evidence import MAX_RESULT, READER, READER_SHA256, decode, require
+
+SOURCE = Path(__file__).with_name("ReadAxioms.java")
+
+
+def check_isolation():
+    # The hosted job first creates an empty Linux network namespace.
+    require(sys.platform == "linux")
+    require({name for _, name in socket.if_nameindex()} == {"lo"})
+    with socket.socket() as probe:
+        probe.settimeout(1)
+        require(probe.connect_ex(("192.0.2.1", 443)) in (ENETUNREACH, EHOSTUNREACH))
+
+
+def _check_jar(jar):
+    require(jar.is_file() and not jar.is_symlink())
+    with jar.open("rb") as source:
+        require(file_digest(source, "sha256").hexdigest() == READER_SHA256)
+
+
+def _field(value):
+    return b64encode(value.encode()).decode("ascii")
+
+
+def payload(directory, documents):
+    lines = []
+    for index, doc in enumerate(documents):
+        path = directory / str(index) / "document"
+        require(path.is_file() and not path.is_symlink() and not path.parent.is_symlink())
+        require(path.resolve().parent.parent == directory.resolve())
+        require(not any(c in str(path.resolve()) for c in "\n\r\t"))
+        require(doc["syntax"] in ("Turtle", "RDF/XML", "OWL/XML"))
+        with path.open("rb") as stream:
+            require(file_digest(stream, "sha256").hexdigest() == doc["sha256"])
+        lines.append("\t".join([str(path.resolve()), _field(doc["asked"]), _field(doc["answered"]),
+                                 doc["syntax"], doc["sha256"]]))
+    return ("\n".join(lines) + "\n").encode()
+
+
+class StructuralReader:
+    def __init__(self, jar):
+        self.jar = jar.resolve()
+        self.workspace = None
+
+    def __enter__(self):
+        check_isolation()
+        _check_jar(self.jar)
+        self.workspace = TemporaryDirectory()
+        home = Path(self.workspace.name)
+        self.environment = {"PATH": os.environ["PATH"], "HOME": str(home), "TZ": "UTC"}
+        self.classpath = os.pathsep.join((str(home), str(self.jar)))
+        try:
+            subprocess.run(
+                ["javac", "-proc:none", "-cp", str(self.jar), "-d", str(home), str(SOURCE.resolve())],
+                cwd=home, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL, env=self.environment, check=True, timeout=60,
+            )
+        except BaseException:
+            self.workspace.cleanup()
+            raise
+        return self
+
+    def __exit__(self, *args):
+        self.workspace.cleanup()
+
+    def __call__(self, directory, documents):
+        check_isolation()
+        result = subprocess.run(
+            ["java", "-Xmx1500m", "-XX:-UsePerfData", "-Djava.awt.headless=true",
+             "-cp", self.classpath, "ReadAxioms"],
+            input=payload(directory, documents), cwd=self.workspace.name,
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=self.environment,
+            timeout=READER["timeout_seconds"], check=True,
+        )
+        require(0 < len(result.stdout) <= MAX_RESULT)
+        return decode(result.stdout)

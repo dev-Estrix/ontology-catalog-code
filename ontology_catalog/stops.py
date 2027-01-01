@@ -46,6 +46,18 @@ _STOPS = {
     "unsupported-syntax": (
         "The catalog could not identify a supported format.",
         "Check whether a Turtle, RDF/XML or OWL/XML edition is available.", _SUBMITTER),
+    "remote-context": (
+        "The JSON-LD file refers to a context outside the file. The reader did not request it.",
+        "Provide a Turtle, RDF/XML or OWL/XML edition.", _PUBLISHER),
+    "open-limit": (
+        "This account has more than 25 open submissions.",
+        "Wait until fewer submissions are open and submit again.", _SUBMITTER),
+    "scope-time": (
+        "The main file and imports exceeded the time budget.",
+        "Review the response times and schedule another check.", _MAINTAINER),
+    "scope-bytes": (
+        "The files reached the total transfer limit for one check.",
+        "Review the scope and the catalog’s transfer limit.", _MAINTAINER),
     "xml-doctype": (
         "This reader cannot safely process the XML declarations in the file.",
         "Supply an edition without a document type or custom entity declarations.", _PUBLISHER),

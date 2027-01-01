@@ -113,7 +113,7 @@ def collect(address, folder, transport):
             return stopped("address-not-accepted")
         document, path, code = _receive(target, folder / str(len(documents)), transport)
         if path is not None:
-            path.rename(path.parent / "document")
+            path = path.rename(path.parent / "document")
         document.update(depth=depth, imported_by=parent)
         documents.append(document)
         if code:

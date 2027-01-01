@@ -1,0 +1,164 @@
+"""Check document evidence without contacting any host or reading the source again."""
+
+from collections import deque
+from datetime import datetime
+from ipaddress import ip_address
+import re
+from urllib.parse import urlsplit
+
+from .reading import ACCEPT, MAX_BYTES, MAX_DEPTH, MAX_DOCUMENTS, MAX_REDIRECTS
+
+
+_FIELDS = frozenset((
+    "asked", "started", "finished", "hops", "answered", "status", "media_type",
+    "bytes", "sha256", "accept", "plain_http", "syntax", "ontology_iri",
+    "version_iri", "imports", "depth", "imported_by",
+))
+_STAGES = ("address", "lookup", "connect", "tls", "request", "redirect", "status", "body")
+_REDIRECTS = (301, 302, 303, 307, 308)
+_UNSAFE = re.compile(r'[\s\x00-\x1f\x7f-\x9f\ud800-\udfff<>"{}|^\x60\\]|%(?![0-9a-fA-F]{2})')
+_LABEL = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
+_MEDIA = re.compile(r"[a-z0-9][a-z0-9!#$&^_.+-]{0,126}/[a-z0-9][a-z0-9!#$&^_.+-]{0,126}")
+
+
+def _check(ok):
+    if not ok:
+        raise ValueError("Invalid document evidence")
+
+
+def _stamp(value):
+    _check(type(value) is str and re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z", value))
+    datetime.fromisoformat(value)
+
+
+def _iri(value):
+    _check(type(value) is str and 0 < len(value) <= 2000 and not _UNSAFE.search(value))
+    _check(value.count("#") <= 1)
+    parts = urlsplit(value)
+    _check(parts.scheme and parts.scheme != "file" and parts.username is None)
+    if parts.scheme in ("http", "https"):
+        _check(parts.hostname)
+    return parts
+
+
+def _address(value):
+    parts = _iri(value)
+    _check(parts.scheme in ("http", "https") and "#" not in value)
+    host = parts.hostname
+    plain = parts.scheme == "http"
+    default = "80" if plain else "443"
+    authority = "[" + host + "]" if ":" in host else host
+    _check(parts.netloc.lower() in (authority, authority + ":" + default))
+    _check("%" not in host)
+    try:
+        ip = ip_address(host)
+    except ValueError:
+        dns = host.removesuffix(".").encode("idna").decode("ascii").lower()
+        _check(len(dns) <= 253 and all(_LABEL.fullmatch(s) for s in dns.split(".")))
+        _check(not dns.endswith((".localhost", ".local")) and dns not in ("localhost", "local"))
+        _check(not re.fullmatch(r"(?:0x[0-9a-f]+|[0-9]+)(?:\.(?:0x[0-9a-f]+|[0-9]+))*", dns))
+    else:
+        ip = getattr(ip, "ipv4_mapped", None) or ip
+        _check(ip.is_global and not ip.is_multicast and not ip.is_reserved)
+    return plain
+
+
+def _transfer(doc, failed):
+    stage = doc.get("stage")
+    _check(doc["accept"] == ACCEPT)
+    _stamp(doc["started"])
+    _stamp(doc["finished"])
+    _check(doc["started"] <= doc["finished"])
+    media = doc["media_type"]
+    _check(media is None or (type(media) is str and _MEDIA.fullmatch(media)))
+    url = doc["asked"]
+    plain = _address(url)
+    hops = doc["hops"]
+    _check(type(hops) is list and len(hops) <= MAX_REDIRECTS + 1)
+    for i, hop in enumerate(hops):
+        _check(type(hop) is dict and hop.keys() == {"address", "scheme", "status", "location"})
+        _check(hop["address"] == url and hop["scheme"] == urlsplit(url).scheme)
+        status = hop["status"]
+        _check(type(status) is int and 100 <= status <= 599)
+        location = hop["location"]
+        if location is None:
+            _check(i == len(hops) - 1)
+        else:
+            _check(status in _REDIRECTS)
+            next_plain = _address(location)
+            _check(not next_plain or hop["scheme"] == "http")
+            url = location
+    _check(doc["plain_http"] is plain)
+    if stage in ("address", "lookup", "connect", "tls", "request"):
+        _check(doc["answered"] is None and doc["status"] is None and media is None)
+        _check(not hops or (len(hops) <= MAX_REDIRECTS and hops[-1]["location"] is not None))
+    else:
+        _check(hops and hops[-1]["address"] == doc["answered"])
+        _check(type(doc["status"]) is int and doc["status"] == hops[-1]["status"])
+        if stage == "redirect":
+            _check(doc["status"] in _REDIRECTS)
+        else:
+            _check(hops[-1]["location"] is None)
+            _check((doc["status"] == 200) == (stage != "status"))
+    if failed:
+        _check(stage in _STAGES and doc["bytes"] is None and doc["sha256"] is None)
+        if "retry_after_seconds" in doc:
+            delay = doc["retry_after_seconds"]
+            _check(doc["status"] == 429 and type(delay) is int and delay >= 0)
+    else:
+        _check(type(doc["bytes"]) is int and 0 <= doc["bytes"] <= MAX_BYTES)
+        _check(type(doc["sha256"]) is str and re.fullmatch(r"[0-9a-f]{64}", doc["sha256"]))
+
+
+def validate_documents(documents: list, address: str, *, partial=False) -> None:
+    """Require the complete breadth-first scope or an uninterrupted prefix at a stop.
+
+    The caller checks the reason for a stop and the reported outcome. This test
+    establishes internal agreement only. It cannot verify DNS or source bytes.
+    """
+    _check(type(partial) is bool and type(documents) is list and len(documents) <= MAX_DOCUMENTS)
+    if not documents:
+        _check(partial)
+        if address is not None:
+            _address(address)
+        return
+    _address(address)
+    queue = deque([(address, 0, None)])
+    seen = {address}
+    for i, doc in enumerate(documents):
+        _check(queue and type(doc) is dict)
+        target, depth, parent = queue.popleft()
+        final = partial and i == len(documents) - 1
+        failed = "stage" in doc
+        if failed:
+            _check(final and doc.keys() in (_FIELDS | {"stage"}, _FIELDS | {"stage", "retry_after_seconds"}))
+        else:
+            _check(doc.keys() == _FIELDS)
+        _check(type(doc["depth"]) is int and doc["depth"] == depth)
+        _check(doc["asked"] == target and doc["imported_by"] == parent)
+        _transfer(doc, failed)
+        if i:
+            _check(documents[i - 1]["finished"] <= doc["started"])
+        names = doc["imports"]
+        _check(type(names) is list)
+        if failed or doc["syntax"] is None:
+            _check(final and doc["ontology_iri"] is doc["version_iri"] is doc["syntax"] is None and not names)
+            return
+        _check(doc["bytes"] > 0 and doc["syntax"] in ("Turtle", "RDF/XML", "OWL/XML"))
+        _iri(doc["ontology_iri"])
+        if doc["version_iri"] is not None:
+            _iri(doc["version_iri"])
+        if depth and not final:
+            _check(target in (doc["ontology_iri"], doc["version_iri"]))
+        for name in names:
+            _iri(name)
+        _check(names == sorted(set(names)))
+        for name in names:
+            if name in seen:
+                continue
+            if depth == MAX_DEPTH or len(seen) == MAX_DOCUMENTS:
+                _check(final)
+                return
+            seen.add(name)
+            queue.append((name, depth + 1, target))
+    _check(partial or not queue)

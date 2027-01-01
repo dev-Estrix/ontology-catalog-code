@@ -6,3 +6,5 @@ The catalog uses two separately installed Python packages. Each distribution inc
 | --- | --- |
 | [RDFLib 7.6.0](https://pypi.org/project/rdflib/7.6.0/#files) | BSD-3-Clause |
 | [pyparsing 3.3.3](https://pypi.org/project/pyparsing/3.3.3/#files) | MIT |
+
+The offline axiom reader uses the [ROBOT 1.9.10](https://github.com/ontodev/robot/releases/tag/v1.9.10) distribution (BSD-3-Clause), including the OWL API and its dependencies. The catalog checks the distribution checksum before use. The distribution and its notices are separate from this source tree.

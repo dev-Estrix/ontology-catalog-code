@@ -1,5 +1,6 @@
 """Read the declared header from local bytes. No import is opened here."""
 
+import json
 import re
 from pathlib import Path
 from urllib.parse import urljoin, urlsplit
@@ -202,6 +203,18 @@ def _xml(raw: bytes, base: str) -> dict:
     }
 
 
+def _check_context(pairs):
+    """Inspect each JSON object, including scoped contexts, without expanding it."""
+    for key, value in pairs:
+        if key == "@context":
+            for item in value if isinstance(value, list) else [value]:
+                if isinstance(item, str) or (
+                    isinstance(item, dict) and isinstance(item.get("@import"), str)
+                ):
+                    raise HeaderError("remote-context")
+    return dict(pairs)
+
+
 def read_header(path: Path, base: str) -> dict:
     """Use the final response address as the fallback base, never the file path."""
     raw = path.read_bytes()
@@ -210,7 +223,16 @@ def read_header(path: Path, base: str) -> dict:
         raise HeaderError("empty-body")
     if re.match(rb"(?:<!doctype\s+html|<html)(?:\s|>)", lead, re.I):
         raise HeaderError("web-page")
-    if lead.startswith((b"{", b"@context")) or re.match(rb'\[\s*\{', lead):
+    if lead.startswith((b"{", b"[")):
+        try:
+            json.loads(lead, object_pairs_hook=_check_context)
+        except (ValueError, RecursionError):
+            # A Turtle statement can start with a blank node in brackets.
+            if lead.startswith(b"{") or re.match(rb"\[\s*\{", lead):
+                raise HeaderError("unsupported-syntax") from None
+        else:
+            raise HeaderError("unsupported-syntax")
+    if lead.startswith(b"@context"):
         raise HeaderError("unsupported-syntax")
     base = _iri(base)
     try:
