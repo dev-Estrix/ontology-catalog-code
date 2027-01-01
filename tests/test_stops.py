@@ -144,5 +144,7 @@ class Explanations(TestCase):
         self.assertIn("cannot tell why", reason["remedy"])
         self.assertIn("submitter", reason["actor"])
         self.assertIn("correct the import", explain("status-not-200", imported=True, status=404)["actor"])
-        self.assertIn("at most seven days", explain("too-many-requests",
-                      detail={"retry_after_seconds": 999999999})["remedy"])
+        # Only a listing is held back for seven days. An unlisted submission reads this sentence too.
+        long = explain("too-many-requests", detail={"retry_after_seconds": 999999999})["remedy"]
+        self.assertIn("Allow at least 999999999 seconds", long)
+        self.assertNotIn("seven days", long)

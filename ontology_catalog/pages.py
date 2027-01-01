@@ -674,11 +674,12 @@ def _retry_advice(row):
     doc = _stopped_document(latest, latest["stop"])
     wait = "Wait six hours after this check."
     if _paused(latest, doc):
-        wait = "Wait at least six hours and until the server’s pause is over, or for seven days if it is longer."
+        wait = "Wait at least six hours and until the server’s pause is over."
         if (latest["stop"]["code"] == "retry-later" and not doc.get("depth")
                 and not doc.get("hops") and doc.get("asked") == target(row["address"])):
-            # No server was asked. Only the pause counts.
-            wait = "Wait until the server’s pause is over, or for seven days if it is longer."
+            # No server was asked. Only the pause counts, and the catalog's own record of it can end earlier.
+            wait = ("Wait until the server’s pause is over. If you reopen the issue too early, "
+                    "the catalog answers with the time of the next check.")
     return (f"The catalog does not automatically retry unlisted submissions. {wait} "
             "Then close and reopen the GitHub issue to check the same address again.")
 

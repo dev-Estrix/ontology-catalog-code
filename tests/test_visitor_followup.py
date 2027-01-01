@@ -409,8 +409,7 @@ class VisitorFollowup(unittest.TestCase):
         held["documents"][0]["stop"] = held["stop"] = stops.explain("retry-later")
         row = register.pending(12, self.address, held)
         page = text(pages.submission(row))
-        self.assertIn("wait until the server's pause is over", page)
-        self.assertIn("seven days", page)
+        self.assertIn("wait until the server's pause is over. if you reopen the issue too early", page)
         self.assertNotIn("six hours", page)
         self.assertNotIn("429", page)
         held["documents"][0]["hops"] = [{"status": 302, "to": self.address + "/next"}]

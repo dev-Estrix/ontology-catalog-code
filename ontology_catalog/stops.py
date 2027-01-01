@@ -410,12 +410,9 @@ def explain(code, *, imported=False, status=None, detail=None, redirected=False,
             cause = "The server asked for fewer requests (HTTP 429) and gave no waiting time the catalog could read."
             remedy = "Wait before checking this host again."
         elif type(seconds) is int and 0 <= seconds <= 253402300799:
+            # How long the catalog itself waits depends on the page, which knows whether the ontology is listed.
             unit = "second" if seconds == 1 else "seconds"
-            if seconds > 7 * 86400:
-                remedy = (f"The server asked for {seconds} seconds. "
-                          "The catalog pauses checks of this host for at most seven days.")
-            else:
-                remedy = f"Allow at least {seconds} {unit} from the response before checking this host again."
+            remedy = f"Allow at least {seconds} {unit} from the response before checking this host again."
     if imported and actor == _SUBMITTER:
         actor = _PUBLISHER
         if code in ("address-not-accepted", "host-not-found", "host-not-public"):

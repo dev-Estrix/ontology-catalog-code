@@ -167,8 +167,16 @@ class Waits(TestCase):
             self.now.return_value = "2026-01-01T00:01:00Z"
             self.assertEqual(waits.current(self.data), {})
             self.assertEqual(len(asked), 2)
-            with self.assertRaises(ValueError):
-                waits.record(self.data, _readings(_response(70, "old.example.org")))
+            before = sorted(self.root.rglob("*.json"))
+            waits.record(self.data, _readings(_response(70, "old.example.org")))
+            self.assertEqual(sorted(self.root.rglob("*.json")), before)
+
+    def test_host_that_only_the_evidence_check_accepts_stops_no_other_record(self):
+        """Only a reading job that was taken over can name one. The rest of the day's results are sound."""
+        odd = [_response(70, host) for host in ("8.8.8.8", "trees.example.org.", "[2001:4860:4860::8888]")]
+        waits.record(self.data, _readings(*odd, _response(60)))
+        self.assertEqual(len(list(self.root.rglob("*.json"))), 1)
+        self.assertEqual(waits.current(self.data), {_HOST: "2026-01-01T00:01:00Z"})
 
     def test_service_unavailable_with_a_time_is_a_pause(self):
         busy, broken = dict(_response(60), status=503), dict(_response(60, "b.example.org"), status=500)

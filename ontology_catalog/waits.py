@@ -158,8 +158,9 @@ def record(data, readings, *, submitted=None):
             if seconds == 0:
                 continue
             _address(doc["answered"], 8000)
-            host = _host(urlsplit(doc["answered"]).hostname)
-            if submitted is not None and host != urlsplit(submitted).hostname:
+            host = urlsplit(doc["answered"]).hostname
+            # The transport never asks a host that it does not know. Such a name in one result must not stop the others.
+            if submitted is not None and host != urlsplit(submitted).hostname or not _known(host):
                 continue
             row = {"host": host, "finished": doc["finished"], "seconds": seconds}
             _until(row)
