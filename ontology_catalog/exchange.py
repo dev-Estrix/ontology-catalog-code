@@ -228,6 +228,10 @@ def about():
             "recorded no version IRI. It may have skipped a header that declares one.",
             "In history, reason gives the current explanation of the stop code. The records do not store it. "
             "The digest event_sha256 covers all stored fields except itself.",
+            "A listing gives each of its readings as recorded, also one that no curator has reviewed yet. In history, "
+            "reading_sha256 is the SHA-256 of that reading as JSON in UTF-8, with sorted keys, no spaces between "
+            "its parts, and letters beyond ASCII written as they are.",
+            "Until a submission is listed, its readings leave out titles and the axiom reader’s examples.",
             "The listed reading supplies formats, distributions, imports and available axiom counts as read.",
             "An absent count gives no evidence that the count is zero.",
             "An absent import load result gives no evidence that the import loaded.",

@@ -1759,6 +1759,31 @@ class Jobs(TestCase):
                 self.assertNotIn("shows property names only for the listed reading", opening(before))
                 self.assertEqual(Markup(before).ids.count(anchor), 1)
 
+    def test_api_gives_the_readings_of_a_listing_as_recorded(self):
+        """A program can hold each of them to the digest in the history. A waiting submission has no history."""
+        def check(number, name):
+            def reader(folder, documents):
+                report = simulated_reader(folder, documents)
+                report["documents"][0].update(undeclared_annotations=1, undeclared_examples=[f"<urn:test:{name}>"])
+                return dict(report, code="axiom-guessed")
+            self.submit(number, reader=reader)
+
+        def api(label, route):
+            return json.loads((self.site(label) / "api/v1" / route).read_text(encoding="utf-8"))
+
+        check(1, "Bäume")
+        waiting = api("waiting", "submissions/1.json")
+        self.assertNotIn("history", waiting)
+        self.assertEqual(waiting["latest"]["owl"]["documents"][0]["undeclared_annotations"], 1)
+        self.assertEqual(waiting["latest"]["owl"]["documents"][0]["undeclared_examples"], [])
+        key = self.approve()
+        check(None, "later")
+        record = api("later", f"ontologies/{key}.json")
+        for reading, event in zip(("listed", "latest"), record["history"], strict=True):
+            plain = json.dumps(record[reading], sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+            self.assertEqual(sha256(plain.encode()).hexdigest(), event["reading_sha256"])
+        self.assertIn("urn:test:later", str(record["latest"]["owl"]))
+
     def test_record_with_issue_title_is_not_a_form(self):
         self.prepare()
         self.body.write_text("## Request\n\n" + ROOT)
