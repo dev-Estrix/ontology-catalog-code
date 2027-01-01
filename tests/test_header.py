@@ -255,9 +255,12 @@ class HeaderTests(TestCase):
             for codec in ("latin-1", "utf-8", "utf-8-sig", "utf-16", "utf-16-le"):
                 with self.subTest(text=text, codec=codec):
                     self.fails((text + body).encode(codec), "xml-declaration", xml_declaration=why)
-        # This reader does not ask for the version, so the file is read. It states no encoding by such a line either.
-        for line in ('<?xml version="2.0"?>', '<?xml version="" encoding="ISO-8859-1"?>'):
-            self.assertEqual(self.read(line + body)["ontology_iri"], "https://example.org/Bäume")
+        # XML has no other version than 1 and a number behind it. Some versions of Expat let these pass, and some do not.
+        for line in ('<?xml version="2.0"?>', '<?xml version="" encoding="ISO-8859-1"?>', "<?xml version='1.'?>"):
+            for document in (body, f'<r:RDF xmlns:r="{RDF}"/>'):
+                with self.subTest(line=line, document=document[:6]):
+                    self.fails(line + document, "xml-declaration", xml_declaration="other-form")
+        self.assertEqual(self.read('<?xml version="1.1"?>' + body)["ontology_iri"], "https://example.org/Bäume")
         # A sound declaration is not to blame for a mistake further on.
         self.fails(sound + '<x:x xmlns:x="urn:example:x">', "parse-failed")
 

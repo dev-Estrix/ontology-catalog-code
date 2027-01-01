@@ -613,6 +613,9 @@ def read_header(path: Path, base: str, asked: str | None = None) -> dict:
             except UnicodeDecodeError:
                 raise _about_encoding("encoding-conflict", name) from None
         header = _read_header(raw, base, asked)
+        if header["syntax"] != "Turtle" and _no_declaration(_beginning(raw, None)):
+            # Expat lets a line with another version of XML pass up to its own version 2.8.4, and then no more.
+            raise HeaderError("parse-failed")
         if not plain:
             if header["syntax"] == "Turtle":
                 # Turtle has no other encoding than UTF-8.
