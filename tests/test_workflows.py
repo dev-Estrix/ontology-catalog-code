@@ -251,6 +251,16 @@ class WorkflowCommands(unittest.TestCase):
                 decision = text.index("env --unset=GITHUB_TOKEN python -m ontology_catalog " + command, refresh)
                 self.assertLess(decision, text.index(" push ", decision))
 
+    def test_runs_that_start_together_all_get_a_turn(self):
+        # Each push lets one run through, so twenty labels set at once need many tries. A growing pause would use up their time.
+        for name in ("check", "intake", "list", "withdraw"):
+            with self.subTest(name=name):
+                text = workflow(name)
+                loop = text[text.index("for attempt in $(seq 40); do\n"):text.index("after forty tries")]
+                self.assertEqual(loop.count("sleep $(( (RANDOM % 10) + 2 ))\n"), 1)
+        loop = workflow("list").split("for attempt in")[1].split("after forty tries")[0]
+        self.assertEqual(loop.count("gh api"), 1)
+
     def test_offline_and_isolated_suites(self):
         text = workflow("test")
         self.assertIn(READER_SHA256, text)
