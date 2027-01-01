@@ -551,6 +551,57 @@ def _only_listed_file(row, when):
     return _main_file(None, events[start:])[0] is None
 
 
+def _reader_counts(reading):
+    """Compare each import by its address, even when the files arrived in another order."""
+    from .evidence import count
+
+    report = reading.get("owl") or {}
+    files = report.get("documents", [])
+    total = report.get("closure_axioms")
+    if (not count(total) or not files or len(files) != len(reading["documents"])
+            or not report.get("with_imports") or not report.get("root_alone")):
+        return None
+    fields = ("axioms", "logical_axioms", "unparsed", "guessed", "guessed_annotations",
+              "undeclared_annotations", "file_names")
+    counts = {}
+    for i, doc in enumerate(files):
+        source = reading["documents"][i]
+        if any(doc.get(k) != source.get(k) for k in ("ontology_iri", "version_iri")):
+            return None
+        key = source["asked"] if i else None
+        values = tuple(doc.get(field) for field in fields)
+        if key in counts or not all(count(value) for value in values):
+            return None
+        counts[key] = values
+    return total, counts
+
+
+def _format_change(row):
+    from .history import _main_file, matches
+
+    before, after = row["listed"], row["latest"]
+    if not after or not has_file(after):
+        # The comparison may predate the latest attempt. A timestamp alone cannot identify a reading.
+        after = row.get("last_successful")
+        event = next((e for e in reversed(row.get("history", []))
+                      if e.get("received") and _main_file(None, [e])[0]), None)
+        if not after or not event or not matches(event, after):
+            return ""
+    first, second = before.get("syntax"), after.get("syntax")
+    version = before.get("version_iri")
+    left, right = _main_digest(before), _main_digest(after)
+    if (after["checked_at"] != row["compared_at"] or not first or not second or first == second
+            or not version or version != after.get("version_iri")
+            or not left or not right or left == right):
+        return ""
+    text = (f" The file received at this check was in {_text(second)}. The listed copy was in {_text(first)}. "
+            f"Both files state the same version IRI, as read · {_value(version)}.")
+    counts = _reader_counts(before)
+    if counts and counts == _reader_counts(after):
+        text += " The axiom reader reported the same counts for both."
+    return text
+
+
 def _change(row):
     from .history import read_otherwise
     from .register import known_iri
@@ -573,6 +624,8 @@ def _change(row):
                        and previous.get("version_iri") != row["listed"].get("version_iri"))
             finding = ("The recorded version IRI changed." if version
                        else "The catalog received different bytes from those in the listed reading.")
+            if not version:
+                finding += _format_change(row)
             text = f"Main file · {stamp}<br>{finding}"
             if not collision:
                 text += " A curator needs to review the change."
