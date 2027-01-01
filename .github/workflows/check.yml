@@ -94,7 +94,6 @@ jobs:
       contents: write
     outputs:
       faults: ${{ steps.place.outputs.faults }}
-      unreached: ${{ steps.place.outputs.unreached }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -140,14 +139,12 @@ jobs:
             git -C "$data" clean --quiet -fd
           }
           tell() {
-            # What the program itself counted: results that are the catalog's own faults, and listings that the run did not reach.
-            # A run can end well and still hold either. The fault job then opens the catalog's page.
+            # What the program itself counted as the catalog's own faults among its results. A run can end well and still hold some.
+            # The fault job then opens the catalog's page. The program's count of listings without a result is not used here:
+            # it also counts a listing that was added while this run was reading, which is no fault.
             n="$(jq --raw-output '.catalog_errors // 0' "$RUNNER_TEMP/report.json" 2>/dev/null || echo 0)"
-            m="$(jq --raw-output '.not_checked // 0' "$RUNNER_TEMP/report.json" 2>/dev/null || echo 0)"
             case "$n" in ''|*[!0-9]*) n=0 ;; esac
-            case "$m" in ''|*[!0-9]*) m=0 ;; esac
             if [ "$n" -gt 0 ]; then echo "faults=$n" >> "$GITHUB_OUTPUT"; fi
-            if [ "$m" -gt 0 ]; then echo "unreached=$m" >> "$GITHUB_OUTPUT"; fi
           }
           # Runs that start together take turns, each with one push. A batch of labels can start twenty at once.
           for attempt in $(seq 40); do
@@ -187,8 +184,8 @@ jobs:
   fault:
     needs: [read, record, publish]
     # A job that ran into its time limit counts as cancelled and not as failed.
-    # A run that ended well also opens the page when the program recorded faults of its own or did not reach every listing.
-    if: always() && (contains(needs.*.result, 'failure') || needs.read.result == 'cancelled' || needs.record.result == 'cancelled' || needs.record.outputs.faults != '' || needs.record.outputs.unreached != '')
+    # A run that ended well also opens the page when the program recorded faults of its own among its results.
+    if: always() && (contains(needs.*.result, 'failure') || needs.read.result == 'cancelled' || needs.record.result == 'cancelled' || needs.record.outputs.faults != '')
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -201,7 +198,6 @@ jobs:
           RECORDED: ${{ needs.record.result }}
           PUBLISHED: ${{ needs.publish.result }}
           FAULTS: ${{ needs.record.outputs.faults }}
-          UNREACHED: ${{ needs.record.outputs.unreached }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           title="The catalog's check needs a maintainer"
@@ -211,7 +207,6 @@ jobs:
             exit 0
           fi
           case "$FAULTS" in ''|*[!0-9]*) FAULTS=0 ;; esac
-          case "$UNREACHED" in ''|*[!0-9]*) UNREACHED=0 ;; esac
           if [ "$RECORDED" != "success" ]; then
             body="A check of the listed ontologies stopped before it had recorded all its results. The dates on the listings' pages show the last check that finished. The fault is the catalog's, not an ontology's. The run: $RUN_URL"
           elif [ "$READ" != "success" ]; then
@@ -222,8 +217,6 @@ jobs:
             body="A check of the listed ontologies recorded its results, and the pages could not be published. The listings' pages show the state of the last publication. The fault is the catalog's, not an ontology's. The run: $RUN_URL"
           elif [ "$FAULTS" -gt 0 ]; then
             body="A check of the listed ontologies ended, and $FAULTS of its results are catalog errors: the catalog's own program failed on those listings, and their pages say so for this check. The fault is the catalog's, not an ontology's. The run: $RUN_URL"
-          elif [ "$UNREACHED" -gt 0 ]; then
-            body="A check of the listed ontologies ended without a result for $UNREACHED of them. They keep the date of their last check. The run's own record says why. The run: $RUN_URL"
           else
             body="A check of the listed ontologies did not end as it should. The run's own record says why. The run: $RUN_URL"
           fi

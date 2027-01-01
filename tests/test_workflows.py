@@ -181,7 +181,10 @@ class WorkflowCommands(unittest.TestCase):
         self.assertLess(record.index('cat "$RUNNER_TEMP/report.json"'), record.index('if [ "$code" -ne 0 ]; then exit "$code"; fi'))
         self.assertEqual(record.count("              tell\n              exit 0\n"), 2)
         fault = text[text.index("\n  fault:\n"):]
-        self.assertIn("needs.record.outputs.faults != '' || needs.record.outputs.unreached != '')\n", fault)
+        self.assertIn("needs.record.result == 'cancelled' || needs.record.outputs.faults != '')\n", fault)
+        # The program's count of listings without a result also takes one that was listed during the run. It opens no page.
+        self.assertNotIn("unreached", text)
+        self.assertNotIn(".not_checked", text)
         self.assertIn('elif [ "$FAULTS" -gt 0 ]; then', fault)
         from ontology_catalog import accept
         import inspect
