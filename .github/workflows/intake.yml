@@ -254,7 +254,8 @@ jobs:
 
   fault:
     needs: [read, record]
-    if: failure()
+    # When the reading failed and the record was still written, the answer job has told the submitter already.
+    if: failure() && needs.record.result != 'success'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:

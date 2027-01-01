@@ -82,6 +82,13 @@ class WorkflowCommands(unittest.TestCase):
                  **ISSUE, **TREES)
         ])
 
+    def test_a_failed_reading_that_was_still_recorded_is_answered_once(self):
+        text = workflow("intake")
+        fault = text[text.index("\n  fault:\n"):]
+        self.assertIn("    if: failure() && needs.record.result != 'success'\n", fault)
+        answer = text[text.index("\n  answer:\n"):text.index("\n  fault:\n")]
+        self.assertIn("    if: always() && needs.record.result == 'success'\n", answer)
+
     def test_withdraw(self):
         from ontology_catalog.register import WITHDRAWAL_REASONS
         text = workflow("withdraw")
