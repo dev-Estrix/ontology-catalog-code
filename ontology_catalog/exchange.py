@@ -236,6 +236,11 @@ def about():
         "limits": [
             "The API provides a subset of the version 1 fields.",
             "When a submission has no listing, key and listed are null. See latest for the result of the check.",
+            "In a submission, duplicate_of names the submission number of an existing listing. It does not "
+            "by itself mean the listing moved. When the curator used this submission to move that listing, "
+            "move.key identifies the listing and the other fields of move repeat the matching entry in its "
+            "moves history. After withdrawal, duplicate_of is null and move is absent. The withdrawn listing "
+            "keeps its moves.",
             "Before listing, listed_address is a candidate address for the label ‘listed’. "
             "Even a complete check leaves last_successful "
             "null until a curator lists the submission.",
@@ -289,7 +294,9 @@ def about():
             "recorded. After a catalog error, requests may have been made without a record.",
             "An event may give imports_as_in in place of imports. It is the ordinal of an earlier event in the same "
             "history, whose imports list applies to this event too. An event with neither field cannot establish "
-            "which imports were checked. It is an older event, or its list was too long to keep.",
+            "which imports were checked. It is an older event, or its list was too long to keep. "
+            "In newer events, each import also gives the ontology_iri that its file stated, the HTTP status, "
+            "and the code of its stop, if any. Older events lack these fields.",
             "For each import, asked records the address and query_omitted flags a removed query. "
             "A null sha256 means the catalog did not confirm that the whole file arrived. "
             "If header_read is false, the version is unknown. If true, a null version_iri means the reader "
@@ -306,12 +313,20 @@ def about():
             "An empty array means there are no files to group for this listing. When versions is null, the "
             "catalog could not compare the records and withholds ontology_iri_check too. "
             "In places, how identifies a listing check, a submission or an import. The by list gives submission "
-            "numbers for submission and submitted-import, listing keys otherwise. The unreviewed_submissions "
-            "count covers submissions whose files the catalog left out because it saw those files only in "
-            "unreviewed submissions away from the ontology IRI.",
+            "numbers for submission and submitted-import, listing keys otherwise. In versions, unreviewed "
+            "is always false. The catalog excludes files seen only in undecided submissions away from the "
+            "ontology IRI. A file’s declaration of the ontology IRI does not establish who made the file. "
+            "A false value for unreviewed does not establish that a curator reviewed the file. "
+            "The count unreviewed_submissions gives the number of submissions with files excluded this way. "
+            "The field unreviewed_submissions is absent when versions is null or the catalog cannot group "
+            "files under a name for this listing.",
             "The ontology_iri_check field describes the last check at the ontology IRI in the saved readings. "
             "It is null if none shows a result there. A brief import history alone may not identify the "
-            "response. A response need not contain an ontology or name this one.",
+            "response. A response need not contain an ontology or name this one. The field "
+            "ontology_iri_check.received is true when the catalog recorded a digest of the response body, "
+            "even for a web page or an empty response. It is false without a digest. The field "
+            "ontology_iri_check.status gives the HTTP status number or null if unavailable. "
+            "The field ontology_iri_check.code gives the recorded stop code for this document or null if none is recorded.",
             "In a reading, stop keeps the explanation recorded at the time of the check. An earlier reading with "
             "code axiom-guessed or axiom-unparsed can also contain a disagreement between the readers. "
             "Use document_indices to match each entry in owl.documents to its file in documents, counting from zero. "

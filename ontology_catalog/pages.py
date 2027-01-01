@@ -240,7 +240,7 @@ def _event_summary(row, event, ordinal, retained):
             reason = f'The check recorded the stop code {event["code"]}.'
     summary = f'{outcome} · {_date(event)}'
     if row.get("moves"):
-        summary += f'<br>Listing address · {_value(address_at(row, ordinal))}'
+        summary += f'<br>Address for this check · {_value(address_at(row, ordinal))}'
     if reason:
         summary += f'<br>{_text(reason)}'
     return (f'{summary} <a href="#check-{ordinal}">Evidence for check {ordinal}</a>')
@@ -276,7 +276,14 @@ def _import_facts(event, retained):
         version = _value(doc["version_iri"]) if doc.get("version_iri") else (
             "None recorded" if doc.get("header_read") else "Unknown. No header reading.")
         checksum = _value(doc["sha256"]) if doc.get("sha256") else "No complete file confirmed."
-        facts.append(_fact(f"Imported file {i}", f'{_requested(doc)}<br>Version IRI as read · {version}'
+        details = _requested(doc)
+        if doc.get("status") is not None:
+            details += f'<br>HTTP status · {_value(doc["status"])}'
+        if code := doc.get("code") or (doc.get("stop") or {}).get("code"):
+            details += f'<br>Stop code · {_value(code)}'
+        if doc.get("ontology_iri"):
+            details += f'<br>Ontology IRI as read · {_value(doc["ontology_iri"])}'
+        facts.append(_fact(f"Imported file {i}", f'{details}<br>Version IRI as read · {version}'
                            f'<br>SHA-256 · {checksum}'))
     return "".join(facts)
 
@@ -303,7 +310,7 @@ def _event_evidence(row, retained):
         outcome, reason = _event_words(event, retained)
         facts = [_fact("Outcome", outcome)]
         if row.get("moves"):
-            facts.append(_fact("Listing address at this check", _value(address_at(row, ordinal))))
+            facts.append(_fact("Address for this check", _value(address_at(row, ordinal))))
         for field, label in (("reason", "What happened"), ("status", "HTTP status"),
                              ("code", "Stop code"), ("ontology_iri", "Main file ontology IRI as read"),
                              ("version_iri", "Main file version IRI as read"),
@@ -1645,7 +1652,7 @@ def _alternate_note(row, alternate, submitted):
     return "".join(parts) + "</aside>"
 
 
-def _duplicate(row):
+def _duplicate(row, *, comparison=""):
     n = _number(row)
     original = _number({"number": row["duplicate_of"]})
     if n == original:
@@ -1653,10 +1660,12 @@ def _duplicate(row):
     body = f"""
 <div class="flow">
   {_simulation(row)}
-  <p class="eyebrow">{_practice(row)}Already submitted</p>
+  <p class="eyebrow">{_practice(row)}Existing submission</p>
   <h1>Submission #{n}</h1>
-  <p>The catalog marked this submission as a duplicate of submission #{original}. It creates no additional listing.</p>
-  <p><a href="../../submissions/{original}/index.html">Open the first submission #{original}</a></p>
+  {comparison}
+  <p>The catalog marked this submission as a duplicate of submission #{original}. The two submissions
+  share one listing. Their files can differ.</p>
+  <p><a href="../../submissions/{original}/index.html">Open the {"first " if original < n else ""}submission #{original}</a></p>
   <p>If you reopen this issue, the catalog does not check the address again.
   If the file now describes a different ontology, submit its address on a new form.</p>
   <p><a href="../../api/v1/submissions/{n}.json">View this record as JSON</a></p>
@@ -1765,15 +1774,17 @@ def header_notice(records, row, assigned=None):
                       "The curator must check that this submission is a different ontology.")
 
 
-def _seen_before(book, match, first, issue):
-    """Compare exact names. Neither the submission itself nor a check at the same time is earlier."""
+def _seen_before(book, match, first, issue, number):
+    """Match ontology names as for a listing, version IRIs exactly, and files without version IRIs by bytes."""
+    from .evidence import same_ontology
+
     if book is None:
         return "The catalog could not compare earlier checks."
     version, checksum = first.get("version_iri"), _main_digest(first)
     what = "this version IRI for this ontology" if version else "these bytes for this ontology"
     seen = []
     for item in book.seen(match):
-        if item["ontology_iri"] != first["ontology_iri"] or item["version_iri"] != version:
+        if not same_ontology(item["ontology_iri"], first["ontology_iri"]) or item["version_iri"] != version:
             continue
         if not version and item["sha256"] != checksum:
             continue
@@ -1782,14 +1793,15 @@ def _seen_before(book, match, first, issue):
             if when < first["checked_at"]:
                 seen.append((when, item, place))
     if not seen:
-        return f"No earlier check on record shows {what}."
+        return f"The saved readings do not confirm an earlier sighting of {what}."
     when, item, place = min(seen, key=lambda found: found[0])
-    if item["unreviewed"]:
-        where = "in an unreviewed submission at " + _requested(dict(place, asked=place["address"]), issue=issue)
-    else:
-        where = "at " + _requested(dict(place, asked=place["address"]), issue=issue)
+    where = "at " + _requested(dict(place, asked=place["address"]), issue=issue)
+    if place["how"] in ("submission", "submitted-import") and place["by"] == [number]:
+        where = f"in an earlier check of this submission (#{number}) " + where
+    elif item["unreviewed"]:
+        where = "in a submission awaiting review " + where
     stamp = _text(when) if issue else _date({"checked_at": when})
-    result = f"The catalog first saw {what} {where} on {stamp}."
+    result = f"The earliest sighting on record of {what} was {where} on {stamp}."
     if version and item["sha256"] != checksum:
         result += " That file and this one have different SHA-256 digests."
     return result
@@ -1838,18 +1850,29 @@ def version_choice(records, row, assigned, notice, *, issue=False, book=None):
         if first.get("version_iri") and second.get("version_iri"):
             if first["version_iri"] != second["version_iri"]:
                 parts.append("The two files state different version IRIs, as read.")
-            elif iri == second["ontology_iri"] and _main_digest(first) != _main_digest(second):
+            elif _main_digest(first) != _main_digest(second):
                 parts.append("Different files state this same version IRI, as read.")
     parts.append(f"File at the submitted address · {version(first)}.")
     if match and not _withdrawn(match):
-        parts.append(_seen_before(book, match, first, issue))
+        parts.append(_seen_before(book, match, first, issue, _number(row)))
     if both:
         parts.append(f"File at the ontology IRI · {version(second)}.")
     if match and not _withdrawn(match):
         parts.append(f"Listed reading for {_key(match)} · {version(match['listed'])}.")
     if choice == "move":
         parts.append("The label ‘listed as entered’ moves this listing to the submitted address. "
-                     "Its key and earlier checks stay with it.")
+                     "Its key and earlier checks stay with it. The curator must act before the next check "
+                     "of the listing, or this address will need a fresh check.")
+    elif (match and not _withdrawn(match) and target(match["listed_address"]) != target(row["address"])
+          and first["checked_at"] < match["latest"]["checked_at"]
+          and not any(target(item["listed_address"]) == target(row["address"]) for item in assigned.values())):
+        parts.append("The catalog checked the listing again after this submission. "
+                     "The curator needs a fresh check of the submitted address before considering a move.")
+        if row.get("duplicate_of"):
+            parts.append("To request that check, enter the address on a new form.")
+        else:
+            parts.append("To request that check, close and reopen this issue at least six hours after "
+                         "the last check of this submission.")
     elif choice in ("list", "notice"):
         if both and not notice and not warning:
             parts.append("The curator can choose either address. The label ‘listed’ selects the file at "
@@ -1877,6 +1900,11 @@ def _last_iri_check(row):
         result = "The address returned a web page."
     elif check.get("code") == "empty-body":
         result = "The response was empty."
+    elif not check["received"] and check.get("code"):
+        try:
+            result = _text(explain(check["code"], status=check.get("status"))["cause"])
+        except KeyError:
+            result = f'The check recorded the stop code {_value(check["code"])}.'
     elif not check["received"]:
         result = "The catalog could not confirm that a file arrived."
     elif not iri:
@@ -1892,6 +1920,9 @@ def _last_iri_check(row):
             result = f"The file at this address stated version IRI {_value(version)}, as read."
     else:
         result = "The reader recorded no version IRI for this ontology."
+    status = check.get("status")
+    if status is not None and check.get("code") not in ("status-not-200", "too-many-requests"):
+        result = f"HTTP {_text(status)} · {result}"
     if check.get("sha256") and iri:
         result += f'<br>SHA-256 at this address · <code>{_text(check["sha256"][:12])}…</code>'
     return (f'<strong>Last check at the ontology IRI in the saved readings</strong> · {_date(check)}<br>'
@@ -1916,7 +1947,7 @@ def _version_place(place):
 
 
 def _versions(row):
-    from collections import Counter
+    from .keys import normalized
 
     if "versions" not in row:
         return ""
@@ -1924,15 +1955,26 @@ def _versions(row):
     if files is None:
         return ('<section><h2 id="versions">Versions</h2><p>The catalog could not compare the version records. '
                 'The maintainers can check the saved readings.</p></section>')
-    counts = Counter((item["ontology_iri"], item["version_iri"]) for item in files)
+    digests = {}
+    for item in files:
+        pair = normalized(item["ontology_iri"]), item["version_iri"]
+        digests.setdefault(pair, set()).add(item["sha256"])
     pieces = ['<section class="flow"><h2 id="versions">Versions</h2>', f'<p>{_last_iri_check(row)}</p>']
     if pending := row.get("unreviewed_submissions"):
         label = "submission" if pending == 1 else "submissions"
         pieces.append(f"<p>The catalog left out files seen only in {pending} unreviewed {label} "
                       "away from the ontology IRI.</p>")
     if files:
-        pieces.append('<p>The catalog found these files in listing checks, submissions or imports. '
-                      '“Listed reading” marks the curator’s choice. The dates show when the catalog saw each file. '
+        if any(item["listed"] for item in files):
+            choice = '“Listed reading” marks the curator’s choice.'
+        elif not row["listed"].get("ontology_iri"):
+            choice = ('The catalog could not read an ontology IRI in the file the curator chose. '
+                      'That file does not appear below.')
+        else:
+            choice = 'The catalog could not match the file the curator chose to any entry below.'
+        pieces.append('<p>Each file appears here because the file itself states this ontology’s IRI, as read. '
+                      'The address shows where the catalog found it. The catalog does not establish who made it.</p>'
+                      f'<p>{choice} The dates show when the catalog saw each file. '
                       'They do not establish which version the publisher released last.</p><ul class="entries">')
         for item in files:
             ontology, version = item["ontology_iri"], item["version_iri"]
@@ -1940,7 +1982,7 @@ def _versions(row):
             chosen = '<strong>Listed reading</strong> · ' if item["listed"] else ""
             stamp = _date({"checked_at": item["last_seen"]})
             repeated = ("<p>Different files state this same version IRI.</p>"
-                        if version and counts[ontology, version] > 1 else "")
+                        if version and len(digests[normalized(ontology), version]) > 1 else "")
             if not version:
                 repeated = ("<p>As read, this header states no version IRI. The catalog distinguishes files "
                             "by their SHA-256 digests.</p>")
@@ -1967,7 +2009,7 @@ def _moves(row):
         stamp = _date({"checked_at": move["moved_at"]})
         lines.append(f'<li>{stamp} · <a href="../../submissions/{number}/index.html">Submission #{number}</a>'
                      f'<br>From {_value(move["from"])}<br>To {_value(move["to"])} '
-                     f'beginning with <a href="#check-{first}">check {first}</a>.</li>')
+                     f'using the submission’s reading in <a href="#check-{first}">check {first}</a>.</li>')
     return '<h3>Changes of listing address</h3><ol>' + "".join(lines) + '</ol>'
 
 
@@ -2077,21 +2119,26 @@ def _detail(row, is_listing, other=None, records=None, assigned=None, book=None,
 
 
 def submission(row, *, other=None, records=None, assigned=None, book=None, import_keys=None):
+    from .catalog import submission_move
+
     if row.get("duplicate_of") is not None:
+        if move := submission_move(row, assigned):
+            key, number = _key(move), _number(row)
+            stamp = _date({"checked_at": move["moved_at"]})
+            body = (f'<div class="flow">{_simulation(row)}<h1>Submission #{number}</h1>'
+                    f'<p>On {stamp} the curator moved listing {key} from {_value(move["from"])} '
+                    f'to {_value(move["to"])}. The listing kept its key and earlier checks.</p>'
+                    f'<p><a href="../../ontologies/{key}/index.html">Open listing {key}</a></p>'
+                    f'<p><a href="../../api/v1/submissions/{number}.json">View this record as JSON</a></p></div>')
+            return _frame(f"Submission #{number}", "../../", body, noindex=True)
         for listing in (assigned or {}).values():
             if listing["number"] != row["duplicate_of"]:
                 continue
-            for move in reversed(listing.get("moves", [])):
-                if move["submission"] != _number(row):
-                    continue
-                key, number = _key(listing), _number(row)
-                stamp = _date({"checked_at": move["moved_at"]})
-                body = (f'<div class="flow">{_simulation(row)}<h1>Submission #{number}</h1>'
-                        f'<p>On {stamp} the curator moved listing {key} from {_value(move["from"])} '
-                        f'to {_value(move["to"])}. The listing kept its key and earlier checks.</p>'
-                        f'<p><a href="../../ontologies/{key}/index.html">Open listing {key}</a></p>'
-                        f'<p><a href="../../api/v1/submissions/{number}.json">View this record as JSON</a></p></div>')
-                return _frame(f"Submission #{number}", "../../", body, noindex=True)
+            key = _key(listing)
+            comparison = version_choice(records, row, assigned, "", book=book)
+            note = f"<p>{comparison}</p>" if comparison else ""
+            link = f'<p><a href="../../ontologies/{key}/index.html#versions">Versions of {key}</a></p>'
+            return _duplicate(row, comparison=note + link)
         return _duplicate(row)
     return _detail(row, False, other, records, assigned, book, import_keys)
 
@@ -2261,7 +2308,10 @@ def about(*, preview=False):
     <dt>Ontology IRI</dt><dd>An identifier for an ontology across its versions.</dd>
     <dt>Version IRI</dt><dd>An identifier for one version. A file can omit it.</dd>
     <dt>Ontology series</dt><dd>OWL 2’s term for the versions of an ontology that share its ontology IRI.
-    A listing shows the files the catalog has seen under Versions.</dd>
+    Under Versions, a listing shows files in the saved readings that state its ontology’s IRI.
+    The catalog does not establish who made them.</dd>
+    <dt>Unreviewed submission</dt><dd>A submission the curator has yet to decide on.
+    Versions leaves out files seen only in such submissions unless the catalog found them at the ontology IRI.</dd>
   </dl>
   <p>{INCLUSION} RDF is a way to describe things and the relationships between them.
   A curator checks the record and the identity of the submission before listing it.</p>
@@ -2278,9 +2328,10 @@ def about(*, preview=False):
   The curator chooses which check to show as the listed reading. That check may have stopped after
   the main file arrived. Later checks do not replace it automatically.
   The latest attempt records what happened even if the check stopped.</p>
-  <p>When the submitted address and the ontology IRI both return this ontology, the curator can choose
-  which address to check. The label “listed” selects the file at the ontology IRI.
-  The label “listed as entered” selects the file at the submitted address. A move keeps the listing’s key and history.</p>
+  <p>For an ontology that has no listing yet, the label “listed” lets the listing stand at the ontology’s
+  own IRI, where that returns the ontology. The label “listed as entered” lets it stand at the address
+  that was entered. For an ontology that has a listing already, only “listed as entered” changes where
+  the listing stands. A move keeps the listing’s key and history.</p>
   <p>The last successful reading is the latest check in which both readers loaded all the files
   and agreed on each file’s imports. They must also agree on the ontology and version identifiers
   unless the axiom reader chose another ontology declared in the same file.

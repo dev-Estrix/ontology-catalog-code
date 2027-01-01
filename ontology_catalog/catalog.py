@@ -97,9 +97,9 @@ def intake(n, address, data, transport):
 
 def _visible(row):
     """A waiting submission shows identifiers, never text quoted from the file."""
-    # This notice is derived from all current decisions. An earlier one may be out of date.
-    if "identity_notice" in row:
-        row = {key: value for key, value in row.items() if key != "identity_notice"}
+    # Derive both fields from the verified listing decisions at build time.
+    if "identity_notice" in row or "move" in row:
+        row = {key: value for key, value in row.items() if key not in ("identity_notice", "move")}
     if row["key"]:
         return row
     public = deepcopy(row)
@@ -112,6 +112,19 @@ def _visible(row):
         for doc in reading.get("owl", {}).get("documents", []):
             doc.update(guessed_examples=[], undeclared_examples=[], unparsed_examples=[])
     return public
+
+
+def submission_move(row, assigned):
+    """A duplicate reference alone does not establish that a curator moved a listing."""
+    original = row.get("duplicate_of")
+    if original is None:
+        return None
+    for listing in (assigned or {}).values():
+        if listing["number"] == number(original):
+            for move in reversed(listing.get("moves", ())):
+                if move["submission"] == number(row["number"]):
+                    return dict(move, key=listing["key"])
+    return None
 
 
 def version_book(assigned, submitted):
@@ -221,8 +234,9 @@ def _render(rows, site, run, base_url, preview, records=None, submitted=None):
             import_keys = links[row.get("practice", False)]
             submission = pages.submission(row, other=other, records=records, assigned=assigned,
                                           book=book, import_keys=import_keys)
-            encode(row).encode()
-            submission_record = row
+            move = submission_move(row, assigned)
+            submission_record = dict(row, move=move) if move else row
+            encode(submission_record).encode()
             if key:
                 row = _with_versions(row, book, import_keys)
                 row["import_keys"] = import_keys

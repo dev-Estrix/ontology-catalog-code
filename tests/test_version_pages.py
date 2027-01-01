@@ -77,7 +77,7 @@ class VersionPages(Forest, TestCase):
         key = self.listed()
         for text in self.messages(2, "offered"):
             self.assertIn(f"Listed reading for {key}", text)
-            self.assertIn("No earlier check on record shows this version IRI", text)
+            self.assertIn("The saved readings do not confirm an earlier sighting of this version IRI", text)
             self.assertIn("‘listed as entered’ moves this listing", text)
             self.assertIn(OLD, text)
             self.assertIn(NEW, text)
@@ -89,7 +89,7 @@ class VersionPages(Forest, TestCase):
         self.assertEqual(data["history"][:1], previous)
         for n, address in enumerate((NAME, NEW, NEW), 1):
             check = html.split(f'id="check-{n}"')[1].split("</details>")[0]
-            self.assertIn("Listing address at this check", check)
+            self.assertIn("Address for this check", check)
             self.assertIn(address, check)
         self.assertIn("Changes of listing address", html)
         self.assertIn('href="../../submissions/2/index.html"', html)
@@ -103,6 +103,8 @@ class VersionPages(Forest, TestCase):
         self.assertEqual(self.source.asked, requests)
         self.assertEqual([f["version_iri"] for f in data["versions"]], [NEW, OLD])
         self.assertEqual(data["ontology_iri_check"]["checked_at"], "2099-01-01T05:17:00Z")
+        self.assertEqual(data["ontology_iri_check"]["status"], 200)
+        self.assertIn("HTTP 200", html.split('id="versions"')[1].split("</p>")[0])
         self.assertEqual(data["versions"][0]["last_seen"], "2099-01-03T05:17:00Z")
         self.assertIn("2099-01-01 05:17:00 UTC", html.split("Last check at the ontology IRI")[1].split("</p>")[0])
 
@@ -110,8 +112,8 @@ class VersionPages(Forest, TestCase):
         self.listed()
         self.on(2, self.submit, 2, NEW)
         for text in self.messages(2, "checked-again"):
-            self.assertNotIn("first saw this version IRI", text)
-            self.assertIn("No earlier check on record shows this version IRI", text)
+            self.assertNotIn("The earliest sighting on record of this version IRI", text)
+            self.assertIn("The saved readings do not confirm an earlier sighting of this version IRI", text)
 
     def test_checks_at_the_same_instant_do_not_establish_an_order(self):
         self.both()
@@ -120,8 +122,8 @@ class VersionPages(Forest, TestCase):
         self.on(1, self.approve, 1, NAME)
         self.on(1, self.submit, 2, LEAF)
         for text in self.messages(2, "same-time"):
-            self.assertNotIn("first saw this version IRI", text)
-            self.assertIn("No earlier check on record shows this version IRI", text)
+            self.assertNotIn("The earliest sighting on record of this version IRI", text)
+            self.assertIn("The saved readings do not confirm an earlier sighting of this version IRI", text)
 
     def test_a_failed_iri_retry_does_not_offer_an_old_pair(self):
         self.both()
@@ -136,7 +138,37 @@ class VersionPages(Forest, TestCase):
         key = self.on(2, self.approve, 1, NEW, *CHOICE)
         data, html = self.published(key, "missing")
         self.assertFalse(data["ontology_iri_check"]["received"])
-        self.assertIn("could not confirm that a file arrived", html)
+        summary = html.split('id="versions"')[1].split("</p>")[0]
+        self.assertEqual(data["ontology_iri_check"]["code"], "status-not-200")
+        self.assertEqual(data["ontology_iri_check"]["status"], 404)
+        self.assertEqual(summary.count("HTTP 404"), 1)
+        del data["ontology_iri_check"]["status"]
+        self.assertIn("did not return HTTP 200", pages._last_iri_check(data))
+        data["ontology_iri_check"].update(status=None, code="host-not-found")
+        self.assertNotIn("HTTP 404", pages._last_iri_check(data))
+        self.assertNotIn("could not confirm that a file arrived", pages._last_iri_check(data))
+
+    def test_retry_names_the_same_submission_when_its_first_check_is_still_saved(self):
+        self.listed()
+        del self.source.routes[NAME]
+        self.on(2, self.submit, 2, NEW)
+        for text in self.messages(2, "retry-self"):
+            self.assertIn("in an earlier check of this submission (#2)", text)
+            self.assertIn("2099-01-01", text)
+            self.assertNotIn("in a submission awaiting review", text)
+
+    def test_listed_file_without_a_readable_header_has_no_version_marker(self):
+        self.source.routes = {NAME: (200, UNREAD)}
+        self.on(1, self.submit, 1, NAME)
+        key = self.on(1, self.approve, 1, NAME)
+        self.both()
+        self.on(3, self.submit, None)
+        data, html = self.published(key, "unreadable")
+        self.assertEqual([f["listed"] for f in data["versions"]], [False])
+        versions = html.split('id="versions"')[1].split("</section>")[0]
+        self.assertIn("could not read an ontology IRI in the file the curator chose", versions)
+        self.assertNotIn("“Listed reading” marks", versions)
+        self.assertIn(OLD, versions)
 
     def test_failed_retry_at_entered_address_offers_no_choice(self):
         self.both()
@@ -190,6 +222,14 @@ class VersionPages(Forest, TestCase):
         self.on(1, self.submit, 2, LEAF)
         importer = self.on(2, self.approve, 2, LEAF)
         data, html = self.published(key, "versions")
+        panel = html.split('id="versions"')[1].split("</section>")[0]
+        for phrase in ("the file itself states this ontology’s IRI", "where the catalog found it",
+                       "does not establish who made it", "“Listed reading” marks", NEW):
+            self.assertIn(phrase, panel)
+        help_text = Markup((self.folder / "versions/about/index.html").read_text()).text
+        self.assertIn("only “listed as entered” changes", help_text)
+        self.assertIn("Unreviewed submission", help_text)
+        self.assertIn("unless the catalog found them at the ontology IRI", help_text)
         self.assertIn(f'href="../{importer}/index.html"', html)
         self.assertEqual(data["versions"][0]["places"][0]["by"], [importer])
         self.assertEqual(data["ontology_iri_check"]["version_iri"], OLD)
@@ -202,13 +242,30 @@ class VersionPages(Forest, TestCase):
         self.assertIn(NEW, imported.split("Imported file 1")[-1].split("</dl>")[0])
         self.on(3, self.submit, 3, NEW)
         for text in self.messages(3, "prior"):
-            self.assertIn("first saw this version IRI for this ontology", text)
-            self.assertIn(NEW, text.split("first saw", 1)[1])
+            self.assertIn("The earliest sighting on record of this version IRI for this ontology", text)
+            self.assertIn(NEW, text.split("The earliest sighting on record", 1)[1])
             self.assertIn("2099-01-01", text)
         register.withdraw(key, "retired", self.records, self.data)
         other, imported = self.published(importer, "inactive")
         self.assertNotIn("catalog_id", other["imports"][0])
         self.assertNotIn(f'../../ontologies/{key}/index.html#versions', Markup(imported).links)
+
+    def test_import_record_reports_only_the_facts_kept_at_the_time(self):
+        doc = dict(asked=NEW, version_iri=NEW, header_read=True, sha256="a" * 64)
+        old = pages._import_facts({"imports": [doc]}, {})
+        self.assertNotIn("Ontology IRI as read", old)
+        self.assertNotIn("HTTP status", old)
+        doc.update(ontology_iri=NAME, status=200, code=None)
+        reply = pages._import_facts({"imports": [doc]}, {})
+        self.assertIn(NAME, reply)
+        self.assertIn("HTTP status · <bdi>200", reply)
+        self.assertNotIn("Stop code", reply)
+        doc.update(ontology_iri=None, version_iri=None, header_read=False,
+                   sha256=None, status=404, code="status-not-200")
+        missing = pages._import_facts({"imports": [doc]}, {})
+        self.assertIn("HTTP status · <bdi>404", missing)
+        self.assertIn("status-not-200", missing)
+        self.assertNotIn("Ontology IRI as read", missing)
 
     def test_unreviewed_version_stays_off_the_listing_and_its_api_record(self):
         key = self.listed()
@@ -227,8 +284,8 @@ class VersionPages(Forest, TestCase):
         self.source.routes[LEAF] = 200, version(OLD, "Different")
         self.on(3, self.submit, 2, LEAF)
         for text in self.messages(2, "same-version"):
-            self.assertIn("first saw this version IRI", text)
-            self.assertIn(NAME, text.split("first saw", 1)[1])
+            self.assertIn("The earliest sighting on record of this version IRI", text)
+            self.assertIn(NAME, text.split("The earliest sighting on record", 1)[1])
             self.assertIn("different SHA-256 digests", text)
             self.assertIn("Different files state this same version IRI", text)
 
@@ -238,11 +295,11 @@ class VersionPages(Forest, TestCase):
         self.on(2, self.approve, 1, NAME)
         self.on(3, self.submit, 2, LEAF)
         for text in self.messages(2, "same-bytes"):
-            self.assertIn("first saw these bytes", text)
+            self.assertIn("The earliest sighting on record of these bytes", text)
         self.source.routes[LEAF] = 200, turtle(NAME) + b"\n"
         self.on(4, self.submit, 2, LEAF)
         for text in self.messages(2, "other-bytes"):
-            self.assertIn("No earlier check on record shows these bytes", text)
+            self.assertIn("The saved readings do not confirm an earlier sighting of these bytes", text)
 
     def test_a_move_does_not_free_the_old_address_for_an_unidentified_file(self):
         key = self.listed()
