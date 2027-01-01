@@ -13,7 +13,7 @@ The number of the page that the form opens is your reference; keep it. The catal
 ## What the catalog does with an address
 
 1. It asks the address, follows the redirects that the server gives, and records what was asked, what answered, when, and the SHA-256 of the bytes that arrived.
-2. It decides from the bytes, not from the server's label, whether they are an ontology document, and in which syntax. It reads RDF/XML, Turtle, and OWL/XML. A file in another syntax can be listed, and its page says that the catalog did not read it.
+2. It decides from the bytes, not from the server's label, whether they are an ontology document, and in which syntax. It reads RDF/XML, Turtle, and OWL/XML. A file in another syntax can be listed, with no axioms read.
 3. It reads what the file states about itself: its ontology IRI, its version IRI, and the files that it imports.
 4. It retrieves each imported file at the address that the importing file writes, and the imports of those files, to five levels and one hundred files.
 5. It reads the axioms of the file and of its imports with the OWL API, in a step that has no network.
@@ -32,7 +32,7 @@ Every result carries one of four labels.
 A listing's page keeps three readings apart, each with its date.
 
 - **The listed reading** is the check that the curator chose to show for the listing. It can be a check that stopped after the ontology's own file had arrived. Only the curator changes it; a later check never replaces it.
-- **The last successful reading** is the most recent check in which every file arrived and was read, and in which the ontology's file states the listed ontology IRI, in any spelling that counts as the same, or states none where the listing has none. It can be newer or older than the listed reading, and it can carry a limit that its page names. A listing whose checks have all stopped has none yet.
+- **The last successful reading** is the most recent check in which every file arrived and was read, and in which the ontology's file states the listed ontology IRI, in any spelling that counts as the same, or states none where the listing has none. Where the header of the listed file could not be read, the first such check gives the name for later comparison. It can be newer or older than the listed reading, and it can carry a limit that its page names. A listing has none until a check has received and read every file.
 - **The latest attempt** is the most recent check, whatever came of it.
 
 When a check stops, the page says where it stopped, what is known of the cause, what would resolve it, and who can act: the ontology's publisher, the person who submitted it, the curator, or the catalog's maintainers. A fault of the catalog itself is reported as the catalog's, not as the file's.
@@ -67,3 +67,5 @@ To look at five example pages, run `python -m tests.preview --out build/preview`
 ## License
 
 The program and its documentation are under the MIT License; see `LICENSE`. Each listed ontology remains under the terms of its own publisher.
+
+To the extent possible under law, the National Center for Ontological Research, for which the catalog is kept, has waived all copyright and related or neighboring rights to the catalog's own records, under [CC0 1.0 Universal](https://creativecommons.org/publicdomain/zero/1.0/). These records are the submissions, readings, and histories on the branch `data`, the records in `catalog/ontologies/`, and the pages and JSON documents that are built from them. The waiver covers what is the catalog's own. Words that a record quotes from an ontology's file, such as its title and its identifiers, remain its publisher's. If you use the records, please cite the Ontology Catalog of the National Center for Ontological Research; this is a request and no condition.
