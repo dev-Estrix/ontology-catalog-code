@@ -25,6 +25,8 @@ env:
 
 jobs:
   read:
+    # Only a page that the form opened is a submission. Another issue, such as a request for a correction, starts no check.
+    if: github.event_name == 'workflow_dispatch' || contains(github.event.issue.labels.*.name, 'submission')
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     permissions:
@@ -81,7 +83,7 @@ jobs:
             *)
               # The account's submissions of the day before this run was started, and this one, each counted once.
               # Later ones do not change what this one is told, and a reopened one is held to the day of its reopening.
-              gh api --method GET --paginate "repos/$GITHUB_REPOSITORY/issues" -f state=all -f creator="$account" -f since="$since" -f per_page=100 \
+              gh api --method GET --paginate "repos/$GITHUB_REPOSITORY/issues" -f state=all -f creator="$account" -f labels=submission -f since="$since" -f per_page=100 \
                 --jq ".[] | select((.pull_request | not) and (((.created_at >= \"$since\") and (.created_at <= \"$until\")) or (.number == $NUMBER))) | .number" > "$RUNNER_TEMP/numbers.txt"
               sort --unique "$RUNNER_TEMP/numbers.txt" | wc -l | tr -d ' ' > "$RUNNER_TEMP/open.txt"
               ;;
@@ -109,7 +111,7 @@ jobs:
 
   record:
     needs: read
-    if: always() && needs.read.result != 'cancelled'
+    if: always() && needs.read.result != 'cancelled' && needs.read.result != 'skipped'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -161,7 +163,7 @@ jobs:
             *)
               # The account's submissions of the day before this run was started, and this one, each counted once.
               # Later ones do not change what this one is told, and a reopened one is held to the day of its reopening.
-              gh api --method GET --paginate "repos/$GITHUB_REPOSITORY/issues" -f state=all -f creator="$account" -f since="$since" -f per_page=100 \
+              gh api --method GET --paginate "repos/$GITHUB_REPOSITORY/issues" -f state=all -f creator="$account" -f labels=submission -f since="$since" -f per_page=100 \
                 --jq ".[] | select((.pull_request | not) and (((.created_at >= \"$since\") and (.created_at <= \"$until\")) or (.number == $NUMBER))) | .number" > "$RUNNER_TEMP/numbers.txt"
               sort --unique "$RUNNER_TEMP/numbers.txt" | wc -l | tr -d ' ' > "$RUNNER_TEMP/open.txt"
               ;;
@@ -255,7 +257,8 @@ jobs:
   fault:
     needs: [read, record]
     # When the reading failed and the record was still written, the answer job has told the submitter already.
-    if: failure() && needs.record.result != 'success'
+    # A reading that ran into its time limit counts as cancelled, and it is answered here too.
+    if: always() && needs.record.result != 'success' && (needs.read.result == 'failure' || needs.read.result == 'cancelled' || needs.record.result == 'failure')
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:

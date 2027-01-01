@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       key:
-        description: "The key of the listing to withdraw, such as oc-bf000088"
+        description: "The key of the listing to withdraw: 'oc-' and eight characters"
         required: true
         type: string
       reason:

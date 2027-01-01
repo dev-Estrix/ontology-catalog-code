@@ -85,9 +85,21 @@ class WorkflowCommands(unittest.TestCase):
     def test_a_failed_reading_that_was_still_recorded_is_answered_once(self):
         text = workflow("intake")
         fault = text[text.index("\n  fault:\n"):]
-        self.assertIn("    if: failure() && needs.record.result != 'success'\n", fault)
+        self.assertIn("    if: always() && needs.record.result != 'success' && (needs.read.result == 'failure' || "
+                      "needs.read.result == 'cancelled' || needs.record.result == 'failure')\n", fault)
         answer = text[text.index("\n  answer:\n"):text.index("\n  fault:\n")]
         self.assertIn("    if: always() && needs.record.result == 'success'\n", answer)
+
+    def test_only_a_page_that_the_form_opened_is_taken_up_and_counted(self):
+        text = workflow("intake")
+        read = text[text.index("\n  read:\n"):text.index("\n  record:\n")]
+        self.assertIn("    if: github.event_name == 'workflow_dispatch' || "
+                      "contains(github.event.issue.labels.*.name, 'submission')\n", read)
+        record = text[text.index("\n  record:\n"):text.index("\n  publish:\n")]
+        self.assertIn("    if: always() && needs.read.result != 'cancelled' && needs.read.result != 'skipped'\n", record)
+        self.assertEqual(text.count("-f labels=submission -f since="), 2)
+        form = (WORKFLOWS.parent / "ISSUE_TEMPLATE" / "add-an-ontology.yml").read_text(encoding="utf-8")
+        self.assertIn('labels: ["submission"]', form)
 
     def test_withdraw(self):
         from ontology_catalog.register import WITHDRAWAL_REASONS
