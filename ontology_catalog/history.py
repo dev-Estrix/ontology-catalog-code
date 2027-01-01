@@ -25,7 +25,7 @@ def _main_file(latest, events):
     return None, None
 
 
-def _was_read(listed, events):
+def was_read(listed, events):
     """A line keeps the judgement of its day. A later rule can judge the stored reading in another way."""
     line = next((e for e in reversed(events) if e["reading_sha256"] == digest(listed)), None)
     return line["read"] if line else successful(listed, listed["ontology_iri"])
@@ -67,7 +67,7 @@ def compare(listed, last_successful, latest, events=()):
     def addresses(documents):
         return sorted((d["asked"], d["answered"]) for d in documents)
 
-    if not _was_read(listed, events):
+    if not was_read(listed, events):
         # An import that did not arrive for the listed reading has not changed by arriving now.
         arrived = {d["asked"]: d["sha256"] for d in after[1:]}
         if any(d["sha256"] and arrived.get(d["asked"], d["sha256"]) != d["sha256"] for d in before[1:]):

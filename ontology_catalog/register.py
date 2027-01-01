@@ -138,13 +138,18 @@ def current(row, data):
     require(listed and listed["received"])
     require(packed(observed["listed"]) == packed(row["listed"]))
     require(row["decision"]["reading"] == listed["reading_sha256"])
-    # The last successful reading is the newest that was read and named the listed ontology. An earlier program
-    # held a name written another way for another ontology, and what it recorded stays valid.
-    last, known = observed["last_successful"], history.named(observed["listed"], observed["last_successful"])
-    read = [e for e in reversed(events)
-            if e["read"] and (not known or same_ontology(e["ontology_iri"], known["ontology_iri"]))]
-    exact = [e for e in read if e["ontology_iri"] == listed["ontology_iri"]]
-    require(digest(last) in [e["reading_sha256"] for e in read[:1] + exact[:1]] if last else not read)
+    # The decision left a last successful reading, or none. Each later check that read all the files and found the
+    # same name took its place. A stricter rule once held a name written another way for another ontology.
+    last, left = observed["last_successful"], row["last_successful"]
+    known = history.named(observed["listed"], last)
+    later = [e for e in reversed(events) if e["ordinal"] > listed["ordinal"] and e["read"]
+             and (not known or same_ontology(e["ontology_iri"], known["ontology_iri"]))]
+    exact = [e for e in later if e["ontology_iri"] == listed["ontology_iri"]]
+    allowed = [e["reading_sha256"] for e in later[:1] + exact[:1]]
+    if not later or left and not exact:
+        allowed.append(digest(left))
+    require(digest(last) in allowed)
+    require(not last or any(e["read"] and e["reading_sha256"] == digest(last) for e in events))
     require(observed["listed"]["checked_at"] <= observed["latest"]["checked_at"])
     result = dict(row, **observed, history=events)
     result.setdefault("status", "listed")
@@ -362,11 +367,10 @@ def approve(n, address, records, data, answer, marker, *, decided_at=None, said=
                "The catalog has not settled yet which address it would check. The next check settles it.")
         return finish(f"{why} {'The listing keeps its reading.' if key else 'Nothing is listed yet.'} "
                       "See the submission page.")
-    last = row["last_successful"]
-    if (key and last and not row["history"][-1]["read"]
-            and last["documents"][0]["sha256"] == row["latest"]["documents"][0]["sha256"]):
-        # An import that is away for a day must not take the place of what an earlier check read.
-        return finish("The latest check read less of the same main file than an earlier one. The listing keeps its "
+    if (key and history.was_read(row["listed"], row["history"]) and not row["history"][-1]["read"]
+            and row["listed"]["documents"][0]["sha256"] == row["latest"]["documents"][0]["sha256"]):
+        # An import that is away for a day must not make the listing show less of the same file.
+        return finish("The latest check read less of the same main file than the listed reading. The listing keeps its "
                       "reading. Its page shows what the latest check found.")
     try:
         # A new decision rests on a reading that the present program would accept.

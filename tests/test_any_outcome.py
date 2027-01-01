@@ -11,6 +11,7 @@ from tests import practice, test_earlier_address, test_jobs
 from tests.practice import LEAF, ORIGIN, ROOT, Practice, turtle
 
 BROKEN = b'<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description>'
+NAMELESS = b"@prefix owl: <http://www.w3.org/2002/07/owl#> .\n<#Oak> a owl:Class .\n"
 PAGE = b"<!DOCTYPE html><html><body>Welcome</body></html>"
 OTHER = ORIGIN + "/other"
 
@@ -175,11 +176,10 @@ class Courses(TestCase):
         self.assertEqual(self.told(key), ("read-since-listing", True, "latest"))
 
     def test_a_file_that_states_its_first_name_keeps_its_listing(self):
-        nameless = b"@prefix owl: <http://www.w3.org/2002/07/owl#> .\n<#Oak> a owl:Class .\n"
         for n, imports in ((1, []), (2, [ORIGIN + "/gone"])):
             address = f"{ORIGIN}/{n}"
             with self.subTest(imports=imports):
-                self.source.routes = {address: (200, nameless)}
+                self.source.routes = {address: (200, NAMELESS)}
                 self.submit(n, address)
                 key = self.approve(n, address)
                 self.source.routes[address] = 200, turtle(address + "#", imports)
@@ -190,10 +190,39 @@ class Courses(TestCase):
                 self.assertEqual(row["listed"]["ontology_iri"], address + "#")
                 self.assertEqual(row["last_successful"], None if imports else row["latest"])
                 self.assertEqual(row["change"], "main-unchanged" if imports else "unchanged")
-                self.source.routes[address] = 200, nameless
+                self.source.routes[address] = 200, NAMELESS
                 self.submit(None, only=key)
                 self.assertEqual(self.row(key)["change"], "identity-missing")
                 self.assertIsNone(self.approve(n, address))
+
+    def test_a_first_name_can_be_chosen_while_an_import_is_away(self):
+        self.source.routes = {ROOT: (200, NAMELESS), LEAF: (200, turtle(LEAF))}
+        self.submit()
+        key = self.approve()
+        self.source.routes[ROOT] = 200, turtle(ROOT, [LEAF])
+        self.submit(None)
+        leaf = self.source.routes.pop(LEAF)
+        self.submit(None)
+        self.assertEqual([event["read"] for event in self.row(key)["history"]], [True, True, False])
+        self.assertEqual(self.approve(), key)
+        row = self.row(key)
+        self.assertEqual((row["listed"]["ontology_iri"], row["last_successful"]), (ROOT, None))
+        self.source.routes[LEAF] = leaf
+        self.submit(None)
+        self.assertEqual(self.told(key), ("read-since-listing", True, "latest"))
+
+    def test_a_new_version_can_be_chosen_after_its_import_went_away(self):
+        self.submit()
+        key = self.approve()
+        self.source.routes[ROOT] = 200, turtle(ROOT, [LEAF], version=ROOT + "/v2")
+        self.submit(None)
+        whole = self.row(key)["latest"]
+        del self.source.routes[LEAF]
+        self.submit(None)
+        self.assertEqual(self.approve(), key)
+        row = self.row(key)
+        self.assertEqual(row["listed"]["version_iri"], ROOT + "/v2")
+        self.assertEqual((row["listed"], row["last_successful"]), (row["latest"], whole))
 
     def test_an_outage_does_not_replace_a_fuller_reading(self):
         self.submit()
