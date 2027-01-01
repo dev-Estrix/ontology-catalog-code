@@ -119,8 +119,11 @@ def run(args, transport):
         return 0, approve(args.number, form(args.body_file), args.records, args.data, args.comment, args.listed,
                           decided_at=args.decided_at)
     if args.command == "accept":
-        from .accept import accept
-        return 0, accept(args)
+        from .accept import CheckBatchTooOld, accept
+        try:
+            return 0, accept(args)
+        except CheckBatchTooOld:
+            return 1, {"error": "check-batch-too-old", "action": "Start a new Check run."}
     if args.command == "read":
         from .process import read
         return 0, read(args.work, args.robot)

@@ -68,8 +68,9 @@ class PreviewTests(TestCase):
                         self.assertIn(f'href="#check-{event["imports_as_in"]}"', record)
                     for doc in event.get("imports", []):
                         self.assertIn(doc["asked"], record)
-                        self.assertIn(doc["version_iri"] or "None declared", record)
-                        self.assertIn(doc["sha256"] or "No complete file received", record)
+                        absent = "None recorded" if doc["header_read"] else "Unknown. No header reading."
+                        self.assertIn(doc["version_iri"] or absent, record)
+                        self.assertIn(doc["sha256"] or "No complete file confirmed", record)
                 records.append(detail)
             matching, changed, stopped, recovered = records
             self.assertEqual(matching["change"], "unchanged")

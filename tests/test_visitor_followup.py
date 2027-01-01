@@ -25,6 +25,7 @@ def event(check, n):
     doc = check["documents"][0]
     stop = check["stop"] or {}
     return dict(ordinal=n, checked_at=check["checked_at"], outcome=check["outcome"],
+                ontology_iri=check["ontology_iri"],
                 root_sha256=doc["sha256"], received=bool(doc["sha256"]), status=doc["status"],
                 read=check["outcome"] == "complete", imported=False, code=stop.get("code"),
                 reason=stop.get("cause"), fingerprint=check["fingerprint"], reading_sha256=str(n) * 64)
@@ -88,6 +89,57 @@ class VisitorFollowup(unittest.TestCase):
         self.assertNotIn("submitter", page)
         self.assertNotIn("entered wrongly", page)
 
+    def test_one_missing_file_cannot_clear_pending_review(self):
+        for change in ("root", "imports", "address", "unchanged"):
+            with self.subTest(change=change):
+                sequence(self.item, self.first, self.good, self.stop)
+                self.item["change"] = change
+                if change == "unchanged":
+                    self.item["history"][-2]["ontology_iri"] = self.address + "/other"
+                for render in (pages.submission, pages.listing, lambda r: pages.home([r])):
+                    self.assertNotIn("nobody needs to act", text(render(self.item)))
+        sequence(self.item, self.first, self.good, self.stop)
+        self.assertIn("if the next check also finds no file", text(pages.listing(self.item)))
+        self.stop["documents"].append(dict(asked=self.address + "/leaf", depth=1,
+                                           stop=stops.explain("timed-out", imported=True)))
+        self.assertNotIn("nobody needs to act", text(pages.listing(self.item)))
+
+    def test_iri_transfer_stops_always_identify_the_separate_request(self):
+        for code in ("connect-failed", "tls-failed", "timed-out", "redirect-limit", "retry-later",
+                     "too-many-requests", "host-not-found", "body-cut"):
+            with self.subTest(code=code):
+                other = missing(self.address, status=None)
+                doc = other["documents"][0]
+                details = {"reason": "lookup-failed"} if code == "host-not-found" else {}
+                doc["detail"] = details
+                doc["stop"] = other["stop"] = stops.explain(code, detail=details)
+                item = register.pending(12, "https://example.org/input", self.first, other)
+                page = text(pages.submission(item))
+                self.assertIn("file at the ontology iri", page)
+                self.assertNotIn("publisher can say whether", page)
+                if code == "host-not-found":
+                    self.assertIn("lookup failed", page)
+                    self.assertIn("repeat the check later", page)
+
+    def test_unlisted_parser_and_catalog_stops_explain_retry(self):
+        for code in ("parse-failed", "empty-body", "catalog-error", "header-time", "axiom-time"):
+            with self.subTest(code=code):
+                latest = dict(self.first, stop=stops.explain(code), outcome="refused")
+                if code == "catalog-error":
+                    latest.update(documents=[], outcome="error")
+                item = register.pending(12, self.address, latest)
+                for answer in (text(pages.submission(item)), pages.issue_stop(item)):
+                    self.assertIn("does not automatically retry", answer)
+                    self.assertIn("close and reopen", answer)
+
+    def test_an_eligible_limitation_is_reviewable_without_another_attempt(self):
+        limited = dict(self.first, outcome="incomplete", stop=stops.explain("axiom-guessed"),
+                       owl=dict(root_alone=True, with_imports=True))
+        item = register.pending(12, self.address, limited)
+        answer = pages.issue_stop(item)
+        self.assertIn("curator", answer)
+        self.assertNotIn("close and reopen", answer)
+
     def test_separate_iri_check_names_its_own_address_in_summary_and_evidence(self):
         source = "https://example.org/trees.ttl"
         first = deepcopy(self.first)
@@ -116,7 +168,11 @@ class VisitorFollowup(unittest.TestCase):
                 self.assertNotIn("examining the submitted file", page)
                 self.assertNotIn("submitted address contains a query", page)
                 self.assertNotIn("submit the direct address", page)
-                self.assertEqual(page.count("check whether the ontology iri"), 2 if other["documents"] else 1)
+                owner = "the ontology's publisher can say whether"
+                count = 2 if other["documents"] else 1
+                self.assertEqual(page.count(owner), 0 if status == 503 else count)
+                if status == 503:
+                    self.assertEqual(page.count("the publisher can check the server"), count)
                 if code == "web-page":
                     self.assertEqual(page.count("examining the file at the ontology iri"), 2)
                     self.assertIn("submit the direct address", text(pages.submission(
@@ -139,7 +195,7 @@ class VisitorFollowup(unittest.TestCase):
         item = register.pending(12, "https://example.org/input", self.first, other)
         page = text(pages.submission(item))
         self.assertIn("examining an imported file", page)
-        self.assertNotIn("check whether the ontology iri", page)
+        self.assertNotIn("the ontology's publisher can say whether", page)
 
     def test_what_the_http_codes_mean(self):
         for status, meaning in ((404, "not found"), (503, "unavailable")):
@@ -255,8 +311,9 @@ class VisitorFollowup(unittest.TestCase):
             cut["documents"][0]["stop"] = cut["stop"] = stops.explain(code)
             sequence(self.item, self.first, cut)
             page = text(pages.listing(self.item))
-            self.assertIn("no complete file received", page)
-            self.assertIn("no complete file to compare", page)
+            self.assertIn("no complete file confirmed", page)
+            self.assertIn("could not compare the files", page)
+            self.assertNotIn("no complete file received", page)
             self.assertNotIn("received no file,", page)
 
     def test_recovery_and_ordinary_match_name_the_next_action(self):
@@ -305,7 +362,9 @@ class VisitorFollowup(unittest.TestCase):
                 self.assertIn(marker, page)
             self.assertRegex(page, r"(first|earliest).{0,125}2026-01-03")
             self.assertNotIn("released on", page)
-            self.assertIn("this listing's checks first recorded this copy", page)
+            self.assertIn("the listed copy had version iri " + address + "/v1", page)
+            self.assertIn("the check on 2026-01-05 10:00:00 utc recorded version iri " + address + "/v2", page)
+            self.assertIn("this listing's checks first recorded the changed file's bytes on 2026-01-03", page)
             self.assertNotIn("the catalog first saw", page)
 
         # A different set between the two observed versions could already have
@@ -314,7 +373,7 @@ class VisitorFollowup(unittest.TestCase):
         sequence(self.item, self.first, between, self.good, repeated)
         page = text(pages.listing(self.item))
         self.assertIn("earliest recorded match for this set of files was on 2026-01-03", page)
-        self.assertNotIn("first recorded this copy", page)
+        self.assertNotIn("first recorded the changed file's bytes", page)
 
     def test_each_failed_import_link_on_the_front_page_leads_to_its_listing(self):
         latest = deepcopy(self.good)

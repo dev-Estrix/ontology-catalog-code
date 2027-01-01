@@ -203,6 +203,118 @@ class Jobs(TestCase):
         self.assertEqual(catalog.submissions(self.data)[2]["duplicate_of"], 1)
         self.assertEqual(len(register.active(self.records, self.data)), 1)
 
+    def test_a_web_page_at_the_identifier_is_visible_on_all_three_surfaces(self):
+        self.source.routes[ROOT] = 200, turtle(LEAF)
+        self.source.routes[LEAF] = 200, b"<!doctype html><html><title>Leaf</title></html>"
+        self.submit()
+        self.assertEqual(self.source.asked, [ROOT, LEAF])
+        key = self.approve()
+        self.assertTrue(key)
+        self.source.asked.clear()
+        self.submit(None)
+        self.assertEqual(self.source.asked, [ROOT])
+        site = self.site("web")
+        for path in ("index.html", "submissions/1/index.html", f"ontologies/{key}/index.html"):
+            page = (site / path).read_text()
+            self.assertIn("read the file at the submitted address and any imports", page)
+            self.assertIn("file at the submitted address matched the listed reading", page)
+            self.assertIn("identifier returned a web page", page)
+            self.assertNotIn("Nobody needs to act", page)
+            if path != "index.html":
+                self.assertIn("there was no second copy to compare", page)
+                self.assertIn("publisher can say whether", page)
+                self.assertIn("not by itself an error", page)
+                self.assertNotIn("different bytes", page)
+                self.assertNotIn("Earlier reading at the submitted address", page)
+        api = load(site / "api/v1/submissions/1.json")
+        self.assertEqual(api["alternate"]["stop"]["code"], "web-page")
+        self.assertEqual(api["listed_address"], ROOT)
+        self.assertEqual(api["latest"]["outcome"], "complete")
+
+    def test_a_paused_import_cannot_hide_a_new_reading_at_the_iri(self):
+        self.source.routes[ROOT] = 200, turtle(LEAF)
+        self.submit()
+        self.source.routes[ROOT] = 200, turtle(LEAF, [ORIGIN + "/dependency"])
+        self.source.routes[LEAF] = 200, turtle(LEAF, version=LEAF + "/new")
+        fetch = self.source.fetch
+
+        def paused(address, **kwargs):
+            if not address.endswith("/dependency"):
+                return fetch(address, **kwargs)
+            now = reading.utc_now()
+            return dict(asked=address, started=now, finished=now, hops=[], answered=None,
+                        status=None, media_type=None, etag=None, last_modified=None,
+                        bytes=None, sha256=None, outcome="stopped",
+                        stop={"stage": "lookup", "code": "retry-later", "detail": {}})
+
+        with patch.dict(os.environ, GITHUB_EVENT_NAME="workflow_dispatch"), \
+                patch.object(self.source, "fetch", side_effect=paused):
+            self.assertNotIn("refused", self.submit())
+        current = catalog.submissions(self.data)[1]
+        self.assertEqual(current["submitted"]["stop"]["code"], "retry-later")
+        self.assertEqual(current["latest"], current["alternate"])
+        self.assertEqual(current["latest"]["version_iri"], LEAF + "/new")
+        self.assertTrue(self.approve())
+
+    def test_a_failure_at_the_iri_does_not_switch_an_existing_choice(self):
+        self.source.routes[ROOT] = 200, turtle(LEAF)
+        self.submit()
+        before = catalog.submissions(self.data)[1]
+        self.source.routes[ROOT] = 200, (turtle(LEAF, version=LEAF + "/second") +
+                                       f'<{LEAF}> <http://purl.org/dc/terms/title> "Newly proposed title" .'.encode())
+        response = self.source.routes[LEAF]
+        self.source.routes[LEAF] = 503, b""
+        with patch.dict(os.environ, GITHUB_EVENT_NAME="workflow_dispatch"):
+            self.assertNotIn("refused", self.submit())
+        saved = catalog.submissions(self.data)[1]
+        self.assertEqual(saved["listed_address"], LEAF)
+        for field in ("submitted", "alternate"):
+            self.assertEqual(saved[field], before[field])
+        self.assertEqual(saved["latest"]["documents"][0]["status"], 503)
+        self.assertEqual(saved["retry_submitted"]["version_iri"], LEAF + "/second")
+        self.assertEqual(saved["retry_submitted"]["title"], "Newly proposed title")
+        self.assertIn("previously chosen ontology IRI", self.reply.read_text())
+        self.assertIsNone(self.approve())
+        site = self.site("retained")
+        for path in ("api/v1/submissions/1.json", "submissions/1/index.html"):
+            content = (site / path).read_text()
+            self.assertIn(LEAF + "/second", content)
+            self.assertNotIn("Newly proposed title", content)
+        self.source.routes[LEAF] = response
+        with patch.dict(os.environ, GITHUB_EVENT_NAME="workflow_dispatch"):
+            self.submit()
+        self.assertNotIn("retry_submitted", catalog.submissions(self.data)[1])
+        self.assertTrue(self.approve())
+
+    def test_empty_main_keeps_previous_pair_and_changed_iri_does_not_reuse_it(self):
+        self.source.routes[ROOT] = 200, turtle(LEAF)
+        self.submit()
+        before = catalog.submissions(self.data)[1]
+        self.source.routes[ROOT] = 200, b""
+        with patch.dict(os.environ, GITHUB_EVENT_NAME="workflow_dispatch"):
+            self.submit()
+            after = catalog.submissions(self.data)[1]
+            self.assertEqual(after["latest"]["stop"]["code"], "empty-body")
+            self.assertEqual(after["alternate"], before["alternate"])
+            self.assertIsNone(self.approve())
+            self.source.routes[ROOT] = 200, turtle(ORIGIN + "/new")
+            self.submit()
+        new = catalog.submissions(self.data)[1]
+        self.assertEqual(new["listed_address"], ROOT)
+        self.assertNotIn("retry_submitted", new)
+        self.assertEqual(new["latest"]["ontology_iri"], ORIGIN + "/new")
+
+    def test_first_check_and_new_form_instructions(self):
+        self.source.routes[ROOT] = 200, b"<html><title>Directory</title></html>"
+        self.submit()
+        page = (self.site("first-form") / "submissions/1/index.html").read_text()
+        self.assertIn("first check of this submission", page)
+        self.assertNotIn("Intake · Not listed", page)
+        for content in (page, self.reply.read_text()):
+            self.assertIn("new form", content)
+            self.assertIn("same address", content)
+            self.assertIn("close and reopen", content)
+
     def test_skip_other_issue_and_cap_then_retry(self):
         self.submit(address=None)
         self.assertEqual(self.reply.read_bytes(), b"")
@@ -482,6 +594,87 @@ class Jobs(TestCase):
             self.assertEqual(report["skipped"], {"1": "submission-changed"})
             self.assertEqual(report["results_excluded_from_waits"], 1)
             self.assertEqual(catalog.submissions(self.data), saved)
+
+    def test_late_intake_or_replayed_record_job_keeps_the_good_reading(self):
+        with patch.dict(os.environ, GITHUB_EVENT_NAME="issues"):
+            self.submit()
+            replay = self.accept
+            saved = catalog.submissions(self.data)
+            checked = datetime.fromisoformat(saved[1]["latest"]["checked_at"])
+            start = checked + timedelta(days=1)
+            stamp = start.strftime("%Y-%m-%dT%H:%M:%SZ")
+            with patch.object(jobs, "utc_now", return_value=stamp), \
+                    patch.object(process, "utc_now", return_value=stamp), \
+                    patch.object(reading, "utc_now", return_value=stamp), \
+                    patch("tests.practice.utc_now", return_value=stamp):
+                self.prepare()
+            later = (start + timedelta(minutes=60, seconds=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
+            for command in (self.accept, replay):
+                with self.subTest(command=command), patch.object(jobs, "utc_now", return_value=later), \
+                        patch("ontology_catalog.accept.utc_now", return_value=later), \
+                        patch("ontology_catalog.accept._result", side_effect=AssertionError("stale result")):
+                    report = self.command(*command)
+                    self.assertEqual(report, dict(checked=0, not_checked=1, skipped={"1": "result-too-old"},
+                                                  results_excluded_from_waits=1))
+                    self.assertEqual(catalog.submissions(self.data), saved)
+                    self.assertIn("request a new check", command[-1].read_text())
+            self.assertTrue(self.approve())
+
+    def test_late_daily_batch_fails_with_a_fresh_start_instruction_and_no_writes(self):
+        self.submit()
+        self.approve()
+        self.submit(None)
+        self.prepare(None)
+        start = datetime.fromisoformat(load(self.out / "summary.json")["started"])
+        limit = start + timedelta(minutes=190)
+        late = (limit + timedelta(seconds=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        previous = register.active(self.records, self.data)
+        note = (self.data / "runs/latest.json").read_bytes()
+        for _ in range(2):
+            out = StringIO()
+            with patch("ontology_catalog.accept.utc_now", return_value=late), redirect_stdout(out):
+                self.assertEqual(main(list(map(str, self.accept))), 1)
+            self.assertEqual(json.loads(out.getvalue()), {
+                "error": "check-batch-too-old", "action": "Start a new Check run."})
+            self.assertEqual(register.active(self.records, self.data), previous)
+            self.assertEqual((self.data / "runs/latest.json").read_bytes(), note)
+        with patch("ontology_catalog.accept.utc_now", return_value=limit.strftime("%Y-%m-%dT%H:%M:%SZ")):
+            self.assertEqual(self.command(*self.accept)["checked"], 1)
+
+    def test_issue_skip_must_match_a_recent_pause_at_the_start(self):
+        with patch.dict(os.environ, GITHUB_EVENT_NAME="issues"):
+            for n, offset, age, allowed in ((1, -1, 60, True), (2, 0, 1, False), (3, -1, 3601, False)):
+                with self.subTest(offset=offset, age=age):
+                    self.submit(n)
+                    saved = catalog.submissions(self.data)[n]
+                    checked = datetime.fromisoformat(saved["latest"]["checked_at"])
+                    start = checked + timedelta(hours=6, seconds=offset)
+                    stamp = start.strftime("%Y-%m-%dT%H:%M:%SZ")
+                    with patch.object(jobs, "utc_now", return_value=stamp), \
+                            patch.object(process, "utc_now", return_value=stamp):
+                        self.prepare(n)
+                    if offset == 0:
+                        path = self.out / "summary.json"
+                        summary = load(path)
+                        self.assertTrue(summary["binding"]["requested"])
+                        summary["binding"]["requested"] = False
+                        save(path, summary)
+                        (self.out / "result-0.json").unlink()
+                    now = (start + timedelta(seconds=age)).strftime("%Y-%m-%dT%H:%M:%SZ")
+                    with patch.object(jobs, "utc_now", return_value=now), \
+                            patch.object(reading, "utc_now", return_value=now), \
+                            patch("ontology_catalog.accept.utc_now", return_value=now):
+                        report = self.command(*self.accept)
+                        row = catalog.submissions(self.data)[n]
+                        if allowed:
+                            self.assertEqual(report, {"checked": 0, "not_checked": 0})
+                            self.assertEqual(row, saved)
+                            self.assertIn("reopen this issue now", self.reply.read_text())
+                        else:
+                            self.assertEqual(report, {"checked": 1, "not_checked": 0, "missing": 1})
+                            self.assertEqual(row["latest"]["stop"]["code"], "catalog-error")
+                            self.assertEqual(row["latest"]["checked_at"], now)
+                            self.assertEqual(self.submit(n)["checked"], 0)
 
     def test_wait_in_a_discarded_result_only_counts_in_the_log(self):
         from ontology_catalog import waits

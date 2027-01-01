@@ -199,6 +199,10 @@ def about():
             "When a submission has no listing, key and listed are null. See latest for the result of the check.",
             "Before listing, listed_address is a candidate address. Even a complete check leaves last_successful "
             "null until a curator lists the submission.",
+            "If retry_submitted is present, it holds the new reading at the entered address. "
+            "The check at the previously chosen ontology IRI stopped. See latest for that stop. "
+            "The earlier pair stays in submitted and alternate and cannot authorize listing.",
+            "When present, first_checked_at gives the time of the first recorded submission check.",
             "Each full reading records the files it checked in documents. For an import, look there for its own "
             "version_iri and sha256.",
             "In a history event, imports lists the recorded imports. An empty list means that no import request was "
@@ -207,9 +211,12 @@ def about():
             "history, whose imports list applies to this event too. Older events lack both fields and cannot "
             "establish which imports were checked.",
             "For each import, asked records the address and query_omitted flags a removed query. "
-            "A null sha256 means no complete file arrived. A null version_iri means no version IRI was found "
-            "if header_read is true. Otherwise the version is unknown.",
-            "In a history, the reason is the present explanation of the code, and event_sha256 does not cover it.",
+            "A null sha256 means the catalog did not confirm that the whole file arrived. "
+            "If header_read is false, the version is unknown. If true, a null version_iri means the reader "
+            "recorded no version IRI. It may have skipped a header that declares one.",
+            "In history, reason gives the current explanation of the stop code. The digest event_sha256 covers "
+            "all stored fields except itself. Only the earliest events stored a reason, even when it was null. "
+            "The API replaces that value, so the API alone may not suffice to verify those digests.",
             "The listed reading supplies formats, distributions, imports and available axiom counts as read.",
             "An absent count gives no evidence that the count is zero.",
             "An absent import load result gives no evidence that the import loaded.",

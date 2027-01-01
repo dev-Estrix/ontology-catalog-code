@@ -7,7 +7,7 @@ import re
 from .catalog import number, submissions
 from . import history, keys, waits
 from .disclosure import check_runner, protect
-from .evidence import MAX_RESULT, fault, load, packed, require, utc, validate
+from .evidence import MAX_RESULT, fault, load, packed, require, successful, utc, validate
 from .files import comment, save
 from .jobs import address_stop, binding, check_plan, plan, secondary
 from .reading import target, utc_now
@@ -17,6 +17,22 @@ from .process import _stopped
 from .stops import place
 
 _COUNT = re.compile(r"result-(0|[1-9][0-9]{0,5})\.json")
+
+
+class CheckBatchTooOld(ValueError):
+    """A new Check run is needed. Repeating the record job cannot refresh this batch."""
+
+
+def _could_have_skipped(previous, start, form_changed):
+    if not previous or not previous["address"]:
+        return False
+    if os.getenv("GITHUB_EVENT_NAME") == "workflow_dispatch":
+        # Manual jobs take fresh copies of both the form and the account count.
+        return form_changed
+    # An issue job cannot establish that no check was due by its own account
+    # of the form or count. Verify the pause against the saved reading.
+    checked = datetime.fromisoformat(utc(previous["latest"]["checked_at"]))
+    return checked <= datetime.fromisoformat(start) < checked + timedelta(hours=6)
 
 
 def _checked(value, address, start):
@@ -75,7 +91,8 @@ def _package(args):
     submitted_count = getattr(args, "open_by_account", 0)
     require(submitted_count >= 0)
     if args.kind == "check":
-        require(age <= timedelta(minutes=190))
+        if age > timedelta(minutes=190):
+            raise CheckBatchTooOld
         expected = check_plan(args.records, args.data, args.only, allow_missing=True)
     else:
         expected = plan(args, over=submitted_count > 25)
@@ -102,21 +119,25 @@ def _package(args):
             planned = [None] if sent["requested"] else []
             form_changed = sent["form"] != wanted["form"]
             row_changed = sent["before"] != wanted["before"]
+            late = age > timedelta(minutes=60)
             if not wanted["requested"]:
                 if row_changed or sent["requested"] or form_changed:
                     changed[str(expected["number"])] = "submission-changed"
+            elif late and sent["requested"] and expected["number"] in submissions(args.data):
+                # The record job may be delayed or repeated after a successful
+                # write. An expired result says nothing about the saved reading.
+                changed[str(expected["number"])] = "result-too-old"
             elif row_changed and os.getenv("GITHUB_EVENT_NAME") == "workflow_dispatch":
                 # Manual checks bypass the wait and can legitimately race.
                 changed[str(expected["number"])] = "submission-changed"
-            elif not sent["requested"] and not row_changed:
-                # The cooldown, count or form changed. No request was made.
+            elif not sent["requested"] and not row_changed and not late:
                 previous = submissions(args.data).get(expected["number"])
-                if previous and previous["address"]:
+                if _could_have_skipped(previous, start, form_changed):
                     expected.update(skip="retry-now", items=[])
             else:
                 # For an issue event a concurrent check of this address
                 # would already be blocking a retry in the writer's plan.
-                discard = row_changed or form_changed or age > timedelta(minutes=60)
+                discard = row_changed or form_changed or late
     indices = set()
     for path in folder.iterdir():
         if path.name == "summary.json":
@@ -177,6 +198,39 @@ def _link(n):
     return f"{base}/{route}" if base else route
 
 
+def _missing_main(check):
+    """An import stop alone says nothing about receipt of the main file."""
+    docs = check["documents"]
+    return (check["outcome"] == "error" or not docs or not docs[0].get("sha256")
+            or (docs[0].get("stop") or {}).get("code") in ("web-page", "empty-body"))
+
+
+def _pending_attempt(number, address, first, alternate, previous):
+    row = pending(number, address, first, alternate)
+    if not previous:
+        row["first_checked_at"] = first["checked_at"]
+        return row
+    if not address or previous["address"] != address:
+        return row
+    require(not previous["key"] and not previous.get("duplicate_of"))
+    if _missing_main(first):
+        # A failed retry must not authorize listing either older reading.
+        kept = dict(previous, latest=first)
+        kept.pop("retry_submitted", None)
+        return kept
+    iri = first["ontology_iri"]
+    earlier = previous.get("alternate")
+    if (alternate and _missing_main(alternate) and earlier and iri
+            and iri == previous["listed_address"] == previous["submitted"]["ontology_iri"]
+            and successful(earlier, iri)):
+        # Preserve the earlier pair without silently switching the candidate
+        # address. Save both new results. The failed one controls approval.
+        return dict(previous, retry_submitted=first, latest=alternate)
+    if "first_checked_at" in previous:
+        row["first_checked_at"] = previous["first_checked_at"]
+    return row
+
+
 def _intake(args, expected, results):
     n = expected["number"]
     skip = expected["skip"]
@@ -188,6 +242,8 @@ def _intake(args, expected, results):
             message += " Close and reopen this issue now to check again."
         if skip == "open-limit":
             message += " Please wait until you have no more than 25 submissions in the last 24 hours."
+            if not expected["retry_at"]:
+                message += " Then close and reopen this issue."
         if expected["retry_at"]:
             message += (" We can check this issue once every six hours."
                         f" Close and reopen this issue at or after {expected['retry_at']}.")
@@ -202,17 +258,7 @@ def _intake(args, expected, results):
         return f"{state}. [Open submission #{skip}]({_link(skip)})."
     require(len(results) == 1)
     item, first, alternate = results[0]
-    row = pending(n, item["address"], first, alternate)
-    code = (first["stop"] or {}).get("code")
-    no_file = first["documents"] and (not first["documents"][0].get("sha256")
-                                      or (code == "web-page" and not first["syntax"]))
-    if item["address"] and (first["outcome"] == "error" or code == "retry-later" or no_file):
-        previous = submissions(args.data).get(n)
-        if previous and previous["address"] == item["address"]:
-            require(not previous["key"] and not previous.get("duplicate_of"))
-            # Keep the earlier pair through a catalog fault, pause or failed transfer.
-            # The latest attempt alone controls eligibility and retry time.
-            row = dict(previous, latest=first)
+    row = _pending_attempt(n, item["address"], first, alternate, submissions(args.data).get(n))
     save(args.data / "submissions" / f"{n}.json", row)
     latest = row["latest"]
     result = _outcome(latest)
@@ -239,8 +285,12 @@ def accept(args):
             n = expected["number"]
             other = expected["skip"]
             ref = other if type(other) is int else n
-            comment(args.comment, "The submission changed during the check. No reading was replaced. "
-                                  f"[Open submission #{ref}]({_link(ref)}).")
+            if changed[str(n)] == "result-too-old":
+                message = ("The check result was too old to record. We kept the previous record. "
+                           "Close and reopen this issue to request a new check.")
+            else:
+                message = "The submission changed during the check. No reading was replaced."
+            comment(args.comment, f"{message} [Open submission #{ref}]({_link(ref)}).")
         else:
             comment(args.comment, _intake(args, expected, results))
     else:

@@ -121,13 +121,16 @@ def _outcome(reading):
                 reading.get("code") == "status-not-200" and not reading.get("root_sha256")):
             code = reading.get("code") if "code" in reading else (reading.get("stop") or {}).get("code")
             if code in ("body-cut", "too-large", "answer-not-read"):
-                return "No complete file received"
+                return "No complete file confirmed"
             return "No file received"
     return OUTCOMES[reading["outcome"]]
 
 
-def _explanation(reading):
+def _explanation(reading, row=None):
     if reading and reading["outcome"] == "complete":
+        if row and _separate_stop(row):
+            return ("<p>The catalog read the file at the submitted address and any imports. "
+                    "This says nothing about the ontology’s quality or consistency.</p>")
         return f'<p>{COMPLETE}</p>'
     return ""
 
@@ -146,7 +149,8 @@ def _listed_note(row):
 def _simulation(row):
     if row.get("simulated"):
         return ('<p class="notice">The ontology files, addresses, dates and check scenarios are invented. '
-                'The header reader ran on the example files. The axiom reports are simulated.</p>')
+                'The header reader ran on the example files. The axiom reports are simulated. '
+                '“Complete as read” describes the simulated result in this preview.</p>')
     if row.get("practice"):
         return '<p class="notice">This practice submission is excluded from the catalog count.</p>'
     return ""
@@ -215,8 +219,8 @@ def _import_facts(event, retained):
     facts = []
     for i, doc in enumerate(imports, 1):
         version = _value(doc["version_iri"]) if doc.get("version_iri") else (
-            "None declared" if doc.get("header_read") else "Unknown. No header reading.")
-        checksum = _value(doc["sha256"]) if doc.get("sha256") else "No complete file received."
+            "None recorded" if doc.get("header_read") else "Unknown. No header reading.")
+        checksum = _value(doc["sha256"]) if doc.get("sha256") else "No complete file confirmed."
         facts.append(_fact(f"Imported file {i}", f'{_requested(doc)}<br>Version IRI as read · {version}'
                            f'<br>SHA-256 · {checksum}'))
     return "".join(facts)
@@ -261,7 +265,7 @@ def _first_seen(listed, current, events, single):
             break
         if event.get("fingerprint") == fingerprint:
             if single and known:
-                return f"This listing’s checks first recorded this copy on {_date(event)}"
+                return f"This listing’s checks first recorded the changed file’s bytes on {_date(event)}"
             return f"The earliest recorded match for this set of files was on {_date(event)}"
         if not listed.get("fingerprint") or event.get("fingerprint") != listed["fingerprint"]:
             known = False
@@ -281,9 +285,13 @@ def _import_change(listed, current, events):
     for address in changed:
         first = old[address].get("version_iri")
         last = new[address].get("version_iri")
-        then = f"version {_value(first)}" if first else "no version IRI recorded"
-        now = f"version {_value(last)}" if last else "no version IRI recorded"
-        items.append(f"{_requested(new[address])} ({then} then, {now} at this check)")
+        if not first and not last:
+            items.append(f"{_requested(new[address])} · Neither check recorded a version IRI")
+            continue
+        then = f"version IRI {_value(first)}" if first else "no recorded version IRI"
+        now = f"version IRI {_value(last)}" if last else "no version IRI"
+        items.append(f"{_requested(new[address])} · The listed copy had {then}. "
+                     f"The check on {_date(current)} recorded {now}")
     items.extend(f"New in this check · {_requested(new[a])}" for a in added)
     items.extend(f"Only in the listed reading · {_requested(old[a])}" for a in removed)
     subject = "One imported file" if len(items) == 1 and changed else "The imports"
@@ -300,6 +308,19 @@ def _import_change(listed, current, events):
     return text + " A curator needs to review the imports."
 
 
+def _separate_stop(row):
+    """A failed pre-listing check is separate from daily checks at the entered address."""
+    alternate = row.get("alternate")
+    if alternate and row.get("listed_address") == row.get("address"):
+        return alternate.get("stop")
+
+
+def _iri_web_page(reading):
+    if (reading.get("stop") or {}).get("code") != "web-page":
+        return False
+    return not _stopped_document(reading, reading["stop"]).get("depth")
+
+
 def _change(row):
     code = row.get("change")
     if code is None:
@@ -308,11 +329,13 @@ def _change(row):
     latest = row.get("latest")
     text = (_import_change(row["listed"], previous, row.get("history", []))
             if code == "imports" else CHANGES[code])
+    separate = _separate_stop(row)
     if code in ("root", "imports", "address", "unchanged") and previous:
         if latest != previous:
             why = {
                 "No file received": "The latest attempt received no file, so nothing could be compared.",
-                "No complete file received": "The latest attempt received no complete file to compare.",
+                "No complete file confirmed": "The catalog could not confirm that the whole file arrived, "
+                                              "so it could not compare the files.",
             }.get(_outcome(latest), "The latest attempt did not give a reliable comparison.")
             if code == "unchanged":
                 text = f"At the last successful check, on {_date(previous)}, the files matched the listed reading."
@@ -320,9 +343,18 @@ def _change(row):
                 text = f"Last successful check · {_date(previous)}<br>{text}"
             text = f"{why} {text}"
         else:
+            if separate and code == "unchanged":
+                text = "The file at the submitted address matched the listed reading."
             text = f'Last successful check · {_date(previous)}<br>{text}'
-            if code == "unchanged" and latest["outcome"] == "complete" and not latest.get("stop"):
+            if not separate and code == "unchanged" and latest["outcome"] == "complete" and not latest.get("stop"):
                 text += " Nobody needs to act."
+    if separate:
+        alternate = row["alternate"]
+        if _iri_web_page(alternate):
+            text += (f" At the separate check on {_date(alternate)}, the address the ontology gives as its "
+                     "identifier returned a web page. This alone does not indicate an error in the ontology.")
+        else:
+            text += f" The separate check at the ontology IRI stopped on {_date(alternate)}."
     return f"<p>{text}</p>"
 
 
@@ -339,7 +371,7 @@ def _reading_card(title, reading):
             f"<p><strong>{_outcome(reading)}</strong></p>",
         ])
         if reading.get("ontology_iri"):
-            version = _value(reading["version_iri"]) if reading.get("version_iri") else "No version identifier declared"
+            version = _value(reading["version_iri"]) if reading.get("version_iri") else "No version identifier recorded"
             parts.append(f'<p><span class="label">Main file version as read</span><br>{version}</p>')
         parts.append(f'<p><a href="#{_anchor(title)}">Evidence for this {title.lower()}</a></p>')
     else:
@@ -419,13 +451,17 @@ def _stop_words(stop, row, reading, doc, limitation=False):
     code, status = stop.get("code"), doc.get("status")
     imported = bool(doc.get("depth"))
     if ((code == "status-not-200" and type(status) is int and status > 200)
-            or code in _CONNECTION_STOPS or code == "too-many-requests"):
+            or code in _CONNECTION_STOPS or code in ("too-many-requests", "header-reader-stop",
+                                                     "host-not-found", "host-not-public", "web-page")):
         detail = ({"retry_after_seconds": doc.get("retry_after_seconds")}
                   if code == "too-many-requests" else doc.get("detail"))
         stop = explain(code, status=status, imported=imported, detail=detail,
                        redirected=bool(doc.get("hops") and not doc.get("answered")))
     where, cause = stop["where"], stop["cause"]
     remedy, actor = stop["remedy"], stop["actor"]
+    if code == "too-large":
+        # Keep the recorded cause, which distinguishes the file limit from the total limit.
+        where = explain(code, imported=imported)["where"]
     if where in ("The check stopped before a file arrived.", "The check stopped before an imported file arrived."):
         where = ("The catalog did not receive an imported file." if imported
                  else "The catalog received no ontology file.")
@@ -433,26 +469,62 @@ def _stop_words(stop, row, reading, doc, limitation=False):
         where = "Both readers finished, with a limitation."
     if code == "catalog-error":
         where = "This attempt gives no reliable result about the file."
+    transient = (code == "host-not-found" and (doc.get("detail") or {}).get("reason") == "lookup-failed"
+                 or code == "status-not-200" and type(status) is int and status >= 500)
     if not imported and _at_ontology_iri(row, reading):
         where = where.replace("the submitted file", "the file at the ontology IRI")
+        if where == "The catalog received no ontology file.":
+            where = "The catalog received no ontology file at the ontology IRI."
+        elif code in ("body-cut", "too-large", "answer-not-read"):
+            where = "The check stopped while requesting the file at the ontology IRI."
         if code == "address-query":
             cause = "The ontology IRI contains a query."
-        if code in _ADDRESS_STOPS:
-            if code != "web-page":
-                where = "The catalog received no ontology file at the ontology IRI."
-            remedy = "Check whether the ontology IRI declared in the file should lead to an ontology document."
+        if code in _ADDRESS_STOPS and not transient:
+            remedy = "The ontology’s publisher can say whether this address should lead to the ontology file."
+            if code == "web-page":
+                remedy += " A web page there is not by itself an error in the ontology."
             actor = ""
     prior = _prior_file(row, reading, doc) if code in _ADDRESS_STOPS else None
-    if prior:
+    if prior and not transient:
         events = row.get("history", [])
         before = events[-2] if len(events) >= 2 else {}
         once = (_import_was_read(events, before, doc["asked"]) if imported else before.get("read"))
         if (once and code == "status-not-200" and status == 404
-                and reading is row.get("latest") and row.get("key") and not _withdrawn(row)):
-            remedy, actor = "Nobody needs to act yet.", ""
+                and reading is row.get("latest") and row.get("key") and not _withdrawn(row)
+                and row.get("change") == "unchanged" and not _separate_stop(row)
+                and before.get("read") and before.get("outcome") == "complete"
+                and "ontology_iri" in before and before["ontology_iri"] == row["listed"].get("ontology_iri")
+                and not any(d is not doc and d.get("stop") for d in reading["documents"])):
+            remedy = ("Nobody needs to act yet. If the next check also finds no file, "
+                      "the catalog maintainers can check the address with the publisher.")
+            actor = ""
         else:
-            remedy, actor = "If this continues, the catalog maintainers can check the response with the publisher.", ""
+            when = "If this continues" if row.get("key") else "If another check also fails"
+            remedy, actor = f"{when}, the catalog maintainers can check the response with the publisher.", ""
     return where, cause, prior, remedy, actor
+
+
+def _retry_advice(row):
+    if row.get("key") or not row.get("address"):
+        return ""
+    latest = row["latest"]
+    if _limitation(latest):
+        return ""
+    doc = _stopped_document(latest, latest["stop"])
+    delay = doc.get("retry_after_seconds")
+    code = latest["stop"]["code"]
+    waiting = code == "retry-later" or (code == "too-many-requests" and type(delay) is int and delay > 0)
+    wait = ("Wait at least six hours and until the server’s waiting period has ended."
+            if waiting else "Wait six hours after this check.")
+    return (f"The catalog does not automatically retry unlisted submissions. {wait} "
+            "Then close and reopen the GitHub issue to check the same address again.")
+
+
+def _retained_pair(row):
+    if row.get("retry_submitted"):
+        return ("The catalog read the file at the submitted address, but the check at the previously "
+                "chosen ontology IRI stopped. The catalog kept that address. Listing needs a new check.")
+    return ""
 
 
 def issue_stop(row):
@@ -461,7 +533,10 @@ def issue_stop(row):
     stop = reading["stop"]
     where, cause, prior, remedy, actor = _stop_words(stop, row, reading, _stopped_document(reading, stop))
     previous = "This address returned a file at an earlier check." if prior else ""
-    return " ".join(filter(None, (where, cause, previous, remedy, actor)))
+    followup = ("A curator can now review the reading."
+                if _limitation(reading) and stop["code"] in ("axiom-guessed", "axiom-unparsed")
+                else _retry_advice(row))
+    return " ".join(filter(None, (_retained_pair(row), where, cause, previous, remedy, actor, followup)))
 
 
 def _stop_text(stop, *, row, reading, doc=None, limitation=False):
@@ -477,6 +552,8 @@ def _stop_text(stop, *, row, reading, doc=None, limitation=False):
 
 
 def _header_note(data):
+    if data.get("other_headers") and not data.get("ontology_iri"):
+        return "The file has several ontology headers. The reader did not select one."
     if data.get("import_note") == "no-header":
         return "The imported file has no ontology header, as read."
     if data.get("other_headers"):
@@ -538,20 +615,19 @@ def _stop_summary(row, other=None):
                 f'<a href="../../ontologies/{key}/index.html">Open {key} for its checks</a>.</p>')
     stopped = _stopped_document(latest, latest["stop"])
     missing_import = stopped.get("depth") and not stopped.get("sha256")
-    if missing_import or _outcome(latest) in ("No file received", "No complete file received"):
+    if not row.get("key"):
+        advice = _retry_advice(row)
+        if advice:
+            text += f"<p>{_text(advice)}</p>"
+    elif missing_import or _outcome(latest) in ("No file received", "No complete file confirmed"):
         code = latest["stop"]["code"]
         delay = stopped.get("retry_after_seconds")
         waiting = code == "retry-later" or (code == "too-many-requests" and type(delay) is int and delay > 0)
-        if row.get("key") and waiting:
+        if waiting:
             text += "<p>Daily checks respect the recorded waiting period for this server.</p>"
-        elif row.get("key"):
+        else:
             text += ("<p>The catalog schedules this address for daily checks. "
                      "A server’s request to wait or a time limit can delay the next attempt.</p>")
-        elif row.get("address"):
-            wait = ("Wait at least six hours and until the server’s waiting period has ended."
-                    if waiting else "Wait six hours after this check.")
-            text += (f"<p>The catalog does not automatically retry unlisted submissions. {wait} "
-                     "Then close and reopen the GitHub issue to request another check.</p>")
     return text
 
 
@@ -564,7 +640,15 @@ def _latest(row, other=None):
         parts.append(" warning")
     parts.append(f'"><h2>Latest attempt · {_outcome(latest)}</h2>')
     if latest:
-        parts.append(_explanation(latest))
+        if not row.get("key") and not row.get("alternate") and latest.get("checked_at"):
+            if row.get("first_checked_at") == latest["checked_at"] and row.get("submitted") == latest:
+                parts.append("<p>This is the first check of this submission.</p>")
+            elif not row.get("first_checked_at") and row.get("submitted") == latest:
+                parts.append("<p>Only one check is shown for this submission.</p>")
+        if row.get("retry_submitted"):
+            parts.append(f'<p>{_retained_pair(row)} '
+                         '<a href="#evidence-submitted-address-on-retry">See the new reading at the submitted address</a>.</p>')
+        parts.append(_explanation(latest, row))
         parts.append(f"<p>{_date(latest)}</p>")
         stop = latest.get("stop")
         if stop:
@@ -694,7 +778,7 @@ def _header_facts(data, show_title, imports_query_omitted=False):
                            "from the IRI in the import statement."))
     if data.get("ontology_iri"):
         facts.append(_fact("Ontology IRI as read", _value(data["ontology_iri"])))
-        version = _value(data["version_iri"]) if data.get("version_iri") else "None declared"
+        version = _value(data["version_iri"]) if data.get("version_iri") else "None declared on this header"
         facts.append(_fact("Version IRI as read", version))
     if data.get("other_headers"):
         facts.append(_fact("Other headers as read", _imports(data["other_headers"])))
@@ -780,7 +864,7 @@ def _evidence(reading, listed, *, row, show_title, simulated):
     docs = reading.get("documents", [])
     if reading.get("outcome") == "refused":
         outcome = _outcome(reading)
-        if outcome in ("No file received", "No complete file received"):
+        if outcome in ("No file received", "No complete file confirmed"):
             outcome += ", so no axioms were read"
         facts.append(_fact("Outcome", outcome))
     if reading.get("withheld_values"):
@@ -870,8 +954,11 @@ def _main_digest(reading):
 
 def _file_comparison(submitted, alternate):
     left, right = _main_digest(submitted), _main_digest(alternate)
+    if _iri_web_page(alternate):
+        return ("<p>The submitted address returned the ontology file. The ontology IRI returned a web page, "
+                "so there was no second copy to compare.</p>")
     if not right:
-        return "<p>The catalog obtained no complete document at the ontology IRI during this check.</p>"
+        return "<p>The catalog could not confirm a complete document at the ontology IRI during this check.</p>"
     if not left:
         return "<p>The catalog could not compare the two main files.</p>"
     data = "The two addresses returned the same bytes." if left == right else "The two addresses returned different bytes."
@@ -911,6 +998,9 @@ def _alternate_note(row, alternate, submitted):
         else:
             parts.append(f'<p>Ontology IRI as read at that address · {_value(alternate["ontology_iri"])}</p>')
     parts.append(_file_comparison(submitted or {}, alternate))
+    if _separate_stop(row) and row.get("key") and not _withdrawn(row):
+        parts.append("<p>The catalog checked the ontology IRI at submission. "
+                     "Daily checks use the submitted address.</p>")
     if alternate.get("stop"):
         parts.append(_stop_text(alternate["stop"], row=row, reading=alternate, limitation=_limitation(alternate)))
     parts.append('<p><a href="#evidence-check-at-the-ontology-iri">Evidence from the ontology IRI</a></p>')
@@ -962,7 +1052,7 @@ def _detail(row, is_listing, other=None):
     if key:
         readings.extend([("Listed reading", row.get("listed")), ("Last successful reading", row.get("last_successful"))])
     readings.append(("Latest attempt", row.get("latest")))
-    banner = label if is_listing else _practice(row) + (label if title or key else "Intake")
+    banner = label if is_listing else _practice(row) + (label if title or key else "Submission")
     if not key:
         banner += " · Not listed"
     body = f"""
@@ -990,7 +1080,9 @@ def _detail(row, is_listing, other=None):
         body += f'<section><h2>Reading history</h2>{note}<div class="readings">{cards}</div></section>'
         body += _timeline(row)
     submitted = row.get("submitted")
-    if submitted and submitted != row.get("latest"):
+    if row.get("retry_submitted"):
+        readings.insert(0, ("Submitted address on retry", row["retry_submitted"]))
+    if submitted and not any(submitted == check for _, check in readings):
         readings.insert(0, ("Earlier reading at the submitted address", submitted))
     alternate = row.get("alternate")
     if alternate:
@@ -1036,7 +1128,7 @@ def _entries(rows):
             status += '<p>The catalog no longer checks this listing.</p>'
         else:
             status = f'<p>Latest attempt · {_outcome(latest)} · {_date(latest)}</p>'
-        status += _explanation(latest)
+        status += _explanation(latest, row)
         if not _withdrawn(row):
             if (latest or {}).get("stop"):
                 address = _affected_files(latest, f"ontologies/{key}/index.html#evidence")
@@ -1168,7 +1260,8 @@ def about(*, preview=False):
   <p>The catalog uses two programs. One reads each file’s header for its identifiers and imports.
   It reads RDF/XML, Turtle and OWL/XML. Files in other formats go unread.
   The other program reads the axioms, the statements in the ontology.</p>
-  <p>A submission can pass its check before a curator lists it. In its JSON record,
+  <p>The catalog can finish reading a submission before the curator decides whether to list it.
+  In its JSON record,
   <code>latest</code> gives the result. Until listing, <code>listed_address</code> is a candidate address
   and <code>key</code>, <code>listed</code> and <code>last_successful</code> are null.</p>
   <p>The curator is the person who decides what the catalog lists.
@@ -1199,7 +1292,7 @@ def about(*, preview=False):
     <dd>The reader reported some axioms, but at least one of the following applies.
       <ul><li>A check stopped.</li><li>The readers disagreed.</li>
       <li>The reader reported a limitation, such as a statement it could not read.</li></ul></dd>
-    <dt>No file received, no complete file received or no axioms read</dt>
+    <dt>No file received, no complete file confirmed or no axioms read</dt>
     <dd>The check returned no usable axiom reading. The record gives the reason and a next step.</dd>
     <dt>Catalog error</dt>
     <dd>The catalog could not produce a reliable result. This tells you nothing about the file.</dd>

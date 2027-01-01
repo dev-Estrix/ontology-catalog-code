@@ -93,7 +93,7 @@ def _visible(row):
     if row["key"]:
         return row
     public = deepcopy(row)
-    for k in ("submitted", "alternate", "latest"):
+    for k in ("submitted", "alternate", "latest", "retry_submitted"):
         reading = public.get(k)
         if not reading:
             continue
@@ -111,7 +111,9 @@ def _render(rows, site, run, base_url, preview):
         if preview and route in ("", "about"):
             banner = ('<p class="notice"><strong>Practice preview</strong> · '
                       'The ontologies, addresses, dates and check scenarios are invented. '
-                      'The header reader ran on the example files. The axiom reports are simulated.</p>')
+                      'The header reader ran on the example files. The axiom reports are simulated. '
+                      '“Complete as read” describes the simulated result in this preview. '
+                      'The run count includes only entries scheduled at the time of that run.</p>')
             html = html.replace('<main class="wrap" id="main">', '<main class="wrap" id="main">' + banner, 1)
         page = site / route / "index.html"
         page.parent.mkdir(parents=True, exist_ok=True)

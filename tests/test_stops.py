@@ -7,6 +7,20 @@ from ontology_catalog.stops import explain
 
 
 class Explanations(TestCase):
+    def test_server_error_does_not_prompt_an_address_change(self):
+        for status in range(500, 505):
+            for imported in (False, True):
+                reply = explain("status-not-200", status=status, imported=imported)
+                self.assertIn("Try again later", reply["remedy"])
+                self.assertIn("publisher can check the server", reply["actor"])
+                self.assertNotIn("submitter", str(reply))
+                self.assertNotIn("import declaration", str(reply))
+
+    def test_history_without_detail_reports_the_stop_only(self):
+        for code in ("connect-failed", "tls-failed", "answer-not-read", "body-cut"):
+            self.assertNotIn("either side", explain(code)["cause"])
+        self.assertIn("expired", explain("tls-failed", detail={"reason": "expired"})["cause"])
+
     def test_interrupted_connections_do_not_identify_who_caused_them(self):
         for code, detail in (("connect-failed", "reset"), ("tls-failed", "connection-lost"),
                              ("answer-not-read", "no-answer"), ("answer-not-read", "cut-head"),

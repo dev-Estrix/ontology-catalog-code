@@ -8,7 +8,7 @@ from .fetch import CODES, WORDS
 
 # Each entry contains the observed cause, the next action and the responsible role.
 _PUBLISHER = "The publisher can make this change."
-_SUBMITTER = "The submitter can correct the address."
+_SUBMITTER = "The submitter can send a new form with the correct address."
 _MAINTAINER = "The catalog maintainers can investigate."
 _RETRY_CONNECTION = "Try again later. If the problem continues, check the connection at both ends."
 _STOPS = {
@@ -58,10 +58,10 @@ _STOPS = {
         "The host did not resolve exclusively to public addresses.",
         "Give the address of a publicly accessible copy.", _SUBMITTER),
     "connect-failed": (
-        "The catalog could not connect to the server. The problem could be on either side.",
+        "The catalog could not connect to the server.",
         _RETRY_CONNECTION, _MAINTAINER),
     "tls-failed": (
-        "The secure connection could not be established. The problem could be on either side.",
+        "The secure connection could not be established.",
         _RETRY_CONNECTION, _MAINTAINER),
     "timed-out": (
         "The catalog ran out of time before it received the file.", "Repeat the check later or review the time limit.", _MAINTAINER),
@@ -80,10 +80,10 @@ _STOPS = {
     "too-large": (
         "The document exceeded the size limit.", "Review the file size and the catalog limit.", _MAINTAINER),
     "answer-not-read": (
-        "The catalog could not read a complete response. The problem could be on either side.",
+        "The catalog could not read a complete response.",
         _RETRY_CONNECTION, _MAINTAINER),
     "body-cut": (
-        "The catalog could not confirm that the entire file arrived. The problem could be on either side.",
+        "The catalog could not confirm that the entire file arrived.",
         _RETRY_CONNECTION, _MAINTAINER),
     "empty-body": (
         "The server sent an empty document.", "Serve an ontology file at this address.", _PUBLISHER),
@@ -115,8 +115,9 @@ _STOPS = {
         "This reader cannot safely process the XML declarations in the file.",
         "Supply an edition without a document type or custom entity declarations.", _PUBLISHER),
     "header-reader-stop": (
-        "The header reader stopped unexpectedly. The cause is unknown.",
-        "Check whether the reader stops on the same document again.", _MAINTAINER),
+        "The header reader stopped unexpectedly. The cause is unknown and could lie in the file or the reader.",
+        "Check that the file is complete and its syntax is valid.",
+        "The publisher can check the file and the catalog maintainers can check the reader."),
     "parse-failed": (
         "The reader could not parse the document.",
         "Check the file’s syntax and encoding in the stated format.", _PUBLISHER),
@@ -388,7 +389,10 @@ def explain(code, *, imported=False, status=None, detail=None, redirected=False,
             remedy = ("The catalog cannot tell why the server had no file at this address. "
                       "If the file moved or was removed, its publisher can restore it.")
             actor = ("If the import address is wrong, the publisher can correct the import declaration."
-                     if imported else "If the address was entered wrongly, the submitter can submit the right one.")
+                     if imported else "If the address was entered wrongly, the submitter can send a new form with the right one.")
+        elif status >= 500:
+            remedy = "Try again later. The server reported a problem."
+            actor = "If it continues, the publisher can check the server."
     if code == "too-many-requests" and type(detail) is dict and "retry_after_seconds" in detail:
         seconds = detail["retry_after_seconds"]
         if seconds is None:
@@ -409,8 +413,8 @@ def explain(code, *, imported=False, status=None, detail=None, redirected=False,
             remedy = "Check the import address in the file that declares it."
     if code in CODES or code in ("address-query", "open-limit"):
         if code in ("body-cut", "too-large", "answer-not-read"):
-            where = ("The catalog did not receive the complete imported file." if imported
-                     else "The catalog did not receive a complete file.")
+            where = ("The check stopped while requesting an imported file." if imported
+                     else "The check stopped while requesting the main file.")
         else:
             where = ("The catalog did not receive an imported file." if imported
                      else "The catalog received no ontology file.")

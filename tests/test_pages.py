@@ -259,7 +259,7 @@ class PageTests(unittest.TestCase):
         text = Markup(pages.listing(item)).text
         self.assertIn("Check at the ontology IRI No file received", text)
         self.assertIn("Latest attempt · Complete as read", text)
-        self.assertIn("Check whether the ontology IRI", text)
+        self.assertIn("The ontology’s publisher can say whether", text)
         self.assertNotIn(failure()["remedy"], text)
         self.assertNotIn("checks this listing at the ontology IRI", text)
         self.assertNotIn("Earlier reading at the submitted address", text)
@@ -347,7 +347,7 @@ class PageTests(unittest.TestCase):
         item["alternate"].update(documents=[], outcome="refused", ontology_iri=None, stop=failure())
         text = Markup(pages.listing(item)).text
         self.assertIn("2026-01-02", text)
-        self.assertIn("no complete document at the ontology IRI", text)
+        self.assertIn("could not confirm a complete document at the ontology IRI", text)
         self.assertNotIn("different bytes", text)
 
     def test_about_covers_what_remains_outside_the_checks(self):

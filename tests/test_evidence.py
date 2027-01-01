@@ -103,7 +103,9 @@ class EvidenceTests(TestCase):
                 self.assertEqual("imported file" in stop["where"], address == LEAF)
                 self.assertIn("unknown", stop["cause"])
                 self.assertIn("maintainers", stop["actor"])
-                self.assertNotIn("publisher", str(stop))
+                self.assertIn("publisher can check the file", stop["actor"])
+                self.assertIn("the file or the reader", stop["cause"])
+                self.assertIn("syntax", stop["remedy"])
                 self.assertEqual(evidence.validate(result, ROOT), result)
                 result["documents"][-1]["stop"]["actor"] = "The publisher can make this change."
                 with self.assertRaises(ValueError):
