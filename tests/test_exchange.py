@@ -56,6 +56,12 @@ def stopped_entry():
 
 
 class ExchangeTests(unittest.TestCase):
+    def test_listing_and_main_file_comparison_limits(self):
+        info = exchange.about()
+        for phrase in ("valid catalog record", "web page", "empty response", "interrupted transfer"):
+            self.assertIn(phrase, info["scope"]["status"])
+        self.assertIn("different version IRI from the same bytes", " ".join(info["limits"]))
+
     def test_metadata_is_sourced_and_kept_separate_from_later_attempts(self):
         row = entry()
         item = exchange.listing(row)

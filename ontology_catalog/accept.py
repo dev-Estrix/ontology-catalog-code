@@ -302,8 +302,6 @@ def _intake(args, expected, results):
     saved = submissions(args.data)
     previous = saved.get(n)
     row = _pending_attempt(n, item["address"], first, alternate, previous)
-    # An earlier listing's first readable name can be in a later check, outside its submission file.
-    assigned = active(args.records, args.data) if args.records is not None and can_be_listed(row) else {}
     repeated_limit = (previous and not previous["address"] and item.get("stop") == "open-limit"
                       and (previous["latest"]["stop"] or {}).get("code") == "open-limit"
                       and (first["stop"] or {}).get("code") == "open-limit")
@@ -312,12 +310,20 @@ def _intake(args, expected, results):
         save(args.data / "submissions" / f"{n}.json", dict(row, recorded_at=utc_now()))
     latest = row["latest"]
     result = attempt_outcome(row)
-    notice = november_notice(args.records, row, assigned)
+    try:
+        # A listing's first readable name can be in a later check, outside its submission file.
+        assigned = active(args.records, args.data) if args.records is not None and can_be_listed(row) else {}
+        notice = november_notice(args.records, row, assigned)
+        other_header = header_notice(args.records, row, assigned)
+    except (OSError, keys.RegisterFault, ValueError, KeyError, TypeError, IndexError, OverflowError,
+            AttributeError, RecursionError):
+        # Only the notices are optional. Approval and the catalog still check the records.
+        notice = other_header = ""
     if latest["stop"]:
         detail = issue_stop(row, notice=notice)
     else:
         detail = notice or (REVIEW if can_be_listed(row) else "")
-    detail = " ".join(filter(None, (detail, header_notice(args.records, row, assigned), separate_result(row),
+    detail = " ".join(filter(None, (detail, other_header, separate_result(row),
                                     address_change(row, notice=notice))))
     message = f"{result}. {detail}\n\n[Open submission #{n}]({_link(n)})."
     if item["address"]:

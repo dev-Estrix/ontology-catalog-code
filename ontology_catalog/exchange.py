@@ -17,7 +17,9 @@ _SCOPE = {
     "metadata": "The name and identifiers describe the listed reading. The identifiers come from the header reader.",
     "inspected_at": "Time of the latest attempt, including a check that stopped.",
     "compared_at": "Time of the check behind change. It can differ from the time of the latest attempt.",
-    "status": "Listing status records the curator’s decision. A file can be listed whatever the check found.",
+    "status": "Listing status records the curator’s decision. A publicly available RDF file with a valid "
+              "catalog record can be listed whatever the check found. A web page, an empty response or "
+              "an interrupted transfer does not count as a received file.",
     "identity_notice": "When present, explains why the latest ontology IRI cannot replace the listed identifier.",
     "evidence": "The index gives listed_outcome and latest_outcome with their stop codes. "
                 "See the entry for each reading and the explanation of each stop.",
@@ -245,7 +247,8 @@ def about():
             "for this identity. It can be older than the listed reading.",
             "Only an unlisted submission has a null change. For each listing, compared_at dates the check "
             "behind change. Use this time even when last_successful is older or null.",
-            "The value root reports a change to the main file. The catalog can detect different bytes even "
+            "The value root means the catalog received different main file bytes or read a different version "
+            "IRI from the same bytes. The catalog can detect different bytes even "
             "when the reading stops. The value main-unchanged means the main file matched the listed bytes. "
             "Neither value tells whether the imports changed.",
             "The value read-since-listing means the main file matched the listed bytes. The listed check "

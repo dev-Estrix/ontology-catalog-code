@@ -519,7 +519,21 @@ def _only_listed_reading(row, previous):
     return sum(e.get("reading_sha256") == checksum for e in events) < 2
 
 
+def _only_listed_file(row, when):
+    from .history import _main_file
+
+    if when != row["listed"]["checked_at"] or has_file(row["latest"]):
+        return False
+    # A second receipt can share the listed reading's timestamp.
+    events = row.get("history", [])
+    checksum = row.get("decision", {}).get("reading") or digest(row["listed"])
+    start = next((i + 1 for i, e in enumerate(events) if e.get("reading_sha256") == checksum), len(events))
+    return _main_file(None, events[start:])[0] is None
+
+
 def _change(row):
+    from .register import known_iri
+
     code = row.get("change")
     previous = row.get("last_successful")
     latest = row.get("latest")
@@ -545,10 +559,12 @@ def _change(row):
                     "Both readers read the files at that check. A curator can review the result.")
         elif _only_listed_reading(row, latest):
             text = "This is the listed reading. There is no later check to compare with it."
+        elif _only_listed_file(row, when):
+            text = "No later check has received the main file."
         else:
             text = (f"Main file · {stamp}<br>The bytes matched the listed copy. "
                     "This comparison covers the main file alone.")
-    elif code == "identity" and not row["listed"].get("ontology_iri") and latest.get("ontology_iri"):
+    elif code == "identity" and not known_iri(row) and latest.get("ontology_iri"):
         text = "The listed reading recorded no ontology IRI."
         if not collision:
             text += " A curator can review the new identifier."
@@ -1979,7 +1995,7 @@ def about(*, preview=False):
   Until a check meets these conditions the record shows no successful reading.
   The last successful reading may predate the one the curator chose.</p>
   <p>Even if a reader stopped, the catalog can compare the bytes of two copies of the main file.
-  That comparison alone tells us nothing about changes to imports.</p>
+  That comparison alone says nothing about changes to imports.</p>
   <p>A file can import another file. An import can change while the main file stays the same.
   A SHA-256 digest identifies the bytes the catalog received. The fingerprint combines the addresses and digests of the files checked.</p>
   <p>A withdrawn listing keeps its identifier, the reason for withdrawal and the history of earlier checks.

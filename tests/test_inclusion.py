@@ -85,6 +85,35 @@ class Inclusion(TestCase):
         self.assertEqual(outage["latest"]["documents"][0]["status"], 404)
         self.assertEqual(len(outage["history"]), 3)
 
+    def test_missing_main_file_after_listing_is_not_a_match(self):
+        del self.source.routes[LEAF]
+        key = self.list_after_stop("HTTP 404")
+        root = self.source.routes.pop(ROOT)
+        self.submit(None)
+        self.edition(key, "no-new-file", "No later check has received the main file.")
+        self.source.routes[ROOT] = root
+        self.submit(None)
+        del self.source.routes[ROOT]
+        self.submit(None)
+        self.edition(key, "received-again", "The bytes matched the listed copy.")
+
+    def test_damaged_listing_does_not_prevent_a_new_submission(self):
+        former, = test_earlier_address.EarlierAddress.entries(self, ("leaf", None, LEAF, None))
+        self.submit()
+        key = self.approve()
+        path = self.data / "readings" / key / "latest.json"
+        original = path.read_bytes()
+        path.write_text("{}")
+        self.submit(2, LEAF)
+        self.assertEqual(load(self.data / "submissions/2.json")["address"], LEAF)
+        self.assertIn("Open submission #2", self.reply.read_text())
+        self.assertNotIn(former, self.reply.read_text())
+        with self.assertRaises((ValueError, KeyError)):
+            register.active(self.records, self.data)
+        path.write_bytes(original)
+        page = self.site("restored") / "submissions/2/index.html"
+        self.assertIn(former, page.read_text())
+
     def test_changed_main_file_is_reported_even_if_the_same_import_is_missing(self):
         del self.source.routes[LEAF]
         key = self.list_after_stop("HTTP 404")
@@ -217,6 +246,18 @@ class Inclusion(TestCase):
         self.submit(2, ROOT)
         second = self.approve(2, ROOT)
         self.assertEqual(self.check_collision(2, second, LEAF, first, read_header=True), {first, second})
+
+    def test_different_name_after_a_later_check_read_the_first_name(self):
+        self.source.routes[ROOT] = 200, turtle(ROOT) + b"<http://example.org/unclosed"
+        key = self.list_after_stop("could not parse")
+        self.source.routes[ROOT] = 200, turtle(ROOT)
+        self.submit(None, only=key)
+        self.source.routes[ROOT] = 200, turtle(LEAF)
+        self.submit(None, only=key)
+        page = self.site("renamed") / f"ontologies/{key}/index.html"
+        text = Markup(page.read_text()).text
+        self.assertIn("a different ontology identifier", text)
+        self.assertNotIn("A curator can review the new identifier", text)
 
     def test_readable_header_with_an_available_name_can_be_chosen(self):
         self.source.routes[ROOT] = 200, turtle(ROOT) + b"<http://example.org/unclosed"
