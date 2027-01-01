@@ -8,7 +8,7 @@ A listing is not an endorsement. The catalog does not score, rank, or recommend 
 
 Open the form [Add an ontology](../../issues/new?template=add-an-ontology.yml) and enter one thing: the web address at which the ontology can be retrieved. Most often this is the ontology's own IRI.
 
-The number of the page that the form opens is your reference; keep it. The catalog answers on that page, usually within minutes, though no time is promised. The answer says what it found and gives a link to the result, and the same link shows every later check. If the address is listed already, the answer gives the link to that listing. If the catalog could read the ontology, its curator can list it from what is already there: nobody enters the address a second time. What the catalog reads is public from that moment: the record of each check, with the file's identifiers, its title, and its counts, is written to the branch `data` of this repository, also for a submission that is never listed.
+The number of the page that the form opens is your reference; keep it. The catalog answers on that page, usually within minutes, though no time is promised. The answer says what it found and gives a link to the result, and the same link shows every later check. If the address is listed already, the answer gives the link to that listing. If the catalog could read the ontology, its curator can list it from what is already there: nobody enters the address a second time. What the catalog reads is public as soon as a check ends: the record of each check, with the file's identifiers, its title, and its counts, is written to the branch `data` of this repository, also for a submission that is never listed.
 
 ## What the catalog does with an address
 

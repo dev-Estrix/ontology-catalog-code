@@ -12,12 +12,16 @@ on:
         required: true
         type: choice
         options:
+          - choose-a-reason
           - publisher-request
           - retired
           - rights
           - identity
 
 permissions: {}
+
+# The run writes nothing on the submission's page and leaves its label as it is.
+# The curator answers a request for removal by hand, on the page where it was made.
 
 env:
   KEY: ${{ inputs.key }}
@@ -47,7 +51,7 @@ jobs:
           esac
           case "$REASON" in
             publisher-request|retired|rights|identity) ;;
-            *) echo "This is not one of the four reasons."; exit 1 ;;
+            *) echo "Choose one of the four reasons. Nothing is withdrawn."; exit 1 ;;
           esac
           # Two accounts are held to the rule: the one that first started the run,
           # and the one that started this attempt, which is another when somebody runs an old run again.
@@ -105,8 +109,9 @@ jobs:
             env --unset=GITHUB_TOKEN python -m ontology_catalog withdraw --key "$KEY" --reason "$REASON" --records catalog --data data || code=$?
             if [ "$code" -ne 0 ]; then
               # If the branches moved while the program read them, the two trees may not belong together: try again.
-              now="$(git -c "http.extraheader=$auth" ls-remote "$remote" refs/heads/main refs/heads/data | cut -f1 | tr '\n' ' ')"
-              had="$(git -C "$main" rev-parse refs/remotes/tip/main refs/remotes/tip/data | tr '\n' ' ')"
+              # Both lists name the tip of 'data' first and then the tip of 'main'.
+              now="$(git -c "http.extraheader=$auth" ls-remote "$remote" refs/heads/main refs/heads/data | sort --key=2 | cut -f1 | tr '\n' ' ')"
+              had="$(git -C "$main" rev-parse refs/remotes/tip/data refs/remotes/tip/main | tr '\n' ' ')"
               if [ "$now" != "$had" ]; then
                 echo "The branches moved during the withdrawal. It is made again."
                 continue
@@ -126,7 +131,9 @@ jobs:
               changed=yes
             fi
             if [ "$changed" = no ]; then
-              echo "The listing was withdrawn for this reason already. Nothing to record."
+              # An earlier run may have recorded the withdrawal and not reached the publication: publish again.
+              echo "The listing was withdrawn for this reason already. Nothing new is recorded, and the pages are published again."
+              echo "recorded=yes" >> "$GITHUB_OUTPUT"
               exit 0
             fi
             # One push for both branches: either both move or neither does.

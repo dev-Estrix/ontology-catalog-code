@@ -111,8 +111,9 @@ jobs:
               --comment "$RUNNER_TEMP/answer/comment.md" --listed "$RUNNER_TEMP/answer/listed" || code=$?
             if [ "$code" -ne 0 ]; then
               # If the branches moved while the program read them, the two trees may not belong together: try again.
-              now="$(git -c "http.extraheader=$auth" ls-remote "$remote" refs/heads/main refs/heads/data | cut -f1 | tr '\n' ' ')"
-              had="$(git -C "$main" rev-parse refs/remotes/tip/main refs/remotes/tip/data | tr '\n' ' ')"
+              # Both lists name the tip of 'data' first and then the tip of 'main'.
+              now="$(git -c "http.extraheader=$auth" ls-remote "$remote" refs/heads/main refs/heads/data | sort --key=2 | cut -f1 | tr '\n' ' ')"
+              had="$(git -C "$main" rev-parse refs/remotes/tip/data refs/remotes/tip/main | tr '\n' ' ')"
               if [ "$now" != "$had" ]; then
                 echo "The branches moved during the decision. It is made again."
                 continue

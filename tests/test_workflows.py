@@ -94,7 +94,8 @@ class WorkflowCommands(unittest.TestCase):
         text = workflow("withdraw")
         self.assertEqual(commands(text), [dict(command="withdraw", key="$KEY", reason="$REASON", **TREES)])
         options = re.search(r"        options:\n((?:          - .+\n)+)", text)[1]
-        self.assertEqual([line.split("- ")[1] for line in options.splitlines()], list(WITHDRAWAL_REASONS))
+        # The first choice is no reason, so that a reason is never recorded by a slip.
+        self.assertEqual([line.split("- ")[1] for line in options.splitlines()], ["choose-a-reason", *WITHDRAWAL_REASONS])
         self.assertIn("|".join(WITHDRAWAL_REASONS) + ") ;;", text)
         # What the maintainer types travels in the environment alone.
         self.assertNotIn("${{ inputs", text.split("\njobs:\n")[1])
@@ -105,6 +106,21 @@ class WorkflowCommands(unittest.TestCase):
         self.assertIn("exit 1", check[0].split("yes/admin|yes/write)")[1])
         self.assertLess(text.index("CURATORS:"), text.index("ontology_catalog withdraw"))
         self.assertIn("push --atomic", text)
+
+    def test_a_refused_decision_is_told_from_a_race(self):
+        # The server lists the tip of 'data' before the tip of 'main', whatever the order asked.
+        for name in ("list", "withdraw"):
+            with self.subTest(name=name):
+                text = workflow(name)
+                self.assertIn("refs/heads/main refs/heads/data | sort --key=2 | cut -f1", text)
+                self.assertIn("rev-parse refs/remotes/tip/data refs/remotes/tip/main", text)
+                self.assertNotIn("rev-parse refs/remotes/tip/main refs/remotes/tip/data", text)
+
+    def test_a_withdrawal_that_stands_already_is_published_again(self):
+        text = workflow("withdraw")
+        unchanged = text[text.index('if [ "$changed" = no ]; then'):text.index("# One push for both branches")]
+        self.assertIn('echo "recorded=yes" >> "$GITHUB_OUTPUT"', unchanged)
+        self.assertIn("if: needs.withdraw.outputs.recorded == 'yes'", text)
 
     def test_publish(self):
         self.assertEqual(commands(workflow("publish")), [
