@@ -406,12 +406,13 @@ class Jobs(TestCase):
                 self.assertIn("file at the ontology IRI", text)
                 self.assertIn("if a curator listed this submission", text)
                 self.assertLess(text.index("read the submitted file"), text.index("HTTP 404"))
-            self.assertIsNone(self.approve(number))
+            self.assertIn("A curator can now review", self.reply.read_text())
 
         self.source.routes[ROOT] = 200, turtle(LEAF, [ORIGIN + "/absent"])
         self.submit(3)
         self.assertNotIn("read the submitted file", self.reply.read_text())
         self.assertNotIn("read the submitted file", (self.site("both") / "submissions/3/index.html").read_text())
+        self.assertTrue(self.approve(3))
 
     def test_a_paused_import_cannot_hide_a_new_reading_at_the_iri(self):
         self.source.routes[ROOT] = 200, turtle(LEAF)
@@ -503,12 +504,27 @@ class Jobs(TestCase):
         for path in ("submissions/1", f"ontologies/{key}"):
             self.assertNotIn("candidate address for listing changed", (site / path / "index.html").read_text())
 
-    def test_unreadable_headers_preserve_the_pair_and_two_failures_explain_both_stops(self):
+    def test_a_malformed_file_at_the_submitted_address_cannot_inherit_the_old_iri(self):
+        self.source.routes[ROOT] = 200, turtle(LEAF)
+        self.submit()
+        self.assertEqual(catalog.submissions(self.data)[1]["listed_address"], LEAF)
+        self.source.routes[ROOT] = 200, b'{"message":"maintenance"}'
+        with patch.dict(os.environ, GITHUB_EVENT_NAME="workflow_dispatch"):
+            self.submit()
+        changed = catalog.submissions(self.data)[1]
+        self.assertIsNone(changed["alternate"])
+        self.assertEqual(changed["listed_address"], ROOT)
+        self.assertEqual(changed["latest"], changed["submitted"])
+        self.assertEqual(changed["latest"]["outcome"], "refused")
+        self.assertIn("A curator can now review", self.reply.read_text())
+        self.assertNotIn(LEAF, (self.site("fresh") / "submissions/1/index.html").read_text())
+
+    def test_web_page_preserves_the_pair_and_two_failures_explain_both_stops(self):
         self.source.routes[ROOT] = 200, turtle(LEAF)
         self.submit()
         before = catalog.submissions(self.data)[1]
         with patch.dict(os.environ, GITHUB_EVENT_NAME="workflow_dispatch"):
-            self.source.routes[ROOT] = 200, b'{"message":"maintenance"}'
+            self.source.routes[ROOT] = 200, b"<html>Under maintenance</html>"
             self.submit()
             kept = catalog.submissions(self.data)[1]
             self.assertEqual(kept["submitted"], before["submitted"])
@@ -527,7 +543,7 @@ class Jobs(TestCase):
                 self.assertNotIn("The catalog read the file at the submitted address", text)
             self.assertIsNone(self.approve())
             self.submit()
-            self.assertIsNone(self.approve())
+            self.assertTrue(self.approve())
 
     def test_empty_main_keeps_previous_pair_and_changed_iri_does_not_reuse_it(self):
         self.source.routes[ROOT] = 200, turtle(LEAF)
@@ -1349,7 +1365,7 @@ class Jobs(TestCase):
             raise subprocess.TimeoutExpired("reader", 90)
         self.submit(reader=timeout)
         self.assertEqual(catalog.submissions(self.data)[1]["latest"]["stop"]["code"], "axiom-time")
-        self.assertIsNone(self.approve())
+        self.assertTrue(self.approve())
 
     def test_writer_records_its_own_time_beside_the_time_of_the_check(self):
         def record():
@@ -1576,9 +1592,9 @@ class Jobs(TestCase):
         self.assertEqual(observed["document_indices"], [0, 2])
         self.assertEqual(observed["outcome"], "incomplete")
         self.assertEqual(observed["documents"][1]["stop"]["code"], "status-not-200")
-        self.assertIsNone(self.approve())
+        self.assertTrue(self.approve())
 
-    def test_zero_axioms_with_unread_statements_cannot_be_offered_for_listing(self):
+    def test_zero_axioms_with_unread_statements_can_be_listed(self):
         def reader(folder, documents):
             report = simulated_reader(folder, documents)
             report["documents"][0].update(axioms=0, unparsed=1, unparsed_examples=["urn:test:triple"])
@@ -1590,11 +1606,11 @@ class Jobs(TestCase):
         self.assertEqual(latest["outcome"], "refused")
         self.assertEqual(latest["stop"]["code"], "axiom-unparsed")
         for text in (self.reply.read_text(), (self.site("zero") / "submissions/1/index.html").read_text()):
-            self.assertNotIn("A curator can now review", text)
+            self.assertIn("A curator can now review", text)
             self.assertIn("close and reopen", text)
-        self.assertIsNone(self.approve())
+        self.assertTrue(self.approve())
 
-    def test_reader_disagreement_prevents_review_even_with_an_axiom_limit(self):
+    def test_reader_disagreement_is_visible_at_review_even_with_an_axiom_limit(self):
         for n, code in enumerate(("axiom-guessed", "axiom-unparsed", None), 1):
             def reader(folder, documents):
                 report = simulated_reader(folder, documents)
@@ -1609,14 +1625,15 @@ class Jobs(TestCase):
             page = (self.site(f"disagree-{n}") / f"submissions/{n}/index.html").read_text()
             for text in (self.reply.read_text(), page):
                 self.assertIn("The two readers disagree", text)
+                self.assertIn("disagree on the version IRI", text)
                 self.assertIn("catalog’s readers may have resolved a relative name differently", text)
                 self.assertNotIn("had to guess", text)
                 self.assertNotIn("Declare these annotation properties", text)
-                self.assertNotIn("A curator can now review", text)
+                self.assertIn("A curator can now review", text)
                 self.assertIn("close and reopen", text)
             self.assertIn("The check found a problem in 2 files", page)
             self.assertNotIn("The check stopped for 2 files", page)
-            self.assertIsNone(self.approve(n))
+        self.assertTrue(self.approve(n))
 
     def test_multiple_headers_explain_only_a_disagreement_in_that_file(self):
         extra = b'<urn:test:second> a owl:Ontology ; owl:imports <urn:test:extra> .\n'
@@ -1635,7 +1652,7 @@ class Jobs(TestCase):
             for text in (self.reply.read_text(), Markup(page).text):
                 self.assertIn("The two readers disagree", text)
                 self.assertIn("catalog maintainers", text)
-                self.assertNotIn("A curator can now review", text)
+                self.assertIn("A curator can now review", text)
                 if multiple == conflict:
                     subject = "The main file" if conflict == 0 else "Imported file 1"
                     self.assertIn(subject + " has several ontology headers", text)
@@ -1646,7 +1663,7 @@ class Jobs(TestCase):
                     self.assertNotIn("may have used different headers", text)
                     self.assertNotIn("publisher can check", text)
                     self.assertIn("resolved a relative name differently", text)
-            self.assertIsNone(self.approve(n))
+        self.assertTrue(self.approve(n))
 
     def test_no_header_selected_when_each_ontology_imports_the_other(self):
         self.source.routes[ROOT] = 200, (turtle(ROOT, [LEAF])
@@ -1982,7 +1999,7 @@ class Jobs(TestCase):
         self.submit()
         self.assertEqual(self.source.asked, [ROOT])
         self.assertEqual(catalog.submissions(self.data)[1]["latest"]["stop"]["code"], "invalid-iri")
-        self.assertIsNone(self.approve())
+        self.assertTrue(self.approve())
         for directory in (self.out, self.data, self.site("no-mail")):
             for path in directory.rglob("*"):
                 if path.is_file():

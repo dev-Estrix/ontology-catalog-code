@@ -52,8 +52,13 @@ class Match(NamedTuple):
                 # The file at the recorded address names an IRI, and somebody else may hold the address of that IRI.
                 facts.append(f"The recorded address is {self.address}. The file for listing was read elsewhere, "
                              "at its ontology IRI.")
-            facts.append(f"November recorded the ontology IRI {self.ontology_iri}, and this file declares none."
-                         if self.ontology_iri else "November recorded no ontology IRI for it.")
+            if not self.ontology_iri:
+                facts.append("November recorded no ontology IRI for it.")
+            elif row["latest"].get("syntax"):
+                facts.append(f"November recorded the ontology IRI {self.ontology_iri}, and this file declares none.")
+            else:
+                facts.append(f"November recorded the ontology IRI {self.ontology_iri}. "
+                             "The catalog could not read the header of this file.")
         elif self.by == "iri" and row["latest"]["ontology_iri"] != self.ontology_iri:
             facts.append(f"November wrote the ontology IRI as {self.ontology_iri}, "
                          "and this file writes it another way.")
@@ -65,7 +70,7 @@ def _document(address):
 
 
 def match(records: Path, row: dict) -> Match | None:
-    """Return the November entry of an unlisted submission whose file was read.
+    """Return the November entry of an unlisted submission whose file arrived.
 
     The listed address is the entered one, or the file's own IRI if the file was read there too.
     An IRI that a file merely declares is never an address of that file. A match by the IRI alone

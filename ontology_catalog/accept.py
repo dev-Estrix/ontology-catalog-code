@@ -8,12 +8,12 @@ import re
 from .catalog import number, submissions
 from . import history, keys, waits
 from .disclosure import check_runner, protect
-from .evidence import MAX_RESULT, fault, load, packed, require, utc, validate
+from .evidence import MAX_RESULT, fault, has_file, load, packed, require, utc, validate
 from .files import comment, save
 from .jobs import address_stop, binding, check_plan, next_check, plan, secondary
 from .reading import target, utc_now
-from .register import active, candidate, pending, recheck, site_url
-from .pages import address_change, attempt_outcome, header_notice, issue_stop, november_notice, separate_result
+from .register import active, can_be_listed, candidate, pending, recheck, site_url
+from .pages import REVIEW, address_change, attempt_outcome, header_notice, issue_stop, november_notice, separate_result
 from .process import _stopped
 from .stops import place
 
@@ -243,7 +243,7 @@ def _pending_attempt(number, address, first, alternate, previous):
     failed_at = previous.get("pending_iri_stop_at")
     if previous.get("retry_submitted") and not _main_paused(previous["latest"]):
         failed_at = previous["latest"]["checked_at"]
-    if _missing_main(first):
+    if _missing_main(first) and not has_file(first):
         # A failed retry must not authorize listing either older reading.
         kept = dict(previous, latest=first)
         kept.pop("retry_submitted", None)
@@ -302,6 +302,8 @@ def _intake(args, expected, results):
     saved = submissions(args.data)
     previous = saved.get(n)
     row = _pending_attempt(n, item["address"], first, alternate, previous)
+    # An earlier listing's first readable name can be in a later check, outside its submission file.
+    assigned = active(args.records, args.data) if args.records is not None and can_be_listed(row) else {}
     repeated_limit = (previous and not previous["address"] and item.get("stop") == "open-limit"
                       and (previous["latest"]["stop"] or {}).get("code") == "open-limit"
                       and (first["stop"] or {}).get("code") == "open-limit")
@@ -310,9 +312,11 @@ def _intake(args, expected, results):
         save(args.data / "submissions" / f"{n}.json", dict(row, recorded_at=utc_now()))
     latest = row["latest"]
     result = attempt_outcome(row)
-    assigned = {r["key"]: r for r in saved.values() if r.get("key") and not r.get("duplicate_of")}
     notice = november_notice(args.records, row, assigned)
-    detail = issue_stop(row, notice=notice) if latest["stop"] else notice or "A curator can now review the reading."
+    if latest["stop"]:
+        detail = issue_stop(row, notice=notice)
+    else:
+        detail = notice or (REVIEW if can_be_listed(row) else "")
     detail = " ".join(filter(None, (detail, header_notice(args.records, row, assigned), separate_result(row),
                                     address_change(row, notice=notice))))
     message = f"{result}. {detail}\n\n[Open submission #{n}]({_link(n)})."

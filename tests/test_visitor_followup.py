@@ -458,6 +458,30 @@ class VisitorFollowup(unittest.TestCase):
         page = text(pages.submission(register.pending(12, self.address, limited)))
         self.assertIn("six hours and until the server's pause is over", page)
 
+    def test_history_names_a_missing_answer_only_for_the_exact_retained_reading(self):
+        from ontology_catalog.evidence import digest
+        failed = missing(self.address, status=None)
+        doc = failed["documents"][0]
+        doc["detail"] = {"rule": "no-answer"}
+        doc["stop"] = failed["stop"] = stops.explain("answer-not-read", detail=doc["detail"])
+        sequence(self.item, self.first, failed)
+        line = self.item["history"][-1]
+        line["reading_sha256"] = digest(failed)
+        line["imports"] = []
+        self.item["history"][0]["imports"] = []
+        before = deepcopy(self.item)
+        for html in (pages.submission(self.item), pages.listing(self.item)):
+            page = text(html)
+            self.assertIn("newest first (2) no file received", page)
+            self.assertIn("outcome no file received", page.split("check records")[-1])
+            self.assertNotIn("no complete file confirmed", page)
+            self.assertIn("before the catalog received an http response", page)
+        self.assertEqual(self.item, before)
+        line["reading_sha256"] = "a" * 64
+        page = text(pages.listing(self.item))
+        self.assertIn("newest first (2) no complete file confirmed", page)
+        self.assertIn("outcome no complete file confirmed", page.split("check records")[-1])
+
     def test_a_cut_transfer_cannot_be_compared(self):
         for code in ("body-cut", "too-large", "answer-not-read"):
             cut = missing(self.address, status=200)

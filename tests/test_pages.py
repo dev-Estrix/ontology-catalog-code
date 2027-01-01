@@ -133,8 +133,9 @@ class PageTests(unittest.TestCase):
                     latest=reading(1, None, "header-only"))
         text = Markup(pages.submission(item)).text
         for phrase in ("Submission #12", "Not listed", "Only the header", "check the axioms",
-                       "cannot be listed", "None declared", "https://example.org/plants"):
+                       "None declared", "https://example.org/plants"):
             self.assertIn(phrase, text)
+        self.assertNotIn("cannot be listed", text)
         self.assertNotIn("Open listing", text)
         self.assertNotIn(item["address"], pages.home([item]))
 
@@ -672,7 +673,60 @@ class PageTests(unittest.TestCase):
             for text in (pages.issue_stop(item), Markup(pages.submission(item)).text):
                 self.assertIn("The main file has several ontology headers", text)
                 self.assertNotIn("relative name", text)
-                self.assertNotIn("A curator can now review", text)
+                self.assertIn("A curator can now review", text)
+
+    def test_multiple_headers_and_a_different_import_disagreement_keep_the_recorded_scope(self):
+        from ontology_catalog import evidence, reading as reader, register
+        from tests.practice import Practice, ROOT, LEAF, turtle
+        from tests.test_evidence import answer
+        source = Practice()
+        source.routes[ROOT] = 200, turtle(ROOT, [LEAF]) + b"<urn:test:second> a owl:Ontology ."
+        headers = reader.inspect(ROOT, source)
+        report = answer(headers["documents"])
+        report["documents"][0]["ontology_iri"] = "urn:test:second"
+        report["documents"][1]["version_iri"] = LEAF + "/other"
+        current = evidence.combine(headers, report)
+        with patch.object(evidence, "headers_disagree", return_value=True):
+            old = evidence.combine(headers, report)
+        self.assertNotEqual(old["stop"]["where"], current["stop"]["where"])
+        for check in (old, current):
+            item = register.pending(12, ROOT, check)
+            page = Markup(pages.submission(item)).text.split("Evidence as read")[0]
+            self.assertIn("Main file · " + ROOT if check is old else "Imported file 1 · " + LEAF, page)
+            for text in (pages.issue_stop(item), page):
+                self.assertIn(check["stop"]["where"], text)
+                self.assertIn("resolved a relative name differently", text)
+                self.assertEqual("may have used different headers" in text, check is old)
+                self.assertIn("A curator can now review", text)
+
+    def test_together_only_remedy_for_saved_readings_and_the_separate_check(self):
+        from ontology_catalog import evidence, reading as reader, register
+        from ontology_catalog.stops import explain
+        from tests.practice import Practice, ROOT, LEAF, turtle
+        from tests.test_evidence import answer
+        source = Practice()
+        source.routes[ROOT] = 200, turtle(ROOT + "/different", [LEAF])
+        headers = reader.inspect(ROOT, source)
+        report = answer(headers["documents"])
+        report.update(with_imports=False, closure_axioms=None, code="axiom-parse")
+        for doc in report["documents"]:
+            doc["undeclared_annotations"] = None
+        check = evidence.combine(headers, report)
+        check["stop"]["remedy"] = original = explain("axiom-parse")["remedy"]
+        waiting = register.pending(12, ROOT, check)
+        entered = ROOT + "/submitted"
+        source.routes[entered] = 200, turtle(ROOT)
+        direct = reader.inspect(entered, source)
+        submitted = evidence.combine(direct, answer(direct["documents"]))
+        separate = register.pending(13, entered, submitted, check)
+        for text in (pages.issue_stop(waiting), Markup(pages.submission(waiting)).text):
+            self.assertNotIn("A curator can now review", text)
+            self.assertIn("needs a new check", text)
+        for text in (pages.issue_stop(waiting), Markup(pages.submission(waiting)).text,
+                     pages.separate_result(separate)):
+            self.assertIn("how the reader loads their imports together", text)
+            self.assertNotIn("XML limits", text)
+        self.assertEqual(check["stop"]["remedy"], original)
 
     def test_old_stop_locates_the_disagreement_instead_of_the_axiom_limit(self):
         from ontology_catalog import evidence, reading as reader

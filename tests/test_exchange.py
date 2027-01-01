@@ -6,6 +6,7 @@ import json
 import unittest
 
 from ontology_catalog import exchange
+from ontology_catalog.stops import explain
 
 
 def entry():
@@ -25,7 +26,8 @@ def entry():
         "owl": {"documents": [{"axioms": 5, "logical_axioms": 0}],
                 "with_imports": True, "closure_axioms": 8},
     }
-    later = dict(reading, checked_at="2026-01-03T08:00:00Z", version_iri=iri + "/v2")
+    later = dict(deepcopy(reading), checked_at="2026-01-03T08:00:00Z", version_iri=iri + "/v2")
+    later["documents"][0]["sha256"] = "c" * 64
     stopped = {
         "checked_at": "2026-01-04T08:00:00Z", "outcome": "refused",
         "stop": {"code": "status-not-200"}, "documents": [],
@@ -35,8 +37,22 @@ def entry():
         "name_source": "dcterms:title", "practice": False, "status": "listed",
         "day_added": "2026-01-02", "address": iri + ".ttl", "listed_address": iri,
         "listed": reading, "last_successful": later, "latest": stopped, "change": "root",
-        "submitted": reading, "alternate": None, "history": [stopped],
+        "compared_at": later["checked_at"], "submitted": reading, "alternate": None, "history": [stopped],
     }
+
+
+def stopped_entry():
+    row = entry()
+    root = dict(row["listed"]["documents"][0], syntax=None)
+    reading = {
+        "checked_at": row["listed"]["checked_at"], "outcome": "refused",
+        "stop": explain("parse-failed"), "syntax": None, "documents": [root],
+        "ontology_iri": None, "version_iri": None, "title": None, "imports": [],
+    }
+    row.update(name="marsh", name_source="address", listed=reading, latest=reading, submitted=reading,
+               last_successful=None, change="main-unchanged", compared_at=reading["checked_at"],
+               history=[{"received": True, "read": False}])
+    return row
 
 
 class ExchangeTests(unittest.TestCase):
@@ -55,7 +71,7 @@ class ExchangeTests(unittest.TestCase):
         self.assertEqual(item["version_iri"]["value"], row["listed"]["version_iri"])
         self.assertEqual(item["inspected_at"], row["latest"]["checked_at"])
         for field in ("listed", "last_successful", "latest", "submitted", "alternate",
-                      "history", "change", "address", "listed_address", "number"):
+                      "history", "change", "compared_at", "address", "listed_address", "number"):
             self.assertEqual(item[field], row[field])
         item["history"].clear()
         self.assertEqual(len(row["history"]), 1)
@@ -82,6 +98,8 @@ class ExchangeTests(unittest.TestCase):
             self.assertEqual(summary[field], detail[field]["value"])
         self.assertEqual(summary["added"], detail["added"]["date"])
         self.assertEqual(summary["inspected_at"], detail["inspected_at"])
+        for field in ("change", "compared_at"):
+            self.assertEqual(summary[field], detail[field])
         encoded = (json.dumps(detail, ensure_ascii=False, indent=2, sort_keys=True) + "\n").encode()
         self.assertEqual(summary["entry_size"], len(encoded))
         self.assertEqual(summary["entry_sha256"], sha256(encoded).hexdigest())
@@ -110,9 +128,135 @@ class ExchangeTests(unittest.TestCase):
         self.assertIsNone(item["name"]["property"])
         self.assertIsNone(item["ontology_iri"])
         self.assertIsNone(item["version_iri"])
+        self.assertEqual(item["not_stated"], ["ontology_iri", "version_iri"])
+        self.assertEqual(item["not_read"], [])
         summary, = exchange.index([row], None, "")["ontologies"]
         self.assertEqual(summary["absent"], {"ontology_iri": "not_stated", "version_iri": "not_stated"})
         self.assertIsNone(summary["ontology_iri"])
+
+    def test_received_file_with_a_parse_stop_is_listed_with_unknown_identifiers(self):
+        row = stopped_entry()
+        item = exchange.listing(row)
+        self.assertEqual(item["status"], "listed")
+        self.assertEqual(item["distributions"][0]["source"]["outcome"], "yes")
+        self.assertEqual(item["not_read"], ["ontology_iri", "version_iri"])
+        self.assertEqual(item["not_stated"], [])
+        self.assertEqual(item["statistics"], {"file": None, "closure": None})
+        self.assertIsNone(item["last_successful"])
+        self.assertEqual(item["change"], "main-unchanged")
+        self.assertEqual(item["compared_at"], item["listed"]["checked_at"])
+        self.assertEqual(item["listed"]["stop"], explain("parse-failed"))
+        self.assertEqual(item["history"], [{"received": True, "read": False}])
+        result = exchange.index([row], None, "")
+        self.assertEqual(result["counts"]["ontologies"], 1)
+        self.assertEqual(result["counts"]["by_serialization"], {"not-read": 1})
+        summary, = result["ontologies"]
+        self.assertEqual(summary["absent"], {"ontology_iri": "not_read", "version_iri": "not_read"})
+        for scope in ("listed", "latest"):
+            self.assertEqual(summary[scope + "_outcome"], "refused")
+            self.assertEqual(summary[scope + "_stop_code"], "parse-failed")
+
+    def test_unselected_headers_do_not_make_identifiers_absent_from_the_file(self):
+        row = entry()
+        check = row["listed"]
+        check.update(ontology_iri=None, version_iri=None, other_headers=["urn:test:a", "urn:test:b"])
+        item = exchange.listing(row)
+        self.assertEqual(item["not_stated"], [])
+        self.assertEqual(item["not_read"], ["ontology_iri", "version_iri"])
+        self.assertEqual(item["listed"]["other_headers"], check["other_headers"])
+
+    def test_missing_import_preserves_file_counts_and_the_failed_request(self):
+        row = entry()
+        check = row["listed"]
+        stop = explain("status-not-200", status=404, imported=True)
+        check.update(outcome="incomplete", stop=stop)
+        check["documents"][1].update(status=404, sha256=None, bytes=None, syntax=None, ontology_iri=None, stop=stop)
+        check["owl"].update(with_imports=False, closure_axioms=None)
+        row.update(last_successful=None, change="main-unchanged", latest=check, compared_at=check["checked_at"])
+        item = exchange.listing(row)
+        self.assertEqual(item["listed"]["stop"], stop)
+        dependency, = item["imports"]
+        self.assertEqual(dependency["status"], 404)
+        self.assertIsNone(dependency["sha256"])
+        self.assertIsNone(dependency["loaded"])
+        self.assertEqual(item["statistics"]["file"]["axioms"], 5)
+        self.assertIsNone(item["statistics"]["closure"])
+        summary, = exchange.index([row], None, "")["ontologies"]
+        self.assertEqual(summary["listed_outcome"], "incomplete")
+        self.assertEqual(summary["listed_stop_code"], "status-not-200")
+
+    def test_identifier_disagreement_keeps_both_readers_and_the_listing(self):
+        row = entry()
+        check = row["listed"]
+        check.update(outcome="incomplete", stop=explain("reader-disagreement"))
+        report, = check["owl"]["documents"]
+        report.update(ontology_iri=check["ontology_iri"], version_iri="urn:test:other", imports=check["imports"])
+        row.update(last_successful=None, change="main-unchanged", latest=check, compared_at=check["checked_at"])
+        item = exchange.listing(row)
+        self.assertEqual(item["listed"], check)
+        self.assertEqual(item["version_iri"]["value"], check["version_iri"])
+        self.assertTrue(item["version_iri"]["disagreement"])
+        self.assertFalse(item["ontology_iri"]["disagreement"])
+        summary, = exchange.index([row], None, "")["ontologies"]
+        self.assertEqual(summary["status"], "listed")
+        self.assertEqual(summary["listed_stop_code"], "reader-disagreement")
+
+        # A disagreement over imports does not turn a choice of another header
+        # into a disagreement over the identifiers.
+        check["other_headers"] = ["urn:test:b"]
+        report.update(ontology_iri="urn:test:b", imports=[])
+        item = exchange.listing(row)
+        self.assertFalse(item["ontology_iri"]["disagreement"])
+        self.assertFalse(item["version_iri"]["disagreement"])
+        self.assertEqual(item["listed"]["stop"]["code"], "reader-disagreement")
+
+    def test_recovery_retains_the_listed_stop_and_first_file(self):
+        row = stopped_entry()
+        before = exchange.listing(row)
+        later = entry()["last_successful"]
+        later.update(ontology_iri=None, version_iri=None)
+        row.update(latest=later, last_successful=later, change="root", compared_at=later["checked_at"])
+        row["history"].append({"received": True, "read": True})
+        after = exchange.listing(row)
+        for field in ("id", "name", "listed", "distributions", "not_read", "statistics"):
+            self.assertEqual(after[field], before[field])
+        self.assertEqual(after["last_successful"], later)
+        self.assertEqual([event["read"] for event in after["history"]], [False, True])
+        summary, = exchange.index([row], None, "")["ontologies"]
+        self.assertEqual(summary["inspected_at"], later["checked_at"])
+        self.assertEqual(summary["compared_at"], later["checked_at"])
+        self.assertEqual(summary["change"], "root")
+        self.assertEqual(summary["listed_stop_code"], "parse-failed")
+        self.assertEqual(summary["latest_outcome"], "complete")
+        self.assertIsNone(summary["latest_stop_code"])
+
+    def test_comparison_can_rest_on_a_partial_check_between_an_older_success_and_an_outage(self):
+        row = stopped_entry()
+        older = entry()["listed"]
+        older["checked_at"] = "2026-01-01T08:00:00Z"
+        row.update(last_successful=older, latest=entry()["latest"], compared_at="2026-01-03T08:00:00Z")
+        for change in ("main-unchanged", "root"):
+            with self.subTest(change=change):
+                row["change"] = change
+                summary, = exchange.index([row], None, "")["ontologies"]
+                for data in (exchange.listing(row), summary):
+                    self.assertEqual(data["change"], change)
+                    self.assertEqual(data["compared_at"], "2026-01-03T08:00:00Z")
+                    self.assertEqual(data["inspected_at"], row["latest"]["checked_at"])
+                self.assertEqual(exchange.listing(row)["last_successful"], older)
+
+    def test_later_full_reading_of_the_same_main_file_has_its_own_result(self):
+        row = entry()
+        later = dict(deepcopy(row["listed"]), checked_at="2026-01-03T08:00:00Z")
+        row["listed"].update(outcome="incomplete", stop=explain("status-not-200", status=404, imported=True))
+        row["listed"]["documents"][1].update(status=404, sha256=None, bytes=None, syntax=None, ontology_iri=None)
+        row["listed"]["owl"].update(with_imports=False, closure_axioms=None)
+        row.update(last_successful=later, change="read-since-listing", compared_at=later["checked_at"])
+        summary, = exchange.index([row], None, "")["ontologies"]
+        self.assertEqual(summary["change"], "read-since-listing")
+        self.assertEqual(summary["compared_at"], later["checked_at"])
+        self.assertEqual(summary["latest_outcome"], "refused")
+        self.assertEqual(exchange.listing(row)["change"], "read-since-listing")
 
     def test_imports_use_their_own_doc_and_statistics_distinguish_missing_from_zero(self):
         row = entry()
@@ -171,6 +315,14 @@ class ExchangeTests(unittest.TestCase):
         self.assertIn("pending_iri_stop_at", limits)
         self.assertIn("unchanged when the listed reading is the only one", limits)
         self.assertIn("last_successful null until a curator lists", limits)
+        self.assertIn("even when the check stops", limits)
+        self.assertIn("last_successful stays null until a check supports comparison", limits)
+        self.assertIn("Only an unlisted submission has a null change", limits)
+        self.assertIn("compared_at dates the check behind change", limits)
+        self.assertIn("last_successful is older or null", limits)
+        self.assertIn("main-unchanged", limits)
+        self.assertIn("read-since-listing", limits)
+        self.assertIn("not_read means the header reader could not read or choose a header", limits)
         self.assertIn("version_iri and sha256", limits)
         self.assertIn("recorded_at is the time at which the catalog recorded the latest check", limits)
         self.assertIn("imports lists the recorded imports", limits)
@@ -187,6 +339,9 @@ class ExchangeTests(unittest.TestCase):
         self.assertIn("axiom-guessed or axiom-unparsed can also contain a disagreement", limits)
         self.assertIn("document_indices to match each entry in owl.documents", limits)
         self.assertIn("ontology_iri, version_iri and imports", limits)
+        self.assertIn("other_headers, the catalog compares only the imports", limits)
+        self.assertIn("on the header reader alone", limits)
+        self.assertIn("recorded as reader-disagreement keeps that result", limits)
         self.assertIn("event_sha256 covers all stored fields except itself", limits)
         self.assertIn("The records do not store it", limits)
 
@@ -203,7 +358,8 @@ class ExchangeTests(unittest.TestCase):
 
     def test_ineligible_and_duplicate_entries_are_refused(self):
         row = entry()
-        for item in (dict(row, key=None), dict(row, duplicate_of=2), dict(row, listed=None)):
+        for item in (dict(row, key=None), dict(row, duplicate_of=2), dict(row, listed=None),
+                     dict(row, change=None), dict(row, compared_at=None)):
             with self.assertRaises(ValueError):
                 exchange.listing(item)
         with self.assertRaises(ValueError):

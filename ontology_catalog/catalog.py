@@ -97,6 +97,9 @@ def intake(n, address, data, transport):
 
 def _visible(row):
     """A waiting submission shows identifiers, never text quoted from the file."""
+    # This notice is derived from all current decisions. An earlier one may be out of date.
+    if "identity_notice" in row:
+        row = {key: value for key, value in row.items() if key != "identity_notice"}
     if row["key"]:
         return row
     public = deepcopy(row)
@@ -113,6 +116,7 @@ def _visible(row):
 
 def _render(rows, site, run, base_url, preview, records=None):
     from . import exchange, pages
+    from .register import frees_its_address, identity_notice
 
     def emit(route, html, record):
         if preview and route in ("", "about"):
@@ -143,6 +147,8 @@ def _render(rows, site, run, base_url, preview, records=None):
     for row in rows:
         if row.get("key") and not row.get("duplicate_of"):
             assigned[row["key"]] = row
+            if frees_its_address(row):
+                continue
             for address in (row.get("address"), row.get("listed_address")):
                 if isinstance(address, str) and address:
                     owners.setdefault(target(address), row)
@@ -152,6 +158,11 @@ def _render(rows, site, run, base_url, preview, records=None):
         route = f"submissions/{n}"
         key = row["key"]
         try:
+            # A conflict depends on the other listings at build time. Never save it in the reading.
+            if (key and row.get("status") != "withdrawn" and records is not None
+                    and row["latest"].get("ontology_iri")):
+                if notice := identity_notice(records, assigned, row):
+                    row = dict(row, identity_notice=notice)
             other = owners.get(target(row["address"])) if not key and row.get("address") else None
             submission = pages.submission(row, other=other, records=records, assigned=assigned)
             encode(row).encode()
@@ -189,6 +200,8 @@ def _render(rows, site, run, base_url, preview, records=None):
                 label = "Waiting for review"
             elif pages._outcome(row["latest"]) == "No file received":
                 label = "No file received at the latest check"
+            elif not row.get("last_successful"):
+                label = "Listed with no successful reading yet"
             elif row["latest"]["stop"]:
                 label = "Latest check stopped"
             elif (len(timeline) >= 3 and timeline[-3].get("received")
@@ -198,6 +211,8 @@ def _render(rows, site, run, base_url, preview, records=None):
                 label = "The latest check finished after an earlier check stopped"
             elif run and row.get("listed_at") and row["listed_at"] > run["checked_at"]:
                 label = "Listed after the latest run"
+            elif row["change"] == "read-since-listing":
+                label = "The readers finished on a later check"
             elif row["change"] == "imports":
                 label = "Only the imported file changed"
             elif row["change"] == "unchanged" and pages._only_listed_reading(row, row["last_successful"]):

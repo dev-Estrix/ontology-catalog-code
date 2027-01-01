@@ -9,7 +9,7 @@ from . import keys
 from .reading import MAX_TOTAL, MAX_BYTES, header_settings, reading, target
 from .checks import _name, validate_documents
 from .disclosure import counted
-from .stops import ONLY_TOGETHER, explain
+from .stops import ONLY_TOGETHER, TOGETHER_REMEDY, explain
 from .fetch import WORDS, RULES
 
 READER_SHA256 = "16a73c074f3df359a7338a84b4e0788785fe06117f931bb9796e9619ea776105"
@@ -36,6 +36,8 @@ FETCH_STOPS = {
     "redirect-limit", "redirect-not-accepted", "status-not-200", "too-many-requests",
     "too-large", "body-cut", "answer-not-read",
 }
+# What arrived at these stops is no ontology file in any syntax.
+NO_FILE = {"web-page", "empty-body"}
 
 
 def require(ok):
@@ -174,18 +176,18 @@ def _compare(report, docs):
 
 
 def same_ontology(one, other):
-    """Whether two files name one ontology. A publisher who moves from http to https still names the same one.
+    """Whether two files name one ontology. A publisher who moves from http to https still names the same one."""
+    return keys.normalized(one) == keys.normalized(other)
 
-    Where the rule for names says nothing, only the same characters are the same name.
-    """
-    try:
-        return one == other or keys.normalized(one) == keys.normalized(other)
-    except keys.Incomparable:
-        return False
+
+def has_file(value):
+    """The main file arrived whole. Nothing that a check finds in it decides whether it can be listed."""
+    main = (value["documents"] or [{}])[0]
+    return bool(main.get("sha256")) and (main.get("stop") or {}).get("code") not in NO_FILE
 
 
 def successful(value, identity):
-    """Both readers read the full scope. Unparsed statements can still limit the result.
+    """Both readers read the full scope, so the reading can be compared. Unparsed statements can still limit the result.
 
     A reading that was recorded as a disagreement stays one, even if the present rule would see none in it.
     """
@@ -259,6 +261,7 @@ def _reader_stop(code, report, docs):
         stop["where"] = "The check stopped while examining the submitted file and its imports."
         if code == "axiom-parse" and all_read:
             stop["cause"] = ONLY_TOGETHER
+            stop["remedy"] = TOGETHER_REMEDY
     return stop
 
 

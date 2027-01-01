@@ -7,9 +7,9 @@ from urllib.parse import urlsplit
 
 from .checks import _name
 from .disclosure import WITHHELD
-from .evidence import digest, disagreement_where, headers_disagree, successful
+from .evidence import digest, disagreement_where, has_file, headers_disagree, successful
 from .reading import repository, target
-from .stops import explain
+from .stops import ONLY_TOGETHER, TOGETHER_REMEDY, explain
 
 
 NAME = "Ontology Catalog"
@@ -18,6 +18,9 @@ COMPLETE = "Every file was retrieved and read. This says nothing about the ontol
 RUN_ENDED = "The daily check ended before it asked for this file."
 ANNOTATION_LIMIT = explain("axiom-guessed")["cause"]
 LIMITED_REVIEW = "A curator can now review this submission with that limitation. It has not been listed."
+REVIEW = "A curator can now review this submission for listing."
+INCLUSION = ("A publicly available RDF file with a valid catalog record can be listed whatever the checks find. "
+             "The catalog reports the results without rating the file.")
 OUTCOMES = {
     "complete": "Complete as read",
     "incomplete": "Incomplete as read",
@@ -160,9 +163,14 @@ def _listed_note(row):
     when = ""
     if row.get("listed_at"):
         when = " on " + _date({"checked_at": row["listed_at"]})
-    return (f'<p class="muted">The listed reading was made on {_date(row["listed"])}. '
-            f'The curator, who decides what the catalog lists, chose it{when} '
-            'as the reference for later checks. The choice does not endorse the ontology.</p>')
+    result = row["listed"]
+    choice = f"The curator, who decides what the catalog lists, chose it{when}"
+    if not row.get("identity_notice") and (result["outcome"] == "complete" or _limitation(result)):
+        choice += " as the reference for later checks"
+    else:
+        choice += f" with the result “{_outcome(result)}”"
+    return (f'<p class="muted">The listed reading was made on {_date(result)}. '
+            f'{choice}. The choice does not endorse the ontology.</p>')
 
 
 def _simulation(row):
@@ -206,26 +214,39 @@ def _event_reason(event):
     return event.get("reason")
 
 
-def _event_summary(event, ordinal):
-    reason = _event_reason(event)
+def _event_words(event, retained):
+    """Use the detail of this exact reading only. Compact events do not keep response details."""
+    reading = retained.get(event.get("reading_sha256"))
+    code = event.get("code")
+    if reading and code == (reading.get("stop") or {}).get("code"):
+        if code == "answer-not-read":
+            doc = _stopped_document(reading, reading["stop"])
+            return _outcome(reading), explain(code, detail=doc.get("detail"))["cause"]
+        if code == "axiom-parse" and reading["stop"]["cause"] == ONLY_TOGETHER:
+            return _outcome(reading), ONLY_TOGETHER
+    return _outcome(event), _event_reason(event)
+
+
+def _event_summary(event, ordinal, retained):
+    outcome, reason = _event_words(event, retained)
     if not reason:
         if event["outcome"] == "complete":
             reason = COMPLETE
         elif event.get("code"):
             reason = f'The check recorded the stop code {event["code"]}.'
-    summary = f'{_outcome(event)} · {_date(event)}'
+    summary = f'{outcome} · {_date(event)}'
     if reason:
         summary += f'<br>{_text(reason)}'
     return (f'{summary} <a href="#check-{ordinal}">Evidence for check {ordinal}</a>')
 
 
-def _timeline(row):
+def _timeline(row, retained):
     events = row.get("history", [])
     if len(events) < 2:
         return ""
     entries = []
     for ordinal, event in reversed(list(enumerate(events, 1))):
-        entries.append(f'<li>{_event_summary(event, ordinal)}</li>')
+        entries.append(f'<li>{_event_summary(event, ordinal, retained)}</li>')
     return (f'<details><summary>Recorded listing checks, newest first ({len(events)})</summary>'
             f'<ol>{"".join(entries)}</ol></details>')
 
@@ -254,24 +275,31 @@ def _import_facts(event, retained):
     return "".join(facts)
 
 
-def _event_evidence(row):
-    events = row.get("history", [])
-    if len(events) < 2:
-        return ""
+def _retained_readings(row):
     retained = {}
-    if any("imports" not in event and "imports_as_in" not in event for event in events):
+    if any(event.get("code") in ("answer-not-read", "axiom-parse")
+           or ("imports" not in event and "imports_as_in" not in event) for event in row.get("history", [])):
         for field in ("listed", "last_successful", "latest", "alternate", "submitted"):
             reading = row.get(field)
             if reading and "documents" in reading:
                 retained[digest(reading)] = reading
+    return retained
+
+
+def _event_evidence(row, retained):
+    events = row.get("history", [])
+    if len(events) < 2:
+        return ""
     sections = []
     for ordinal, event in reversed(list(enumerate(events, 1))):
-        facts = [_fact("Outcome", _outcome(event))]
+        outcome, reason = _event_words(event, retained)
+        facts = [_fact("Outcome", outcome)]
         for field, label in (("reason", "What happened"), ("status", "HTTP status"),
-                             ("code", "Stop code"), ("version_iri", "Main file version IRI as read"),
+                             ("code", "Stop code"), ("ontology_iri", "Main file ontology IRI as read"),
+                             ("version_iri", "Main file version IRI as read"),
                              ("root_sha256", "Main file SHA-256"),
                              ("reading_sha256", "SHA-256 of this check’s record")):
-            value = _event_reason(event) if field == "reason" else event.get(field)
+            value = reason if field == "reason" else event.get(field)
             if value is not None:
                 note = (" This digest changes with the check time, even when the files are the same."
                         if field == "reading_sha256" else "")
@@ -305,7 +333,10 @@ def _import_change(listed, current, events):
     old = {doc["asked"]: doc for doc in before[1:]}
     new = {doc["asked"]: doc for doc in after[1:]}
     changed = sorted(address for address in old.keys() & new.keys()
-                     if old[address].get("sha256") != new[address].get("sha256"))
+                     if old[address].get("sha256") and new[address].get("sha256")
+                     and old[address]["sha256"] != new[address]["sha256"])
+    unavailable = sorted(address for address in old.keys() & new.keys()
+                         if not old[address].get("sha256") or not new[address].get("sha256"))
     added = sorted(new.keys() - old.keys())
     removed = sorted(old.keys() - new.keys())
     moved = before[0].get("answered") != after[0].get("answered")
@@ -322,6 +353,9 @@ def _import_change(listed, current, events):
                      f"The check on {_date(current)} recorded {now}")
     items.extend(f"New in this check · {_requested(new[a])}" for a in added)
     items.extend(f"Only in the listed reading · {_requested(old[a])}" for a in removed)
+    for address in unavailable:
+        when = "at listing" if not old[address].get("sha256") else "at the later check"
+        items.append(f"{_requested(new[address])} · No copy received {when}. The contents could not be compared")
     subject = "One imported file" if len(items) == 1 and changed else "The imports"
     text = f"{subject} changed since the listed reading of {_date(listed)}"
     if items:
@@ -364,6 +398,13 @@ def _disagreement_advice(reading, conflicts):
     words = explain("reader-disagreement")
     several = [i for i in conflicts if reading["documents"][i].get("other_headers")]
     if not several:
+        reports = (reading.get("owl") or {}).get("documents", [])
+        indices = reading.get("document_indices", range(len(reports)))
+        fields = {"ontology_iri": "the ontology IRI", "version_iri": "the version IRI", "imports": "the imports"}
+        differences = {field for i, report in zip(indices, reports, strict=True) if i in conflicts
+                       for field in fields if report.get(field) != reading["documents"][i].get(field)}
+        if len(differences) == 1:
+            words["cause"] = f"The two readers disagree on {fields[differences.pop()]}."
         words["cause"] += " The catalog’s readers may have resolved a relative name differently."
         return words
     if len(several) == 1:
@@ -376,10 +417,20 @@ def _disagreement_advice(reading, conflicts):
         clue += f" The header reader did not select a header in {place}."
     else:
         clue += " The readers may have used different headers."
+    if len(several) < len(conflicts):
+        others = "the other affected file" if len(several) + 1 == len(conflicts) else "the other affected files"
+        clue += f" In {others}, the readers may have resolved a relative name differently."
     return dict(words,
                 cause=f"{words['cause']} {clue}",
                 remedy="The catalog maintainers can compare how the readers handled the headers.",
                 actor="The publisher can check which identifiers and imports belong to each ontology.")
+
+
+def _remedy(stop):
+    # Earlier records kept the single-file advice even when all files loaded separately.
+    if stop["code"] == "axiom-parse" and stop["cause"] == ONLY_TOGETHER:
+        return TOGETHER_REMEDY
+    return stop["remedy"]
 
 
 def _separate_advice(reading, doc):
@@ -402,7 +453,7 @@ def _separate_advice(reading, doc):
         return "The publisher can check the import declaration and the server’s response."
     if code == "retry-later":
         return "The server asked the catalog to wait. The catalog maintainers can review the pause."
-    remedy = stop["remedy"]
+    remedy = _remedy(stop)
     if code == "scope-time":
         remedy = "Review the response times."
     elif code == "timed-out":
@@ -470,14 +521,45 @@ def _only_listed_reading(row, previous):
 
 def _change(row):
     code = row.get("change")
-    if code is None:
-        return ""
     previous = row.get("last_successful")
     latest = row.get("latest")
-    text = (_import_change(row["listed"], previous, row.get("history", []))
-            if code == "imports" else CHANGES[code])
     separate = _separate_stop(row)
-    if code in ("root", "imports", "address", "unchanged") and previous:
+    if code is None:
+        return ""
+    collision = row.get("identity_notice")
+    if code in ("main-unchanged", "read-since-listing", "root") and row.get("compared_at"):
+        when = row["compared_at"]
+        stamp = _date({"checked_at": when})
+        if code == "root":
+            # A different interpretation of the version IRI can also give 'root' for identical bytes.
+            version = (previous and when == previous["checked_at"]
+                       and _main_digest(previous) == _main_digest(row["listed"])
+                       and previous.get("version_iri") != row["listed"].get("version_iri"))
+            finding = ("The recorded version IRI changed." if version
+                       else "The catalog received different bytes from those in the listed reading.")
+            text = f"Main file · {stamp}<br>{finding}"
+            if not collision:
+                text += " A curator needs to review the change."
+        elif code == "read-since-listing":
+            text = (f"Check on {stamp}<br>The main file matched the listed copy. "
+                    "Both readers read the files at that check. A curator can review the result.")
+        elif _only_listed_reading(row, latest):
+            text = "This is the listed reading. There is no later check to compare with it."
+        else:
+            text = (f"Main file · {stamp}<br>The bytes matched the listed copy. "
+                    "This comparison covers the main file alone.")
+    elif code == "identity" and not row["listed"].get("ontology_iri") and latest.get("ontology_iri"):
+        text = "The listed reading recorded no ontology IRI."
+        if not collision:
+            text += " A curator can review the new identifier."
+    else:
+        text = (_import_change(row["listed"], previous, row.get("history", []))
+                if code == "imports" else CHANGES[code])
+    if not previous:
+        text += " No successful reading yet."
+    elif previous["checked_at"] < row["listed"]["checked_at"]:
+        text += f" The last successful check, on {_date(previous)}, was before the listed reading."
+    elif code in ("imports", "address", "unchanged") or (code == "root" and not row.get("compared_at")):
         if latest != previous:
             why = {
                 "No file received": "The latest attempt received no file, so nothing could be compared.",
@@ -500,8 +582,18 @@ def _change(row):
             elif separate and code == "unchanged":
                 text = "The file at the submitted address matched the listed reading."
             text = f'Last successful check · {_date(previous)}<br>{text}'
-            if not separate and code == "unchanged" and latest["outcome"] == "complete" and not latest.get("stop"):
+            if (not separate and not collision and code == "unchanged"
+                    and latest["outcome"] == "complete" and not latest.get("stop")):
                 text += " Nobody needs to act."
+    if collision:
+        text += (f'<br>The latest check found the ontology IRI {_value(latest["ontology_iri"])}. '
+                 f'{_text(collision)} The listed reading stays in place.')
+    elif code == "identity" and latest.get("ontology_iri"):
+        text += f'<br>The latest check found the ontology IRI {_value(latest["ontology_iri"])}.'
+    elif not row["listed"].get("syntax") and latest.get("ontology_iri"):
+        text += (f'<br>The listed check could not read the header. The latest check found the ontology IRI '
+                 f'{_value(latest["ontology_iri"])}. Before replacing the listed reading, '
+                 'a curator needs to check whether this identifier belongs to another entry.')
     if separate:
         text += f'<br>At submission · {_date(row["alternate"])}<br>{_text(separate_result(row))}'
     return f"<p>{text}</p>"
@@ -511,7 +603,7 @@ def _anchor(title):
     return "evidence-" + title.lower().replace(" ", "-")
 
 
-def _reading_card(title, reading):
+def _reading_card(title, reading, listed_iri=None):
     warning = " warning" if reading and reading.get("stop") else ""
     parts = [f'<article class="panel{warning}"><h3>{title}</h3>']
     if reading:
@@ -520,11 +612,13 @@ def _reading_card(title, reading):
             f"<p><strong>{_outcome(reading)}</strong></p>",
         ])
         if reading.get("ontology_iri"):
+            if title != "Listed reading" and reading["ontology_iri"] != listed_iri:
+                parts.append(f'<p><span class="label">Ontology IRI as read</span><br>{_value(reading["ontology_iri"])}</p>')
             version = _value(reading["version_iri"]) if reading.get("version_iri") else "No version identifier recorded"
             parts.append(f'<p><span class="label">Main file version as read</span><br>{version}</p>')
         parts.append(f'<p><a href="#{_anchor(title)}">Evidence for this {title.lower()}</a></p>')
     else:
-        parts.append("<p>None recorded.</p>")
+        parts.append("<p>No successful reading yet.</p>")
     return "".join(parts) + "</article>"
 
 
@@ -550,12 +644,16 @@ def _disagreements(reading):
     indices = reading.get("document_indices", range(len(reports)))
     conflicts = {i for i, report in zip(indices, reports, strict=True)
                  if type(i) is int and 0 <= i < len(docs) and headers_disagree(report, docs[i])}
-    if conflicts or code != "reader-disagreement":
+    if code != "reader-disagreement":
         return conflicts
-    # An earlier check could stop solely because the readers chose different headers of the same file.
-    return {i for i, report in zip(indices, reports, strict=True)
-            if type(i) is int and 0 <= i < len(docs) and report.get("axioms") is not None
-            and report.get("ontology_iri") in (docs[i].get("other_headers") or ())}
+    # Earlier checks counted a different choice of header as a disagreement. The recorded
+    # location distinguishes the two rules even when another file disagrees under both.
+    earlier = conflicts | {i for i, report in zip(indices, reports, strict=True)
+                           if type(i) is int and 0 <= i < len(docs) and report.get("axioms") is not None
+                           and report.get("ontology_iri") in (docs[i].get("other_headers") or ())}
+    if not conflicts or reading["stop"]["where"] == disagreement_where(earlier, all_read=_all_read(reading)):
+        return earlier
+    return conflicts
 
 
 def _import_was_read(events, event, address):
@@ -630,17 +728,19 @@ def _stop_words(stop, row, reading, doc, limitation=False):
     if code == "axiom-guessed":
         stop = dict(explain(code), where=stop["where"])
     where, cause = stop["where"], stop["cause"]
-    remedy, actor = stop["remedy"], stop["actor"]
+    remedy, actor = _remedy(stop), stop["actor"]
     conflicts = _disagreements(reading)
     if code == "reader-disagreement" or conflicts:
-        if conflicts:
+        if conflicts and code != "reader-disagreement":
             where = disagreement_where(conflicts, all_read=_all_read(reading))
         disagreement = _disagreement_advice(reading, conflicts)
-        cause = disagreement["cause"] + " This reading cannot support a listing."
+        cause = disagreement["cause"]
         remedy, actor = disagreement["remedy"], disagreement["actor"]
     if code == "too-large":
         # Keep the recorded cause, which distinguishes the file limit from the total limit.
         where = explain(code, imported=imported)["where"]
+    if code == "empty-ontology":
+        remedy, actor = "The publisher can check whether the file was meant to contain only a header.", ""
     if where in ("The check stopped before a file arrived.", "The check stopped before an imported file arrived."):
         where = ("The catalog did not receive an imported file." if imported
                  else "The catalog received no ontology file.")
@@ -763,7 +863,7 @@ def _submission_context(row):
             if _limitation(retry):
                 first = "The catalog read the submitted file with a limitation."
             elif _all_read(retry):
-                first = "The submitted file arrived, but the reading cannot support a listing."
+                first = "The submitted file arrived. Both readers finished."
             else:
                 first = "The file at the submitted address arrived, but its check also stopped."
             where, cause, _, remedy, actor = _stop_words(
@@ -778,16 +878,19 @@ def _submission_context(row):
                     "This pause does not count as a failed request.")
         return (first + " The check at the previously chosen ontology IRI stopped. "
                 "The catalog kept that address for now. If the next check also fails there, "
-                "the curator can consider the submitted address if its file reads successfully.")
+                "the curator can consider the submitted address if its file arrives.")
     submitted = row.get("submitted") or {}
     iri = submitted.get("ontology_iri")
     latest = row["latest"]
     if (row.get("key") or not iri or not latest.get("stop") or latest != row.get("alternate")
-            or latest.get("ontology_iri") != iri or row.get("listed_address") != iri
-            or not successful(submitted, iri)):
+            or latest.get("ontology_iri") != iri or row.get("listed_address") != iri):
         return ""
-    first = ("The catalog read the submitted file completely." if submitted["outcome"] == "complete"
-             else "The catalog read the submitted file with a limitation.")
+    if submitted["outcome"] == "complete":
+        first = "The catalog read the submitted file completely."
+    elif _limitation(submitted):
+        first = "The catalog read the submitted file with a limitation."
+    else:
+        first = f"At the submitted address the result was “{_outcome(submitted)}”."
     return (first + " This result concerns the file at the ontology IRI, the identifier in the submitted file. "
             "The catalog would check that address if a curator listed this submission.")
 
@@ -916,17 +1019,54 @@ def _limitation_opening(row, *, issue=False, page=""):
     return "\n\n".join(parts) if issue else "".join(f"<p>{part}</p>" for part in parts)
 
 
+def _reviewable(row):
+    """An unsuccessful retry at the chosen IRI cannot select an older file."""
+    from .register import can_be_listed
+    return not (row.get("key") or row.get("duplicate_of")) and can_be_listed(row)
+
+
 def _review_step(row, invitation):
     """Approval checks the original reading. Compare only the public stop words, never the redacted file text."""
     stop = row["latest"].get("stop") or {}
-    if not row.get("key") and stop.get("code") == "axiom-guessed":
+    changed = (stop.get("code") == "axiom-parse" and stop.get("cause") == ONLY_TOGETHER
+               and stop.get("remedy") != TOGETHER_REMEDY)
+    if stop.get("code") == "axiom-guessed":
         current = explain("axiom-guessed")
-        if any(stop.get(field) != current[field] for field in ("cause", "remedy", "actor")):
-            return ("The catalog has changed how it explains this limitation. A curator needs a new check "
-                    "before listing this submission. Once six hours have passed since the check shown here, "
-                    "close and reopen the same GitHub issue. A maintainer can also run Intake by hand "
-                    "with the issue number.")
+        changed = any(stop.get(field) != current[field] for field in ("cause", "remedy", "actor"))
+    if changed:
+        return ("The catalog has changed how it explains this limitation. A curator needs a new check "
+                "before listing this submission. Once six hours have passed since the check shown here, "
+                "close and reopen the same GitHub issue. A maintainer can also run Intake by hand "
+                "with the issue number.")
+    if stop and not _limitation(row["latest"]) and (advice := _retry_advice(row)):
+        return f"{invitation} Another check is optional. {advice}"
     return invitation
+
+
+def _progress(reading):
+    """Report observed counts separately. A missing count tells us nothing about the number of axioms."""
+    if not _main_digest(reading) or not has_file(reading):
+        return ""
+    docs = reading["documents"]
+    reports = (reading.get("owl") or {}).get("documents", [])
+    indices = reading.get("document_indices", range(len(reports)))
+    counts = {i: report.get("axioms") for i, report in zip(indices, reports, strict=True)}
+    words = ["The catalog received the main file."]
+    if (count := counts.get(0)) is not None:
+        unit = "axiom" if count == 1 else "axioms"
+        words.append(f"The axiom reader reported {count} {unit} in that file.")
+    elif reading.get("syntax"):
+        words.append("The header reader finished. There is no axiom count for the main file.")
+    else:
+        words.append("The check did not establish the file’s identifiers or imports.")
+    if len(docs) > 1:
+        read = sum(i > 0 and n is not None for i, n in counts.items())
+        if len(docs) == 2:
+            words.append("The reader also counted axioms in the imported file." if read
+                         else "There is no axiom count for the imported file.")
+        else:
+            words.append(f"The reader reported axiom counts for {read} of the {len(docs) - 1} imports checked.")
+    return " ".join(words)
 
 
 def issue_stop(row, *, notice=""):
@@ -934,13 +1074,13 @@ def issue_stop(row, *, notice=""):
     reading = row["latest"]
     stop = reading["stop"]
     if opening := _limitation_opening(row, issue=True):
-        return "\n\n".join(filter(None, (_submission_context(row), opening,
-                                           notice or _review_step(row, LIMITED_REVIEW))))
+        followup = notice or (_review_step(row, LIMITED_REVIEW) if _reviewable(row) else "")
+        return "\n\n".join(filter(None, (_submission_context(row), opening, followup)))
     where, cause, prior, remedy, actor = _stop_words(stop, row, reading, _stopped_document(reading, stop))
     previous = "This address returned a file at an earlier check." if prior else ""
-    followup = (notice or _review_step(row, "A curator can now review the reading.")
-                if _limitation(reading) else _retry_advice(row))
-    return " ".join(filter(None, (_submission_context(row), where, cause, previous, remedy, actor, followup)))
+    followup = notice or (_review_step(row, REVIEW) if _reviewable(row) else _retry_advice(row))
+    return " ".join(filter(None, (_submission_context(row), _progress(reading), where, cause, previous,
+                                  remedy, actor, followup)))
 
 
 def _stop_text(stop, *, row, reading, doc=None, limitation=False):
@@ -1026,11 +1166,11 @@ def _stop_summary(row, other=None):
         return text
     stopped = _stopped_document(latest, latest["stop"])
     missing_import = stopped.get("depth") and not stopped.get("sha256")
-    if not row.get("key"):
+    if not row.get("key") and not _reviewable(row):
         advice = _retry_advice(row)
         if advice:
             text += f"<p>{_text(advice)}</p>"
-    elif missing_import or _outcome(latest) in ("No file received", "No complete file confirmed"):
+    elif row.get("key") and (missing_import or _outcome(latest) in ("No file received", "No complete file confirmed")):
         if _paused(latest, stopped):
             text += ("<p>A later daily check asks for this file again, once the server’s pause is over, "
                      "or after seven days if it is longer.</p>")
@@ -1040,7 +1180,7 @@ def _stop_summary(row, other=None):
     return text
 
 
-def _latest(row, other=None, *, notice=""):
+def _latest(row, other=None, *, retained, notice=""):
     if _withdrawn(row):
         return ""
     latest = row.get("latest")
@@ -1068,6 +1208,8 @@ def _latest(row, other=None, *, notice=""):
         if opening:
             parts.append(opening)
         elif stop:
+            if progress := _progress(latest):
+                parts.append(f"<p>{progress}</p>")
             parts.extend([_affected_files(latest), _stop_summary(row, other)])
         if other and not row.get("key"):
             label = "withdrawn listing" if _withdrawn(other) else "listing"
@@ -1079,12 +1221,10 @@ def _latest(row, other=None, *, notice=""):
             parts.append(f"<p>{note}</p>")
         if latest["outcome"] == "header-only":
             parts.append(
-                "<p>Only the headers have been read. The catalog still needs to check the axioms. "
-                "This reading cannot be listed yet.</p>"
+                "<p>Only the headers have been read. The catalog still needs to check the axioms.</p>"
             )
-        elif not notice and not other and not row.get("key") and not row.get("duplicate_of") and (
-                (not stop and latest["outcome"] == "complete") or _limitation(latest)):
-            invitation = LIMITED_REVIEW if opening else "A curator can now review this submission for listing."
+        elif not notice and not other and _reviewable(row):
+            invitation = LIMITED_REVIEW if opening else REVIEW
             parts.append(f"<p>{_review_step(row, invitation)}</p>")
     else:
         parts.append("<p>The catalog has no result for this address yet.</p>")
@@ -1092,10 +1232,10 @@ def _latest(row, other=None, *, notice=""):
         parts.append(_change(row))
         events = row.get("history", [])
         if len(events) > 1 and latest and latest.get("outcome") == "complete" and events[-2]["outcome"] != "complete":
-            parts.append(f'<p>Previous attempt · {_event_summary(events[-2], len(events) - 1)}</p>')
-        if latest and (latest.get("stop") or row.get("change") in (
-            "root", "imports", "identity", "identity-missing", "address"
-        )):
+            parts.append(f'<p>Previous attempt · {_event_summary(events[-2], len(events) - 1, retained)}</p>')
+        changes = ("root", "imports", "identity", "identity-missing", "address")
+        if (latest and latest != row.get("listed") and not row.get("identity_notice")
+                and (latest.get("stop") or row.get("change") in changes)):
             parts.append("<p>The listed reading stays in place.</p>")
     return "".join(parts) + "</aside>"
 
@@ -1309,6 +1449,9 @@ def _evidence(reading, listed, *, row, show_title, simulated, anchor=""):
         label = "Limitation code" if _limitation(reading) else "Stop code"
         facts.append(_fact(label, f'<code>{_text(reading["stop"]["code"])}</code>'))
     body = f'<dl>{"".join(facts)}</dl>' if facts else ""
+    if (listed and reading != row.get("latest") and reading.get("stop")
+            and not any(doc.get("stop") == reading["stop"] for doc in docs)):
+        body += _stop_text(reading["stop"], row=row, reading=reading, limitation=_limitation(reading))
     readers = reading.get("readers", [])
     if simulated:
         readers = [reader for reader in readers if reader.get("rdflib")]
@@ -1370,7 +1513,7 @@ def _address_note(row):
         label = "the ontology IRI" if listed == row["listed"].get("ontology_iri") else "the listed address"
         return (
             f'<p><strong>The catalog checks this listing at {label}</strong> · {_value(listed)}</p>'
-            '<p>The latest attempt and last successful reading refer to that address.</p>'
+            '<p>The latest attempt refers to that address.</p>'
         )
     return ""
 
@@ -1460,21 +1603,26 @@ def _duplicate(row):
 def _listing_notice(row, assigned):
     """Compare the same identities and candidate addresses as the key decision."""
     from . import keys
-    from .register import _identity
+    from .register import _identity, frees_its_address, known_iri
     iri = row["latest"]["ontology_iri"]
     address = row.get("listed_address") or row["address"]
     identity = _identity(iri, address)
     for other in assigned.values():
         place = other["listed_address"]
-        other_iri = other["listed"]["ontology_iri"]
+        other_iri = known_iri(other)
         same = identity == _identity(other_iri, place)
+        if not same and iri and frees_its_address(other):
+            continue
         if not same and keys.place(target(address)) != keys.place(target(place)):
             continue
         ref = f"submission #{_number(other)} ({_key(other)})"
         if not same:
             state = "withdrawn listing" if _withdrawn(other) else "listing"
-            difference = ("only one of the two files declares an ontology identifier"
-                          if iri is None or other_iri is None else "the ontology identifiers differ")
+            if not row["latest"].get("syntax") or not other["listed"].get("syntax"):
+                difference = "at least one check could not establish the ontology identifier"
+            else:
+                difference = ("only one of the two files declares an ontology identifier"
+                              if iri is None or other_iri is None else "the ontology identifiers differ")
             return (f"This address matches the {state} for {ref}, but {difference}. "
                     "A curator must check which ontology the address serves.")
         if _withdrawn(other):
@@ -1486,25 +1634,14 @@ def _listing_notice(row, assigned):
 
 def november_notice(records, row, assigned=None):
     """Give the issue and the waiting submission the same warning before a curator chooses."""
-    from . import earlier, keys
+    from . import earlier
     latest = row["latest"]
-    if (records is None or row.get("key") or not row.get("address")
-            or not successful(latest, latest["ontology_iri"])):
+    if records is None or not row.get("address") or not _reviewable(row):
         return ""
     try:
         if assigned and (notice := _listing_notice(row, assigned)):
             return notice
         match = earlier.match(records, row)
-    except keys.Incomparable:
-        try:
-            if latest["ontology_iri"] is not None:
-                keys.normalized(latest["ontology_iri"])
-        except keys.Incomparable:
-            subject = "identifier"
-        else:
-            subject = "address"
-        return (f"The catalog cannot compare this form of {subject} yet, so it cannot list this submission. "
-                "The catalog maintainers can review the limit.")
     except earlier.Conflict as conflict:
         names = ", ".join(f"‘{name}’" for name in conflict.former_ids)
         return (f"The submission conflicts with the November catalog ({names}). "
@@ -1534,29 +1671,25 @@ def header_notice(records, row, assigned=None):
     The key follows the chosen header alone. A file can also type an ontology that it imports, which is no news.
     """
     from . import earlier, keys
+    from .register import known_iri
     latest = row["latest"]
-    if records is None or row.get("key") or not successful(latest, latest["ontology_iri"]):
+    if records is None or not _reviewable(row):
         return ""
 
-    def plain(iri):
-        try:
-            return keys.normalized(iri)
-        except keys.Incomparable:
-            return iri
-
-    others = {plain(iri) for iri in latest["documents"][0].get("other_headers") or ()}
-    others -= {plain(iri) for iri in (latest["ontology_iri"], *latest["documents"][0]["imports"]) if iri}
+    others = {keys.normalized(iri) for iri in latest["documents"][0].get("other_headers") or ()}
+    imports = latest["documents"][0].get("imports") or ()
+    others -= {keys.normalized(iri) for iri in (latest["ontology_iri"], *imports) if iri}
     if not others:
         return ""
     named = ""
     for listing in (assigned or {}).values():
-        if plain(listing["listed"]["ontology_iri"]) in others:
+        if keys.normalized(known_iri(listing)) in others:
             state = "withdrawn listing" if _withdrawn(listing) else "listing"
             named = f"the ontology of the {state} for submission #{_number(listing)} ({_key(listing)})"
             break
     else:
         for entry in earlier._load(records):
-            if plain(entry["ontology_iri"]) in others:
+            if keys.normalized(entry["ontology_iri"]) in others:
                 named = f"the November entry ‘{entry['former_id']}’ ({entry['key']})"
                 break
     return named and (f"Another ontology header in this file names {named}. "
@@ -1567,6 +1700,7 @@ def _detail(row, is_listing, other=None, records=None, assigned=None):
     number = _number(row)
     key = _key(row) if is_listing or row.get("key") else None
     path = f"ontologies/{key}" if is_listing else f"submissions/{number}"
+    retained = _retained_readings(row)
     entry = "Practice entry" if row.get("practice") else "Listing"
     label = f"{entry} {key}" if is_listing else f"Submission #{number}"
     if _withdrawn(row):
@@ -1619,19 +1753,19 @@ def _detail(row, is_listing, other=None, records=None, assigned=None):
   {_address_note(row)}
   {warning}
 </div>
-{_latest(row, other, notice=notice)}
+{_latest(row, other, notice=notice, retained=retained)}
 <div class="links">{link}
   <a href="#evidence">Check the evidence</a>
   <a href="../../api/v1/{path}.json">View this record as JSON</a>
 </div>"""
     if key:
-        cards = "".join(_reading_card(title, r) for title, r in readings)
+        cards = "".join(_reading_card(title, r, row["listed"].get("ontology_iri")) for title, r in readings)
         note = ""
         complete = [name for name, r in readings if r and r["outcome"] == "complete"]
         if complete and (_withdrawn(row) or "Latest attempt" not in complete):
             note = f'<p>“Complete as read” describes one check. {COMPLETE}</p>'
         body += f'<section><h2>Reading history</h2>{note}<div class="readings">{cards}</div></section>'
-        body += _timeline(row)
+        body += _timeline(row, retained)
     submitted = row.get("submitted")
     if row.get("retry_submitted"):
         readings.insert(0, ("Submitted address on retry", row["retry_submitted"]))
@@ -1656,7 +1790,7 @@ def _detail(row, is_listing, other=None, records=None, assigned=None):
                                  simulated=row.get("simulated"), anchor=_anchor(name) if link_files else "")
             body += f'<details{opened}><summary id="{_anchor(name)}">{summary}</summary>{evidence}</details>'
     if key:
-        body += _event_evidence(row)
+        body += _event_evidence(row, retained)
     return _frame(label, "../../", body + "</section>", noindex=not is_listing)
 
 
@@ -1789,6 +1923,7 @@ def home(rows, run=None, submit_url=None):
 {examples}
 <section class="notice" id="submit">
   <h2>Submit an ontology</h2>
+  <p>{INCLUSION}</p>
   {_submission_form(submit_url)}
   <p>Enter the public address of the ontology file once. Leave out passwords and access tokens.
   Keep the GitHub issue number to follow the check.</p>
@@ -1818,6 +1953,8 @@ def about(*, preview=False):
 </section>
 <section class="flow">
   <h2>Reading a listing</h2>
+  <p>{INCLUSION} RDF is a way to describe things and the relationships between them.
+  A curator checks the record and the identity of the submission before listing it.</p>
   <p>The catalog uses two programs. The header reader looks for identifiers and imports in each file.
   It reads RDF/XML, Turtle and OWL/XML. Files in other formats go unread.
   The other program reads the axioms, the statements in the ontology.</p>
@@ -1828,14 +1965,21 @@ def about(*, preview=False):
   <code>latest</code> gives the result. Until listing, <code>listed_address</code> is a candidate address
   and <code>key</code>, <code>listed</code> and <code>last_successful</code> are null.</p>
   <p>The curator is the person who decides what the catalog lists.
-  The curator chooses a reading as the reference for later checks. This is the listed reading.
-  A later check cannot change it.
+  The curator chooses which check to show as the listed reading. That check may have stopped after
+  the main file arrived. Later checks do not replace it automatically.
   The latest attempt records what happened even if the check stopped.</p>
   <p>The last successful reading is the latest check in which both readers loaded all the files
   and agreed on each file’s imports. They must also agree on the ontology and version identifiers
-  unless the axiom reader chose another ontology declared in the same file. The main file’s ontology identifier must match
-  the listing, including when both have none. The reading may still be incomplete if the axiom
-  reader left statements unread or inferred a property type without a declaration.</p>
+  unless the axiom reader chose another ontology declared in the same file.
+  If the listed check read the header, the main file’s ontology identifier must match the listing,
+  including when both have none. If the header was unreadable, a later check can supply an identifier
+  for comparison. That check alone cannot assign the identifier to this listing.
+  The reading may still be incomplete if the axiom
+  reader left statements unread or inferred a property type without a declaration.
+  Until a check meets these conditions the record shows no successful reading.
+  The last successful reading may predate the one the curator chose.</p>
+  <p>Even if a reader stopped, the catalog can compare the bytes of two copies of the main file.
+  That comparison alone tells us nothing about changes to imports.</p>
   <p>A file can import another file. An import can change while the main file stays the same.
   A SHA-256 digest identifies the bytes the catalog received. The fingerprint combines the addresses and digests of the files checked.</p>
   <p>A withdrawn listing keeps its identifier, the reason for withdrawal and the history of earlier checks.

@@ -74,7 +74,7 @@ class DecisionTests(TestCase):
         for when in (checked, "2020-01-02T00:08:59Z"):
             self.assertIsNone(self.decide(when, 1))
             self.assertIn(f"The check of {checked} was recorded after the curator’s decision", self.comment.read_text())
-            self.assertIn("review it. Set the label again only if nothing there", self.comment.read_text())
+            self.assertIn("review it, then set the label again", self.comment.read_text())
         self.assertEqual(self.snapshot(), before)
         key = self.decide(recorded, 2)
         self.assertIn(f"listed the reading of {checked} for {key}", self.comment.read_text())
@@ -108,10 +108,10 @@ class DecisionTests(TestCase):
                 self.assertIsNone(self.decide(stamp, 2))
                 answer = self.comment.read_text()
                 self.assertIn("recorded after the curator’s decision", answer)
-                self.assertIn("see there why it does not support a listing", answer)
+                self.assertIn("see there why it cannot be listed yet", answer)
                 self.assertNotIn("the label again", answer)
                 self.assertIsNone(self.decide(failed["checked_at"], 3))
-                self.assertIn("The latest check does not support listing", self.comment.read_text())
+                self.assertIn("The latest check received no complete ontology file", self.comment.read_text())
                 self.assertEqual(self.snapshot(), before)
 
     def test_an_older_record_goes_by_the_time_of_its_check(self):
@@ -210,8 +210,8 @@ class DecisionTests(TestCase):
 
         old = check(2, strict)
         self.assertEqual(old["stop"]["code"], "reader-disagreement")
-        self.assertIsNone(self.decide(submit(old), 1))
-        self.assertIn("does not support listing", self.comment.read_text())
+        submit(old)
+        self.assertFalse(evidence.successful(old, ROOT))
         first = check(3)
         self.assertEqual((first["outcome"], first["stop"]), ("complete", None))
         key = self.decide(submit(first), 2)
@@ -223,7 +223,7 @@ class DecisionTests(TestCase):
         row = record(check(5, strict), strict)
         self.assertEqual(row["last_successful"], later)
         self.assertIsNone(self.decide(row["latest"]["checked_at"], 3))
-        self.assertIn("does not support listing", self.comment.read_text())
+        self.assertIn("read less of the same main file", self.comment.read_text())
         row = record(check(6))
         self.assertEqual([event["read"] for event in row["history"]], [True, True, False, True])
         self.assertEqual(row["last_successful"], row["latest"])

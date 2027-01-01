@@ -359,6 +359,8 @@ def http_cause(status):
 
 # For 'axiom-parse' if only the files together stopped the axiom reader. The record shows what it read in each.
 ONLY_TOGETHER = "The axiom reader read each file by itself, but it could not load them together."
+TOGETHER_REMEDY = ("Compare how the files use the same names and how the reader loads their imports together "
+                   "before asking for a change to any file.")
 
 
 def explain(code, *, imported=False, status=None, detail=None, redirected=False, total_limit=None):

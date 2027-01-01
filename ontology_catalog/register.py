@@ -7,7 +7,7 @@ from urllib.parse import unquote, urlsplit
 from . import earlier, history, keys
 from .catalog import number, submissions
 from .disclosure import WITHHELD
-from .evidence import MAX_RESULT, digest, load, packed, require, same_ontology, successful, utc, validate
+from .evidence import MAX_RESULT, digest, has_file, load, packed, require, same_ontology, successful, utc, validate
 from .files import comment, replace, save
 from .pages import NOTICE, november_notice
 from .reading import target, utc_now, repository
@@ -72,6 +72,16 @@ def pending(n, address, submitted, alternate=None):
     }
 
 
+def can_be_listed(row):
+    """A curator can list any ontology whose file the latest check received. What the check found is shown, not weighed.
+
+    A row that still waits for its second request at the chosen ontology IRI has no settled address.
+    """
+    latest = row["latest"]
+    return (has_file(latest) and not row.get("retry_submitted")
+            and latest["documents"][0]["asked"] == target(row.get("listed_address") or row["address"]))
+
+
 def _name(row):
     listed = row["listed"]
     if listed["title"] and listed["title"] != WITHHELD:
@@ -107,6 +117,12 @@ def _identity(iri, address):
     return ("iri", keys.normalized(iri)) if iri else ("address", keys.place(target(address)))
 
 
+def known_iri(listing):
+    """The name that a listing holds. Until its listed reading gives one, a later check that read the file can."""
+    known = history.named(listing["listed"], None if listing.get("status") == "withdrawn" else listing["last_successful"])
+    return known["ontology_iri"] if known else None
+
+
 def current(row, data):
     key = row["key"]
     require(keys.valid(key) and not row.get("duplicate_of") and "withdrawn_reason" not in row)
@@ -114,23 +130,25 @@ def current(row, data):
     require(not folder.is_symlink())
     # Each reading was validated when it came in, by the rules, the words, and the readers of that day.
     # From then on its digest stands for it, so that a later change of any of these leaves it in place.
-    observed = {name: load(folder / f"{stem}.json") for name, stem in READINGS.items()}
+    observed = {name: load(path) if name != "last_successful" or path.exists() else None
+                for name, stem in READINGS.items() for path in [folder / f"{stem}.json"]}
     events = history.load_history(data / "history" / f"{key}.jsonl")
     require(events and history.matches(events[-1], observed["latest"]))
     listed = {e["reading_sha256"]: e for e in events}.get(digest(observed["listed"]))
-    require(listed and listed["read"])
+    require(listed and listed["received"])
     require(packed(observed["listed"]) == packed(row["listed"]))
     require(row["decision"]["reading"] == listed["reading_sha256"])
     # The last successful reading is the newest that was read and named the listed ontology. An earlier program
     # held a name written another way for another ontology, and what it recorded stays valid.
-    named = [e for e in reversed(events) if e["read"] and same_ontology(e["ontology_iri"], listed["ontology_iri"])]
-    newest = named[0], next(e for e in named if e["ontology_iri"] == listed["ontology_iri"])
-    require(digest(observed["last_successful"]) in [e["reading_sha256"] for e in newest])
-    require(observed["listed"]["checked_at"] <= observed["last_successful"]["checked_at"]
-            <= observed["latest"]["checked_at"])
+    last, known = observed["last_successful"], history.named(observed["listed"], observed["last_successful"])
+    read = [e for e in reversed(events)
+            if e["read"] and (not known or same_ontology(e["ontology_iri"], known["ontology_iri"]))]
+    exact = [e for e in read if e["ontology_iri"] == listed["ontology_iri"]]
+    require(digest(last) in [e["reading_sha256"] for e in read[:1] + exact[:1]] if last else not read)
+    require(observed["listed"]["checked_at"] <= observed["latest"]["checked_at"])
     result = dict(row, **observed, history=events)
     result.setdefault("status", "listed")
-    result["change"] = history.project(**observed)
+    result["change"], result["compared_at"] = history.compare(**observed, events=events)
     if result["status"] == "withdrawn":
         result["withdrawn_reason"] = WITHDRAWAL_REASONS.get(row.get("withdrawal_code"), "The listing was withdrawn.")
     return result
@@ -200,7 +218,9 @@ def recheck(data, row, reading, recorded_at=None):
     validate(reading, row["listed_address"])
     folder = data / "readings" / key
     history.append(data / "history" / f"{key}.jsonl", reading, recorded_at)
-    if successful(reading, row["listed"]["ontology_iri"]):
+    # While no check could read a header, the first successful reading says which ontology this is.
+    known = history.named(row["listed"], row["last_successful"]) or reading
+    if successful(reading, known["ontology_iri"]):
         save(folder / "last-successful.json", reading)
     save(folder / "latest.json", reading)
 
@@ -213,21 +233,31 @@ def _holder(listing):
     return f"#{listing['number']} ({listing['key']}{', withdrawn' if listing['status'] == 'withdrawn' else ''})"
 
 
+def frees_its_address(row):
+    """A listing that was withdrawn for its identity leaves its address to a file that states another name."""
+    return row.get("status") == "withdrawn" and row["withdrawal_code"] == "identity"
+
+
 def _issue(records, active_rows, row):
     iri = row["latest"]["ontology_iri"]
     address = row["listed_address"]
     identity = _identity(iri, address)
     for other in active_rows.values():
-        if identity == _identity(other["listed"]["ontology_iri"], other["listed_address"]):
+        if identity == _identity(known_iri(other), other["listed_address"]):
             require(other["practice"] == row["practice"])
             if other["status"] == "withdrawn":
                 # No note of a duplicate. It would outlast a later rule that lets a curator list this again.
                 raise _Taken(f"The {'ontology IRI' if iri else 'address'} is that of the listing at {_holder(other)}. "
                              "The catalog cannot list it again yet, and a new label does not change that.")
             return None, [], other["number"], "both"
+        if iri and frees_its_address(other):
+            continue
         if keys.place(target(address)) == keys.place(target(other["listed_address"])):
-            raise _Taken(f"The address is that of the listing at {_holder(other)}, but the two files do not declare the "
-                         "same ontology identifier. A curator must check which ontology the address serves.")
+            unread = not row["latest"].get("syntax") or not other["listed"].get("syntax")
+            difference = ("the catalog could not read the header of at least one of the two files" if unread else
+                          "the two files do not declare the same ontology identifier")
+            raise _Taken(f"The address is that of the listing at {_holder(other)}, but {difference}. "
+                         "A curator must check which ontology the address serves.")
     known = earlier.match(records, row)
     if known:
         require(not row["practice"] and keys.valid(known.key))
@@ -236,6 +266,33 @@ def _issue(records, active_rows, row):
                          f"to the listing at {_holder(active_rows[known.key])}. A key cannot move to another listing.")
         return known.key, known.former_ids, None, known.by
     return keys.draw(active_rows), [], None, "both"
+
+
+def identity_notice(records, rows, row):
+    """Say who holds the name that a listing's file now states, if the listing did not state it itself, or give ''.
+
+    A key can have been given to a file without a name, or to one whose header no check could read. Nobody compared then.
+    """
+    iri, change = row["latest"]["ontology_iri"], "or the publisher can change the IRI in the file."
+    if not iri or row.get("status") == "withdrawn" or same_ontology(iri, row["listed"]["ontology_iri"]):
+        return ""
+    for other in rows.values():
+        if other["key"] != row["key"] and same_ontology(iri, known_iri(other)):
+            taken = f"The file now states the ontology IRI of the listing at {_holder(other)}."
+            if other["status"] == "withdrawn":
+                return f"{taken} The key of that listing stays reserved. The catalog cannot list that ontology again yet."
+            return f"{taken} One ontology has one listing. The curator can withdraw this one, {change}"
+    try:
+        entry = earlier.match(records, row)
+    except earlier.Conflict as conflict:
+        names = " and ".join(f"‘{name}’" for name in conflict.former_ids)
+        return (f"The file now states an ontology IRI that does not agree with an earlier entry of the catalog: {names}. "
+                "The curator must check the identity.")
+    if entry and entry.key != row["key"]:
+        return (f"The file now states the ontology IRI of the November entry ‘{entry.former_ids[0]}’, whose key is "
+                f"{entry.key}. A key cannot move to another listing. The curator can withdraw this listing for the reason "
+                f"‘identity’ and list a new submission of the file, which then takes that key, {change}")
+    return ""
 
 
 def _recorded(row):
@@ -293,15 +350,24 @@ def approve(n, address, records, data, answer, marker, *, decided_at=None, said=
     if key and repair:
         save(ref, before)
         return finish(f"The record for {key} is in place. No new key was issued and no newer reading was selected.", key)
-    # A check of a listing counts as it was recorded, even if the present program would judge it better.
-    supports = successful(row["latest"], row["latest"]["ontology_iri"]) and (not key or row["history"][-1]["read"])
+    ready = can_be_listed(row)
     if decided_at is not None and _recorded(row) > decided_at:
-        advice = ("review it. Set the label again only if nothing there speaks against a listing." if supports else
-                  "see there why it does not support a listing, and the next step.")
+        advice = ("review it, then set the label again." if ready else
+                  "see there why it cannot be listed yet, and the next step.")
         return finish(f"The check of {row['latest']['checked_at']} was recorded after the curator’s decision. "
                       f"No listing changed. When the page shows that check, {advice}")
-    if not supports:
-        return finish("The latest check does not support listing. See the reason on the submission page.")
+    if not ready:
+        why = ("The catalog’s own program stopped at the latest check." if row["latest"]["outcome"] == "error" else
+               "The latest check received no complete ontology file." if not has_file(row["latest"]) else
+               "The catalog has not settled yet which address it would check. The next check settles it.")
+        return finish(f"{why} {'The listing keeps its reading.' if key else 'Nothing is listed yet.'} "
+                      "See the submission page.")
+    last = row["last_successful"]
+    if (key and last and not row["history"][-1]["read"]
+            and last["documents"][0]["sha256"] == row["latest"]["documents"][0]["sha256"]):
+        # An import that is away for a day must not take the place of what an earlier check read.
+        return finish("The latest check read less of the same main file than an earlier one. The listing keeps its "
+                      "reading. Its page shows what the latest check found.")
     try:
         # A new decision rests on a reading that the present program would accept.
         result = validate(row["latest"], row["listed_address"])
@@ -311,16 +377,22 @@ def approve(n, address, records, data, answer, marker, *, decided_at=None, said=
                   "hours after the last check. A maintainer can also start the Intake workflow with this issue’s number.")
         return finish("The catalog’s program does not accept the latest recorded reading. No listing changed. " + advice)
     if key:
-        if not same_ontology(result["ontology_iri"], row["listed"]["ontology_iri"]):
-            return finish("The ontology identifier changed. A curator must review the identity. No listing changed.")
+        held, stated = known_iri(row), result["ontology_iri"]
+        if held and not result.get("syntax"):
+            return finish("The latest check could not read the header of the file, so the catalog cannot tell whether it "
+                          "is still the same ontology. The listing keeps its reading. Its page shows what the check found.")
+        # A key that was given without a name takes one here, and keeps it.
+        if bar := identity_notice(records, known, row):
+            return finish(f"{bar} No listing changed.")
+        if held and not same_ontology(stated, held):
+            return finish("The ontology identifier changed. A curator must review the identity. If this is another "
+                          "ontology, the curator can withdraw this listing for the reason ‘identity’ and list a new "
+                          "submission of the file. No listing changed.")
         if row["listed"] == result and not event:
             return finish(f"The listed reading for {key} is already current.", key)
     else:
         try:
             key, former_ids, duplicate, by = _issue(records, known, row)
-        except keys.Incomparable:
-            return finish("The catalog cannot compare an identifier or an address of this form with its earlier "
-                          "entries yet. No listing changed.")
         except earlier.Conflict as conflict:
             names = " and ".join(f"‘{name}’" for name in conflict.former_ids)
             return finish(f"This file does not agree with an earlier entry of the catalog: {names}. Its address or its "
@@ -333,26 +405,43 @@ def approve(n, address, records, data, answer, marker, *, decided_at=None, said=
         if duplicate:
             save(data / "submissions" / f"{n}.json", dict(row, duplicate_of=duplicate))
             return finish(f"Review the existing listing at #{duplicate}. No second key was issued.")
-        if by != "both" and (notice := november_notice(records, row)) not in said:
+        if by != "both":
             # A key cannot be taken back. What does not match has to stand on the issue before the label is set.
-            return finish(f"{notice} Nothing is listed yet. After that check, set the label again.")
+            notice = november_notice(records, row)
+            require(notice)
+            if notice not in said:
+                return finish(f"{notice} Nothing is listed yet. After that check, set the label again.")
         if by != "both":
             fact = ("Only the address matches that entry" if by == "address" else
                     "Only the ontology IRI matches that entry, and this address is not on record for it")
             note = (f" This key was issued earlier for ‘{former_ids[0]}’. {fact}, "
                     "so check that this file is the same ontology.")
-        row.update(key=key, former_ids=former_ids, day_added=utc_now()[:10])
+        row.update(key=key, former_ids=former_ids, day_added=utc_now()[:10], last_successful=None)
         recheck(data, dict(row, listed=result), result, row.pop("recorded_at", None))
+        if successful(result, result["ontology_iri"]):
+            row["last_successful"] = result
+    if before:
+        last = result if row["history"][-1]["read"] else row["last_successful"]
+        if last and not same_ontology(last["ontology_iri"], stated):
+            # It was read before the file stated its first name, so it says nothing of the ontology with that name.
+            last = None
+        if last != row["last_successful"]:
+            path = data / "readings" / key / "last-successful.json"
+            save(path, last) if last else path.unlink()
+            row["last_successful"] = last
     runs = dict(row.get("decision", {}).get("runs", {}))
     if event:
         runs[event] = digest(result)
     row["decision"] = {"before": digest(before), "reading": digest(result), "runs": runs}
     row.update(status="listed", listed=result, listed_at=decided_at or utc_now(),
-               last_successful=result, change="unchanged")
-    row.pop("history", None)
+               change="unchanged" if row["last_successful"] == result else "main-unchanged")
+    for derived in ("history", "compared_at"):
+        row.pop(derived, None)
     row["name"], row["name_source"] = _name(row)
     save(data / "readings" / key / "listed.json", result)
     save(data / "submissions" / f"{n}.json", row)
     save(records / "ontologies" / f"{key}.json", _record(row))
+    if row["last_successful"] != result:
+        note += " The listing shows what the readers found and explains the result of the check."
     return finish(f"The curator listed the reading of {result['checked_at']} for {key}. "
                   f"Submission #{n} remains its reference.{note}", key)

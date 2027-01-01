@@ -7,15 +7,20 @@ import json
 import re
 from urllib.parse import urlsplit
 
+from .evidence import headers_disagree
 from .pages import NAME, NOTICE
 
 
 # The input readings have already been checked for public display.
 _READINGS = ("listed", "last_successful", "latest", "submitted", "alternate")
 _SCOPE = {
-    "metadata": "The name and identifiers describe the listed reading.",
+    "metadata": "The name and identifiers describe the listed reading. The identifiers come from the header reader.",
     "inspected_at": "Time of the latest attempt, including a check that stopped.",
-    "evidence": "The listed reading, last successful reading and latest attempt each carry their own evidence.",
+    "compared_at": "Time of the check behind change. It can differ from the time of the latest attempt.",
+    "status": "Listing status records the curator’s decision. A file can be listed whatever the check found.",
+    "identity_notice": "When present, explains why the latest ontology IRI cannot replace the listed identifier.",
+    "evidence": "The index gives listed_outcome and latest_outcome with their stop codes. "
+                "See the entry for each reading and the explanation of each stop.",
     "counts": "Practice entries appear in the index and are excluded from collection counts.",
 }
 
@@ -24,6 +29,29 @@ def _sourced(value, source="header", prop=None):
     if value is None:
         return None
     return {"value": value, "source": source, "property": prop, "alternatives": [], "disagreement": False}
+
+
+def _identifiers(reading):
+    fields = ("ontology_iri", "version_iri")
+    values = {field: _sourced(reading.get(field)) for field in fields}
+    # An unselected header can have a version of its own.
+    others = reading.get("other_headers") or []
+    unselected = others and not reading.get("ontology_iri")
+    missing = [field for field in fields if values[field] is None]
+    read = reading.get("syntax") and not unselected
+    values["not_stated"] = missing if read else []
+    values["not_read"] = [] if read else missing
+    reports = (reading.get("owl") or {}).get("documents") or []
+    if not reports or not headers_disagree(reports[0], reading):
+        return values
+    report = reports[0]
+    # When the readers chose different headers, only their imports were compared.
+    if reading.get("ontology_iri") and report.get("ontology_iri") in others:
+        return values
+    for field in fields:
+        if values[field] and field in report:
+            values[field]["disagreement"] = report[field] != reading[field]
+    return values
 
 
 def _name(row):
@@ -102,31 +130,31 @@ def listing(row):
         raise ValueError("Invalid listing key")
     if not row.get("listed") or row.get("duplicate_of") is not None:
         raise ValueError("Expected a listing")
+    if not row.get("change") or not row.get("compared_at"):
+        raise ValueError("A listing needs a comparison result and the time of its check")
     if type(row["practice"]) is not bool or row.get("status", "listed") not in ("listed", "withdrawn"):
         raise ValueError("Invalid listing status")
     listed = row["listed"]
     latest = row.get("latest") or {}
-    ontology = _sourced(listed.get("ontology_iri"))
-    version = _sourced(listed.get("version_iri"))
+    identifiers = _identifiers(listed)
     result = {
         "id": key, "key": key, "former_ids": row.get("former_ids", []),
         "name": _name(row), "name_source": row.get("name_source"),
-        "ontology_iri": ontology, "version_iri": version, "version": {"iri": version},
+        **identifiers, "version": {"iri": identifiers["version_iri"]},
         "added": {"date": row["day_added"], "by": None, "source": "act"},
         "listed_at": row.get("listed_at"),
         "status": row.get("status", "listed"), "number": row["number"],
         "withdrawn_reason": row.get("withdrawn_reason"),
         "address": row["address"], "listed_address": row["listed_address"],
         "practice": row["practice"], "notice": NOTICE, "non_endorsement": NOTICE,
-        "inspected_at": latest.get("checked_at"), "change": row.get("change"),
+        "inspected_at": latest.get("checked_at"), "change": row["change"], "compared_at": row["compared_at"],
         "distributions": [_primary(row)], "imports": _imports(listed),
         "statistics": _statistics(listed), "reading_scope": "listed",
-        "not_stated": ["ontology_iri"] if ontology is None and listed.get("syntax") else [],
     }
     if row.get("simulated"):
         result["simulated"] = True
         result["simulation_notice"] = "This invented example uses a simulated axiom report."
-    for field in (*_READINGS, "history"):
+    for field in (*_READINGS, "history", "identity_notice"):
         if field in row:
             result[field] = row[field]
     return deepcopy(result)
@@ -135,11 +163,9 @@ def listing(row):
 def _summary(item, base):
     encoded = (json.dumps(item, sort_keys=True, indent=2, ensure_ascii=False, allow_nan=False) + "\n").encode()
     key = item["id"]
-    absent = {}
-    for field in ("ontology_iri", "version_iri"):
-        if item[field] is None:
-            absent[field] = "not_stated" if item["listed"].get("syntax") else "not_read"
-    syntax = item["listed"].get("syntax")
+    absent = {field: reason for reason in ("not_stated", "not_read") for field in item[reason]}
+    listed, latest = item["listed"], item.get("latest") or {}
+    syntax = listed.get("syntax")
     primary = item["distributions"][0]
     source = primary["source"]
     if source is not None:
@@ -152,6 +178,10 @@ def _summary(item, base):
         "absent": absent, "formats": [syntax] if syntax else [],
         "primary_distribution": {"url": primary["url"], "source": source, "copy": None},
         "status": item["status"], "added": item["added"]["date"],
+        "change": item["change"], "compared_at": item["compared_at"],
+        "listed_outcome": listed["outcome"], "listed_stop_code": (listed.get("stop") or {}).get("code"),
+        "latest_outcome": latest.get("outcome"), "latest_stop_code": (latest.get("stop") or {}).get("code"),
+        **({"identity_notice": item["identity_notice"]} if item.get("identity_notice") else {}),
         "withdrawn_reason": item["withdrawn_reason"],
         "inspected_at": item["inspected_at"], "practice": item["practice"],
         "url": f"{base}ontologies/{key}/", "entry_url": f"{base}api/v1/ontologies/{key}.json",
@@ -173,7 +203,7 @@ def index(rows, run, base_url):
     actual = [entry for entry in ontologies if not entry["practice"]]
     statuses = Counter(entry["status"] for entry in actual)
     actual = [entry for entry in actual if entry["status"] == "listed"]
-    formats = Counter(fmt for entry in actual for fmt in (entry["formats"] or ["not-stated"]))
+    formats = Counter(fmt for entry in actual for fmt in (entry["formats"] or ["not-read"]))
     return {
         "schema_version": "1.0",
         "catalog": {"name": NAME, "base_url": base, "api_base": base + "api/v1/"},
@@ -207,8 +237,30 @@ def about():
             "If previous_iri_stop_at is present, it dates the earlier of the two unsuccessful checks at the "
             "ontology IRI that led to a change of candidate address. The later check, recorded in alternate, "
             "changed the candidate address to the entered address. Listing still requires a curator’s decision.",
-            "The change field also reads unchanged when the listed reading is the only one. "
+            "A curator can list a received public RDF file with a valid record even when the check stops. "
+            "The outcome refused means the check read no axioms. The listing still shows the evidence.",
+            "In history, received records whether the main file arrived. The read field tells whether the check "
+            "can support a comparison of all the files. A false value can accompany a partial reading.",
+            "After listing, last_successful stays null until a check supports comparison of all the files "
+            "for this identity. It can be older than the listed reading.",
+            "Only an unlisted submission has a null change. For each listing, compared_at dates the check "
+            "behind change. Use this time even when last_successful is older or null.",
+            "The value root reports a change to the main file. The catalog can detect different bytes even "
+            "when the reading stops. The value main-unchanged means the main file matched the listed bytes. "
+            "Neither value tells whether the imports changed.",
+            "The value read-since-listing means the main file matched the listed bytes. The listed check "
+            "could not establish a reading of all the files for this identity. A later check did. "
+            "A curator can review that reading.",
+            "The value imports reports a change to imported files. The value address reports a change in a "
+            "final response address. The value unchanged reports that the files matched the listed reading.",
+            "The change field also reads unchanged when the listed reading is the only one and supports comparison. "
             "In that case there is no later reading to compare with it.",
+            "The value identity flags a newly declared or different ontology IRI. "
+            "The value identity-missing flags a previously recorded IRI that was absent at a later check. "
+            "The comparison uses the listed header or, if that header could not be read, the header from "
+            "last_successful. Without a header there is no identifier to compare.",
+            "If identity_notice is present, the latest ontology IRI conflicts with another listing or an "
+            "earlier catalog entry. The listed reading and its identifiers still stand.",
             "When present, first_checked_at gives the time of the first recorded submission check.",
             "In an unlisted submission, recorded_at is the time at which the catalog recorded the latest check. In a "
             "history event, it is the time at which that check was recorded. It can be hours after checked_at. "
@@ -233,12 +285,20 @@ def about():
             "Use document_indices to match each entry in owl.documents to its file in documents, counting from zero. "
             "If document_indices is absent, the entries follow the file order. For files with an axiom count, "
             "compare the ontology_iri, version_iri and imports that each reader reported for that file. "
-            "If the names differ, check other_headers. The readers may have chosen different headers in one file.",
+            "If the header reader chose an ontology_iri and the axiom reader’s ontology_iri is in that file’s "
+            "other_headers, the catalog compares only the imports. The chosen identifier and version then rest "
+            "on the header reader alone. An earlier check recorded as reader-disagreement keeps that result.",
             "A listing gives each of its readings as recorded, also one that no curator has reviewed yet. In history, "
             "reading_sha256 is the SHA-256 of that reading as JSON in UTF-8, with sorted keys, no spaces between "
             "its parts, and letters beyond ASCII written as they are.",
             "Until a submission is listed, its readings leave out titles and the axiom reader’s examples.",
             "The listed reading supplies formats, distributions, imports and available axiom counts as read.",
+            "For identifiers, not_read means the header reader could not read or choose a header. "
+            "In that case an empty imports list cannot show that the file declares no imports. "
+            "The not_stated list names identifiers the header reader did not find in its reading. "
+            "The index gives these reasons in absent and counts files of unknown format under not-read.",
+            "For a recorded identifier, disagreement is true when the axiom reader reports a different value "
+            "in a comparison of that identifier. False alone does not establish that both readers read the identifier.",
             "An absent count gives no evidence that the count is zero.",
             "An absent import load result gives no evidence that the import loaded.",
             "The catalog never edits an ontology. It records requests, responses, dates and digests.",
@@ -248,7 +308,7 @@ def about():
             "A file check cannot establish logical consistency.",
         ],
         "not_yet_provided": {
-            "features": ["comparison", "family information", "statistics beyond basic axiom counts",
+            "features": ["comparison between listings", "family information", "statistics beyond basic axiom counts",
                          "term search", "classification", "reasoning"],
             "index": [
                 "build_id", "build_receipt", "manifest", "receipts", "built_at", "built_from",
@@ -273,7 +333,7 @@ def about():
                 "checks", "indicators", "namespaces", "label_languages", "alignment_signals", "terms_read",
                 "alignment_reason", "extracted_header", "header_error", "import_closure", "imported_by",
                 "imported_by_closure", "byte_streams", "receipt", "record_sha256_inspected", "tools",
-                "not_read", "withheld", "sources_summary", "curation", "imports.link", "imports.catalog_id",
+                "withheld", "sources_summary", "curation", "imports.link", "imports.catalog_id",
                 "domains_source", "ontology_nodes", "stated_on_unread_nodes", "views", "requested_without_bytes",
                 "set_aside", "choices_unmatched", "unsourced", "stale_sources", "out_of_date",
             ],

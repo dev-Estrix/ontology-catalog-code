@@ -6,24 +6,60 @@ from pathlib import Path
 import re
 from tempfile import NamedTemporaryFile
 
-from .evidence import decode, digest, packed, require, same_ontology, successful, utc, validate
+from .evidence import NO_FILE, decode, digest, has_file, packed, require, same_ontology, successful, utc, validate
 from .stops import explain
 
 
-def project(listed, last_successful, latest):
-    """Compare the last successful files, even if a more recent attempt stopped."""
+def named(listed, last_successful):
+    """Give the reading that says which ontology is listed, or None while no check could read a header."""
+    return next((r for r in (listed, last_successful) if r and r.get("syntax")), None)
+
+
+def _main_file(latest, events):
+    """Give the newest main file that arrived and the time of its check, whether or not it could be read."""
+    if latest and has_file(latest):
+        return latest["documents"][0]["sha256"], latest["checked_at"]
+    for event in reversed(events):
+        if event["received"] and (event["imported"] or event["code"] not in NO_FILE):
+            return event["root_sha256"], event["checked_at"]
+    return None, None
+
+
+def _was_read(listed, events):
+    """A line keeps the judgement of its day. A later rule can judge the stored reading in another way."""
+    line = next((e for e in reversed(events) if e["reading_sha256"] == digest(listed)), None)
+    return line["read"] if line else successful(listed, listed["ontology_iri"])
+
+
+def compare(listed, last_successful, latest, events=()):
+    """Say what has changed since the listed reading, as far as it is known, and give the time of the check that shows it.
+
+    The main file can be compared as soon as it arrives. Everything else needs a check that read all the files.
+    """
     if not listed:
-        return None
-    identity = listed["ontology_iri"]
-    if latest and not same_ontology(latest["ontology_iri"], identity) and (
+        return None, None
+    known = named(listed, last_successful)
+    if latest and known and not same_ontology(latest["ontology_iri"], known["ontology_iri"]) and (
         latest.get("syntax") or latest["ontology_iri"] or latest["outcome"] == "complete"
     ):
-        return "identity-missing" if latest["ontology_iri"] is None else "identity"
+        return "identity-missing" if latest["ontology_iri"] is None else "identity", latest["checked_at"]
     current = latest if latest and latest["outcome"] == "complete" else last_successful
-    if not current:
-        return None
-    if not same_ontology(current["ontology_iri"], identity):
-        return "identity-missing" if current["ontology_iri"] is None else "identity"
+    if current and current["checked_at"] < listed["checked_at"]:
+        # A curator can list a file that no check has read whole, after another that one did read.
+        current = None
+    if current and known and not same_ontology(current["ontology_iri"], known["ontology_iri"]):
+        return "identity-missing" if current["ontology_iri"] is None else "identity", current["checked_at"]
+    checksum, when = _main_file(latest, events)
+    if not checksum:
+        if not current:
+            return None, None
+        checksum, when = current["documents"][0]["sha256"], current["checked_at"]
+    before = listed["documents"]
+    if checksum != before[0]["sha256"]:
+        return "root", when
+    if not current or current["documents"][0]["sha256"] != checksum:
+        return "main-unchanged", when
+    after, when = current["documents"], current["checked_at"]
 
     def imports(documents):
         return sorted((d["asked"], d["sha256"]) for d in documents[1:])
@@ -31,15 +67,22 @@ def project(listed, last_successful, latest):
     def addresses(documents):
         return sorted((d["asked"], d["answered"]) for d in documents)
 
-    before, after = listed["documents"], current["documents"]
-    if before[0]["sha256"] != after[0]["sha256"]:
-        return "root"
+    if not _was_read(listed, events):
+        # An import that did not arrive for the listed reading has not changed by arriving now.
+        arrived = {d["asked"]: d["sha256"] for d in after[1:]}
+        if any(d["sha256"] and arrived.get(d["asked"], d["sha256"]) != d["sha256"] for d in before[1:]):
+            return "imports", when
+        return "address" if before[0]["answered"] != after[0]["answered"] else "read-since-listing", when
     if imports(before) != imports(after):
-        return "imports"
+        return "imports", when
     # Another final address can change the base for a relative version IRI.
     if addresses(before) != addresses(after):
-        return "address"
-    return "root" if listed["version_iri"] != current["version_iri"] else "unchanged"
+        return "address", when
+    return "root" if listed["version_iri"] != current["version_iri"] else "unchanged", when
+
+
+def project(listed, last_successful, latest, events=()):
+    return compare(listed, last_successful, latest, events)[0]
 
 
 # Lines are never rewritten. A later version may add fields but must not

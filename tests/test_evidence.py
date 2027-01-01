@@ -57,6 +57,8 @@ class EvidenceTests(TestCase):
             doc.update(undeclared_annotations=None)
         result = evidence.combine(self.headers, self.report)
         self.assertIn("read each file by itself", result["stop"]["cause"])
+        self.assertIn("how the reader loads their imports together", result["stop"]["remedy"])
+        self.assertNotIn("XML limits", result["stop"]["remedy"])
         self.assertIn("the submitted file and its imports", result["stop"]["where"])
         self.assertEqual(evidence.validate(result, ROOT), result)
         # Here the import failed by itself, and then the main file too. The sentence would be false.
@@ -66,6 +68,7 @@ class EvidenceTests(TestCase):
             self.report["root_alone"] = bool(i)
             result = evidence.combine(self.headers, self.report)
             self.assertNotIn("each file by itself", result["stop"]["cause"])
+            self.assertIn("XML limits", result["stop"]["remedy"])
             self.assertIn(where, result["stop"]["where"])
             self.assertEqual(evidence.validate(result, ROOT), result)
 
@@ -238,9 +241,6 @@ class EvidenceTests(TestCase):
         self.assertTrue(evidence.same_ontology(None, None))
         result = evidence.combine(self.headers, self.report)
         self.assertTrue(evidence.successful(result, secure))
-        with patch.object(evidence.keys, "normalized", side_effect=evidence.keys.Incomparable):
-            self.assertTrue(evidence.same_ontology(ROOT, ROOT))
-            self.assertFalse(evidence.same_ontology(ROOT, secure))
 
     def test_undeclared_annotation_separate_from_metadata(self):
         self.report["documents"][0].update(undeclared_annotations=1, undeclared_examples=["<urn:test:label>"])

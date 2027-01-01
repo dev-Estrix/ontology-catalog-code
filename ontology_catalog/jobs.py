@@ -10,7 +10,7 @@ from .evidence import digest, require, utc
 from . import waits
 from .fetch import check_address
 from .reading import target, utc_now
-from .register import active
+from .register import active, frees_its_address
 
 
 def execution():
@@ -116,7 +116,7 @@ def intake_plan(data, n, address, over=False):
         reason = "listed"
     elif address:
         for prior in old.values():
-            if not prior["key"] or prior["number"] == n or prior.get("duplicate_of"):
+            if not prior["key"] or prior["number"] == n or prior.get("duplicate_of") or frees_its_address(prior):
                 continue
             if any(v and target(v) == target(address)
                    for v in (prior["address"], prior.get("listed_address"))):
@@ -146,7 +146,7 @@ def check_plan(records, data, only="", *, allow_missing=False):
     require(allow_missing or not only or only in current)
 
     # The last readings show which hosts lie on the way from an address to its file.
-    hosts = {key: {host for r in (row["latest"], row["last_successful"]) if r["documents"]
+    hosts = {key: {host for r in (row["latest"], row["last_successful"]) if r and r["documents"]
                    for host in waits.way(r["documents"][0])} for key, row in current.items()}
 
     def turn(row):

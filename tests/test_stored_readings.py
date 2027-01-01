@@ -114,14 +114,14 @@ class StoredReadings(TestCase):
             self.refused(folder / "last-successful.json", load(folder / f"{name}.json"))
         self.refused(folder / "last-successful.json", dict(load(folder / "last-successful.json"), title="Another title"))
 
-    def test_check_that_was_not_read_then_cannot_be_listed_later(self):
+    def test_check_that_was_not_read_then_does_not_replace_a_fuller_reading(self):
         self.submit()
         key = self.approve()
         self.source.routes[LEAF] = 200, turtle(LEAF, version=LEAF + "/v2")
         with patch.object(history, "successful", return_value=False), patch.object(register, "successful", return_value=False):
             self.submit(None, reader=partly)
         self.assertIsNone(self.approve())
-        self.assertIn("does not support listing", self.reply.read_text())
+        self.assertIn("read less of the same main file", self.reply.read_text())
         self.assertTrue(register.active(self.records, self.data))
         self.submit(None)
         self.assertEqual(self.approve(), key)

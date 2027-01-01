@@ -78,7 +78,8 @@ class PreviewTests(TestCase):
                 records.append(detail)
             matching, changed, stopped, recovered = records
             first = json.loads((out / "api/v1/submissions/1.json").read_bytes())
-            first.update(latest=first["listed"], last_successful=first["listed"], history=first["history"][:1])
+            first.update(latest=first["listed"], last_successful=first["listed"], history=first["history"][:1],
+                         compared_at=first["listed"]["checked_at"], change="unchanged")
             with TemporaryDirectory() as blank:
                 site = Path(blank)
                 self.assertFalse(catalog._render([first], site, None, "", True))
