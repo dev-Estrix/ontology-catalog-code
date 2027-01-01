@@ -88,6 +88,27 @@ class Jobs(TestCase):
         self.command("build", *self.common, "--out", site, "--base-url", "https://catalog.example.org")
         return site
 
+    def test_retry_link_tracks_a_later_listing_for_an_earlier_failed_submission(self):
+        original = self.source.routes.pop(ROOT)
+        self.submit(1)
+        self.assertIn("close and reopen", (self.site("before") / "submissions/1/index.html").read_text())
+        before = (self.data / "submissions/1.json").read_bytes()
+        self.source.routes[ROOT] = original
+        self.submit(2)
+        key = self.approve(2)
+        self.assertTrue(key)
+        for label in ("current", "withdrawn"):
+            if label == "withdrawn":
+                register.withdraw(key, "retired", self.records, self.data)
+            site = self.site(label)
+            page = (site / "submissions/1/index.html").read_text()
+            self.assertNotIn("close and reopen", page)
+            self.assertIn(f'../../ontologies/{key}/index.html', page)
+            self.assertTrue((site / f"ontologies/{key}/index.html").is_file())
+            if label == "withdrawn":
+                self.assertIn("withdrawn listing", page)
+            self.assertEqual((self.data / "submissions/1.json").read_bytes(), before)
+
     def test_form_to_listing_to_import_change_then_outage(self):
         self.submit()
         self.assertIn("submission #1", self.reply.read_text())
@@ -232,7 +253,8 @@ class Jobs(TestCase):
         self.command(*self.accept)
         self.prepare(2, LEAF)
         (self.out / "result-0.json").unlink()
-        self.command(*self.accept)
+        report = self.command(*self.accept)
+        self.assertEqual(report, {"checked": 1, "not_checked": 0, "missing": 1})
         self.source.asked.clear()
         for n, address in ((1, ROOT), (2, LEAF)):
             with self.subTest(n=n):
@@ -312,7 +334,7 @@ class Jobs(TestCase):
                 report = self.command(*self.accept)
                 self.assertRegex(report["faults"].pop("1"), LINES)
                 self.assertEqual(report.pop("faults"), {})
-                self.assertEqual(report, {"checked": 1, "not_checked": 0, "refused": 1})
+                self.assertEqual(report, dict(checked=1, not_checked=0, refused=1, results_excluded_from_waits=1))
                 self.assertEqual(load(path)["latest"]["stop"]["code"], "catalog-error")
                 self.assertFalse(load(path)["latest"]["documents"])
                 path.unlink()
@@ -339,7 +361,7 @@ class Jobs(TestCase):
                 report = self.command(*self.accept)
         self.assertRegex(report["faults"].pop("1"), LINES)
         self.assertEqual(report.pop("faults"), {})
-        self.assertEqual(report, {"checked": 1, "not_checked": 0, "refused": 1})
+        self.assertEqual(report, dict(checked=1, not_checked=0, refused=1, results_excluded_from_waits=1))
         after = catalog.submissions(self.data)[1]
         self.assertEqual(after["latest"]["stop"]["code"], "catalog-error")
         self.assertEqual(after["latest"]["checked_at"], stamp)
@@ -358,7 +380,7 @@ class Jobs(TestCase):
         self.body.write_text("### Address\n\n" + LEAF)
         with patch("ontology_catalog.accept._result", side_effect=AssertionError("read an unrelated result")):
             report = self.command(*self.accept)
-        self.assertEqual(report, {"checked": 1, "not_checked": 0, "refused": 1})
+        self.assertEqual(report, dict(checked=1, not_checked=0, refused=1, results_excluded_from_waits=1))
         row = catalog.submissions(self.data)[1]
         self.assertEqual(row["address"], LEAF)
         self.assertEqual(row["latest"]["outcome"], "error")
@@ -392,6 +414,140 @@ class Jobs(TestCase):
         self.assertEqual(row["latest"]["stop"]["code"], "catalog-error")
         self.assertEqual(self.submit()["checked"], 0)
         self.assertFalse(self.source.asked)
+
+    def test_no_check_before_count_or_address_changed_keeps_the_old_reading(self):
+        self.submit()
+        old = catalog.submissions(self.data)
+        self.source.asked.clear()
+        with patch.dict(os.environ, GITHUB_EVENT_NAME="workflow_dispatch"):
+            for address, count in ((LEAF, 1), (ROOT, 26)):
+                with self.subTest(address=address, count=count):
+                    self.prepare(address=address, count=count)
+                    self.assertFalse(load(self.out / "summary.json")["binding"]["requested"])
+                    self.body.write_text("### Address\n\n" + ROOT)
+                    self.accept[self.accept.index("--open-by-account") + 1] = 25
+                    self.assertEqual(self.command(*self.accept), {"checked": 0, "not_checked": 0})
+                    self.assertEqual(catalog.submissions(self.data), old)
+                    self.assertIn("reopen this issue now", self.reply.read_text())
+        self.assertFalse(self.source.asked)
+        self.assertTrue(self.approve())
+
+    def test_writers_own_stop_survives_a_change_of_form_or_allowance(self):
+        for n, (address, count, code) in enumerate((
+            (ROOT + "?private", 1, "address-query"),
+            ("https://files.example:8443/private", 1, "address-not-accepted"),
+            (ROOT, 26, "open-limit"),
+        ), 1):
+            with self.subTest(code=code):
+                self.prepare(n)
+                self.body.write_text("### Address\n\n" + address)
+                self.accept[self.accept.index("--open-by-account") + 1] = count
+                with patch("ontology_catalog.accept._result", side_effect=AssertionError("unrelated result")):
+                    report = self.command(*self.accept)
+                self.assertEqual(report["results_excluded_from_waits"], 1)
+                row = catalog.submissions(self.data)[n]
+                self.assertIsNone(row["address"])
+                self.assertEqual(row["latest"]["stop"]["code"], code)
+                if code == "address-not-accepted":
+                    self.assertEqual(row["latest"]["address_rule"], "port")
+                self.assertNotIn("private", json.dumps(row))
+                self.assertNotIn("private", self.reply.read_text())
+
+    def test_older_binding_or_start_cannot_erase_the_wait_on_an_issue(self):
+        for n, field in enumerate(("before", "started"), 1):
+            with self.subTest(field=field), patch.dict(os.environ, GITHUB_EVENT_NAME="issues"):
+                self.prepare(n)
+                path = self.out / "summary.json"
+                summary = load(path)
+                if field == "before":
+                    summary["binding"]["before"] = "0" * 64
+                else:
+                    start = datetime.fromisoformat(summary["started"]) - timedelta(hours=1, seconds=1)
+                    summary["started"] = start.strftime("%Y-%m-%dT%H:%M:%SZ")
+                save(path, summary)
+                with patch("ontology_catalog.accept._result", side_effect=AssertionError("stale result")):
+                    report = self.command(*self.accept)
+                self.assertEqual(report["refused"], 1)
+                row = catalog.submissions(self.data)[n]
+                self.assertEqual(row["latest"]["stop"]["code"], "catalog-error")
+                self.assertEqual(self.submit(n)["checked"], 0)
+
+    def test_changed_binding_on_manual_retry_keeps_the_newer_success(self):
+        with patch.dict(os.environ, GITHUB_EVENT_NAME="workflow_dispatch"):
+            self.prepare()
+            older = self.accept
+            self.submit()
+            saved = catalog.submissions(self.data)
+            report = self.command(*older)
+            self.assertEqual(report["skipped"], {"1": "submission-changed"})
+            self.assertEqual(report["results_excluded_from_waits"], 1)
+            self.assertEqual(catalog.submissions(self.data), saved)
+
+    def test_wait_in_a_discarded_result_only_counts_in_the_log(self):
+        from ontology_catalog import waits
+
+        self.source.routes[ROOT] = 429, b""
+        fetch = self.source.fetch
+
+        def rate_limited(address, **kwargs):
+            response = fetch(address, **kwargs)
+            response["stop"].update(code="too-many-requests", detail={"retry_after_seconds": 3600})
+            return response
+
+        with patch.object(self.source, "fetch", side_effect=rate_limited):
+            self.prepare()
+            self.body.write_text("### Address\n\n" + LEAF)
+            self.assertEqual(self.command(*self.accept)["results_excluded_from_waits"], 1)
+            self.assertFalse(waits.current(self.data))
+            self.assertNotIn("results_excluded_from_waits", self.submit(2))
+            self.assertIn("example.org", waits.current(self.data))
+
+    def test_reopening_after_a_success_keeps_the_entered_address_in_context(self):
+        self.source.routes[ROOT] = 200, turtle(LEAF)
+        self.submit()
+        before = catalog.submissions(self.data)[1]
+        self.assertEqual(before["listed_address"], LEAF)
+        later = datetime.fromisoformat(before["latest"]["checked_at"]) + timedelta(hours=7)
+        stamp = later.strftime("%Y-%m-%dT%H:%M:%SZ")
+        self.source.routes[ROOT] = 404, b""
+        with patch.object(jobs, "utc_now", return_value=stamp), \
+                patch.object(reading, "utc_now", return_value=stamp), \
+                patch.object(process, "utc_now", return_value=stamp), \
+                patch("tests.practice.utc_now", return_value=stamp), \
+                patch("ontology_catalog.accept.utc_now", return_value=stamp):
+            self.assertNotIn("refused", self.submit())
+        after = catalog.submissions(self.data)[1]
+        self.assertEqual(after, dict(before, latest=after["latest"]))
+        self.assertEqual(after["latest"]["documents"][0]["asked"], ROOT)
+        page = (self.site("retry") / "submissions/1/index.html").read_text()
+        for message in (page, self.reply.read_text()):
+            self.assertIn("404", message)
+            self.assertIn("This address returned a file", message)
+            self.assertNotIn("submitter", message)
+            self.assertNotIn("Check whether the ontology IRI", message)
+        self.assertIsNone(self.approve())
+
+    def test_pause_keeps_both_readings_but_prevents_approval(self):
+        self.source.routes[ROOT] = 200, turtle(LEAF)
+        self.submit()
+        before = catalog.submissions(self.data)[1]
+        self.assertIsNotNone(before["alternate"])
+
+        def paused(address, **kwargs):
+            now = reading.utc_now()
+            return dict(asked=address, started=now, finished=now, hops=[], answered=None,
+                        status=None, media_type=None, etag=None, last_modified=None,
+                        bytes=None, sha256=None, outcome="stopped",
+                        stop={"stage": "lookup", "code": "retry-later", "detail": {}})
+
+        with patch.dict(os.environ, GITHUB_EVENT_NAME="workflow_dispatch"), \
+                patch.object(self.source, "fetch", side_effect=paused):
+            self.assertNotIn("refused", self.submit())
+        after = catalog.submissions(self.data)[1]
+        self.assertEqual(after["latest"]["stop"]["code"], "retry-later")
+        self.assertEqual(after, dict(before, latest=after["latest"]))
+        self.assertIsNone(self.approve())
+        self.assertEqual(self.submit()["checked"], 0)
 
     def test_valid_reader_fault_and_file_stop_are_not_writer_refusals(self):
         self.source.routes[ROOT] = 404, b""
@@ -484,6 +640,7 @@ class Jobs(TestCase):
         self.assertEqual(self.approve(), changed)
         result = self.command(*batch)
         self.assertEqual(result["skipped"], {changed: "listing-changed"})
+        self.assertEqual(result["results_excluded_from_waits"], 1)
         self.assertEqual(result["checked"], 1)
         rows = register.active(self.records, self.data)
         self.assertEqual(rows[changed]["latest"]["version_iri"], ROOT + "/v2")
@@ -496,6 +653,7 @@ class Jobs(TestCase):
         before = register.active(self.records, self.data)
         result = self.command(*self.accept)
         self.assertEqual(result["skipped"], {key: "same-or-newer-check"})
+        self.assertEqual(result["results_excluded_from_waits"], 1)
         self.assertEqual(register.active(self.records, self.data), before)
 
     def test_withdrawal_during_a_check_keeps_the_other_listing_in_the_batch(self):
@@ -534,7 +692,7 @@ class Jobs(TestCase):
         save(item, original)
         report = self.command(*self.accept)
         self.assertRegex(report["faults"].pop(damaged), LINES)
-        self.assertEqual(report, {"checked": 2, "not_checked": 0, "refused": 1, "faults": {}})
+        self.assertEqual(report, dict(checked=2, not_checked=0, refused=1, faults={}, results_excluded_from_waits=1))
         rows = register.active(self.records, self.data)
         self.assertEqual(rows[damaged]["latest"]["outcome"], "error")
         self.assertEqual(rows[damaged]["last_successful"], rows[damaged]["listed"])

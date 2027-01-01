@@ -3,7 +3,7 @@
 from copy import deepcopy
 import unittest
 
-from ontology_catalog import pages
+from ontology_catalog import evidence, pages
 from tests.test_pages import Markup, failure, reading, row
 
 
@@ -57,8 +57,34 @@ class PageLanguage(unittest.TestCase):
         self.assertEqual(text.count("Title as read Trees and shrubs"), 2)
         self.assertEqual(text.count("Values withheld 3"), 2)
 
+    def test_legacy_import_evidence_needs_the_exact_earlier_reading(self):
+        old = self.entry["listed"]
+        version = "https://example.org/wind/v1"
+        old["documents"].append(dict(asked="https://example.org/wind", version_iri=version,
+                                     sha256="e" * 64, syntax="Turtle"))
+        self.entry["history"] = [
+            dict(checked_at=old["checked_at"], outcome="complete", reading_sha256=checksum)
+            for checksum in (evidence.digest(old), "a" * 64)
+        ]
+        html = pages.listing(self.entry)
+        for n, present in ((1, True), (2, False)):
+            record = html.split(f'id="check-{n}"')[1].split("</details>")[0]
+            self.assertEqual(version in record, present)
+            self.assertEqual("e" * 64 in record, present)
+            self.assertEqual("did not keep individual import details" in record, not present)
+
+    def test_http_warning_names_the_step_and_marks_the_import(self):
+        self.entry["listed"]["documents"].append({
+            "asked": "https://example.org/leaves", "sha256": "c" * 64,
+            "hops": [{"scheme": "http", "address": "http://example.org/step?private", "status": 302}]})
+        page = Markup(pages.listing(self.entry)).text
+        self.assertIn("Limit of the evidence", page)
+        self.assertIn("Latest attempt, imported file 1", page)
+        self.assertIn("plain HTTP at http://example.org/step", page)
+        self.assertNotIn("?private", page)
+
     def test_history_shows_reason_and_links_to_its_own_evidence(self):
-        reason = "The server answered HTTP 404 for this address."
+        reason = "The catalog received no ontology file. The server answered HTTP 404, which means “not found”."
         middle = {"ordinal": 2, "outcome": "refused", "received": False, "code": "status-not-200",
                   "checked_at": "2026-01-02T13:00:00Z", "status": 404,
                   "reason": reason, "reading_sha256": "a" * 64, "root_sha256": None}
@@ -82,7 +108,9 @@ class PageLanguage(unittest.TestCase):
             readers=[{"name": "OWL API", "release": "example"}])
         for html in (pages.listing(self.entry), pages.submission(self.entry)):
             page = Markup(html)
-            self.assertIn("This file is invented, and its axiom report is simulated.", page.text)
+            self.assertIn("The ontology files, addresses, dates and check scenarios are invented.", page.text)
+            self.assertIn("The header reader ran on the example files.", page.text)
+            self.assertIn("The axiom reports are simulated.", page.text)
             self.assertIn("11 axioms (simulated)", page.text)
             self.assertIn("6 axioms (simulated)", page.text)
             self.assertNotIn("OWL API", page.text)

@@ -110,7 +110,8 @@ def _render(rows, site, run, base_url, preview):
     def emit(route, html, record):
         if preview and route in ("", "about"):
             banner = ('<p class="notice"><strong>Practice preview</strong> · '
-                      'These files are invented and their axiom reports are simulated.</p>')
+                      'The ontologies, addresses, dates and check scenarios are invented. '
+                      'The header reader ran on the example files. The axiom reports are simulated.</p>')
             html = html.replace('<main class="wrap" id="main">', '<main class="wrap" id="main">' + banner, 1)
         page = site / route / "index.html"
         page.parent.mkdir(parents=True, exist_ok=True)
@@ -125,13 +126,21 @@ def _render(rows, site, run, base_url, preview):
     for name in ("grove.ttl", "leaf.ttl"):
         copyfile(ROOT / "practice" / name, site / "practice" / name)
     listed, unavailable = [], []
+    # Match the form's duplicate test. Never put a link into the stored reading.
+    owners = {}
+    for row in rows:
+        if row.get("key") and not row.get("duplicate_of"):
+            for address in (row.get("address"), row.get("listed_address")):
+                if isinstance(address, str) and address:
+                    owners.setdefault(target(address), row)
     for raw in rows:
         row = _visible(raw)
         n = number(row["number"])
         route = f"submissions/{n}"
         key = row["key"]
         try:
-            submission = pages.submission(row)
+            other = owners.get(target(row["address"])) if not key and row.get("address") else None
+            submission = pages.submission(row, other=other)
             encode(row).encode()
             if key:
                 record, detail = exchange.listing(row), pages.listing(row)
@@ -168,7 +177,7 @@ def _render(rows, site, run, base_url, preview):
             elif row["latest"]["stop"]:
                 label = "Latest check stopped"
             elif len(timeline) > 1 and timeline[-2]["outcome"] != "complete":
-                label = "Recovered after a stop"
+                label = "The latest check finished after an earlier check stopped"
             elif row["change"] == "imports":
                 label = "Only the imported file changed"
             elif row["change"] == "unchanged":
@@ -177,7 +186,8 @@ def _render(rows, site, run, base_url, preview):
                 label = "Review the latest check"
             links.append(f'<li><a href="submissions/{n}/index.html">{label} · submission #{n}</a></li>')
         hub = ('<section class="notice"><h2>Try the five examples</h2>'
-               '<p>These files are invented. The axiom reports are simulated.</p>'
+               '<p>The ontologies, addresses, dates and check scenarios are invented. '
+               'The header reader ran on the example files. The axiom reports are simulated.</p>'
                f'<ul>{"".join(links)}</ul></section>')
         home = home.replace('<section class="flow">', hub + '<section class="flow">', 1)
     emit("", home, index)

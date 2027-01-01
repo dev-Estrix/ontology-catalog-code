@@ -29,6 +29,8 @@ class PreviewTests(TestCase):
             self.assertEqual(index["unavailable_submissions"], [])
             self.assertTrue(index["simulated"])
             self.assertIn("4 practice entries attempted · 3 read · 1 not received", home)
+            self.assertIn("addresses, dates and check scenarios are invented", home)
+            self.assertNotIn("Recovered after a stop", home)
             self.assertEqual(len(index["run"]["read"]), 3)
             self.assertEqual(len(index["run"]["not_received"]), 1)
             for path in out.rglob("*.html"):
@@ -60,6 +62,12 @@ class PreviewTests(TestCase):
                 self.assertIn("simulated", listing.lower())
                 detail = json.loads((out / f"api/v1/ontologies/{key}.json").read_bytes())
                 self.assertTrue(detail["practice"] and detail["simulated"])
+                for event in detail["history"]:
+                    record = listing.split(f'id="check-{event["ordinal"]}"', 1)[1].split("</details>", 1)[0]
+                    for doc in event["imports"]:
+                        self.assertIn(doc["asked"], record)
+                        self.assertIn(doc["version_iri"] or "None declared", record)
+                        self.assertIn(doc["sha256"] or "No complete file received", record)
                 records.append(detail)
             matching, changed, stopped, recovered = records
             self.assertEqual(matching["change"], "unchanged")

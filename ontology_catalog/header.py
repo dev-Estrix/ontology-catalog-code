@@ -174,14 +174,11 @@ def _graph(raw, base, syntax, tied=()):
             _TurtleReader(RDFSink(graph), baseURI=base, turtle=True).loadBuf(raw)
         else:
             graph.parse(data=raw, publicID=base, format="xml")
-    except (IndexError, AssertionError, AttributeError, TypeError):
-        # RDFLib trips over some broken files instead of naming the fault: an unfinished statement,
-        # a file that ends inside a string, a variable, a second node without a namespace.
-        raise HeaderError("parse-failed") from None
     except Exception as error:
-        if type(error) is Exception:
-            # It raises the bare class for an escape beyond the last Unicode character.
-            raise HeaderError("parse-failed") from None
+        # RDFLib can raise these on malformed input, including a bare Exception
+        # on an out-of-range escape. A reader bug can raise the same exceptions.
+        if type(error) is Exception or isinstance(error, (IndexError, AssertionError, AttributeError, TypeError)):
+            raise HeaderError("header-reader-stop") from None
         raise
     return graph
 

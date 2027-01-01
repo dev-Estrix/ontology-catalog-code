@@ -132,6 +132,46 @@ class ExchangeTests(unittest.TestCase):
         self.assertIsNone(result["imports"][0]["loaded"])
         self.assertEqual(result["statistics"], {"file": None, "closure": None})
 
+    def test_each_reading_keeps_its_own_import_version_and_digest(self):
+        row = entry()
+        expected = {}
+        for i, field in enumerate(("submitted", "alternate", "listed", "last_successful", "latest"), 1):
+            reading = deepcopy(row["listed"])
+            doc = reading["documents"][1]
+            doc.update(version_iri=f"{doc['asked']}/v{i}", sha256=str(i) * 64)
+            expected[field] = (doc["version_iri"], doc["sha256"])
+            row[field] = reading
+        result = exchange.listing(row)
+        for field, pair in expected.items():
+            with self.subTest(reading=field):
+                doc = result[field]["documents"][1]
+                self.assertEqual((doc["version_iri"], doc["sha256"]), pair)
+        received = result["imports"][0]["received"]
+        self.assertEqual((received["declares"]["version_iri"], received["sha256"]), expected["listed"])
+
+        row["latest"].update(outcome="incomplete", stop={"code": "status-not-200"})
+        row["latest"]["owl"].update(with_imports=False, closure_axioms=None)
+        failed = row["latest"]["documents"][1]
+        failed.update(status=404, bytes=None, sha256=None, version_iri=None, syntax=None, ontology_iri=None)
+        result = exchange.listing(row)
+        doc = result["latest"]["documents"][1]
+        self.assertIsNone(doc["version_iri"])
+        self.assertIsNone(doc["sha256"])
+        self.assertEqual(result["last_successful"]["documents"][1]["sha256"], expected["last_successful"][1])
+
+    def test_about_explains_unlisted_submissions_and_history(self):
+        limits = " ".join(exchange.about()["limits"])
+        self.assertIn("key and listed are null", limits)
+        self.assertIn("latest for the result", limits)
+        self.assertIn("listed_address is a candidate address", limits)
+        self.assertIn("last_successful null until a curator lists", limits)
+        self.assertIn("version_iri and sha256", limits)
+        self.assertIn("imports lists attempted imports", limits)
+        self.assertIn("Older events lack this field", limits)
+        self.assertIn("header_read", limits)
+        self.assertIn("query_omitted", limits)
+        self.assertIn("the reason is the present explanation of the code, and event_sha256 does not cover it", limits)
+
     def test_withdrawal_is_explicit_in_both_records(self):
         row = dict(entry(), status="withdrawn", withdrawn_reason="The publisher retired this address.")
         result = exchange.index([row], None, "")

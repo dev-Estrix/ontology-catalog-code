@@ -42,12 +42,14 @@ def project(listed, last_successful, latest):
     return "root" if listed["version_iri"] != current["version_iri"] else "unchanged"
 
 
-# Lines are never rewritten. Lines of the first version also hold the sentence of their day, under 'reason'.
-# To add a field, keep this set for the lines already written, and accept a second set beside it.
+# Lines are never rewritten. A later version may add fields but must not
+# remove a field or require a new one of older lines.
 _FIELDS = {
     "ordinal", "previous_sha256", "event_sha256", "checked_at", "outcome", "code", "status", "imported",
     "received", "read", "root_sha256", "fingerprint", "answered_sha256", "reading_sha256", "ontology_iri", "version_iri",
 }
+
+_IMPORT_FIELDS = {"asked", "version_iri", "sha256", "header_read", "query_omitted"}
 
 
 def reason(row):
@@ -69,41 +71,78 @@ def progress(reading):
     return received, successful(reading, reading["ontology_iri"])
 
 
+def _main_facts(reading):
+    docs = reading["documents"]
+    return {
+        "checked_at": reading["checked_at"],
+        "outcome": reading["outcome"],
+        "code": reading["stop"]["code"] if reading["stop"] else None,
+        "root_sha256": docs[0].get("sha256") if docs else None,
+        "reading_sha256": digest(reading),
+        "ontology_iri": reading["ontology_iri"],
+        "version_iri": reading["version_iri"],
+    }
+
+
 def _event(reading, ordinal, previous):
     docs = reading["documents"]
     root = docs[0] if docs else {}
     received, read = progress(reading)
     stop = reading["stop"]
-    code = stop["code"] if stop else None
     source = next((d for d in docs if stop and d.get("stop") == stop), root)
     status = source.get("status")
     imported = bool(source.get("depth"))
     row = {
         "ordinal": ordinal,
         "previous_sha256": previous,
-        "checked_at": reading["checked_at"],
-        "outcome": reading["outcome"],
-        "code": code, "status": status, "imported": imported,
+        **_main_facts(reading),
+        "status": status, "imported": imported,
         "received": received, "read": read,
-        "root_sha256": root.get("sha256"),
+        "imports": [
+            {"asked": doc["asked"], "version_iri": doc["version_iri"], "sha256": doc["sha256"],
+             "header_read": bool(doc["syntax"]), "query_omitted": doc["query_omitted"]}
+            for doc in docs[1:]
+        ],
         "fingerprint": None if reading["stop"] else reading["fingerprint"],
         "answered_sha256": digest(sorted((d["asked"], d["answered"]) for d in docs)),
-        "reading_sha256": digest(reading),
-        "ontology_iri": reading["ontology_iri"],
-        "version_iri": reading["version_iri"],
     }
     return dict(row, event_sha256=digest(row))
 
 
 def matches(history_row, reading) -> bool:
-    """The newest line must name the exact check and copy its main facts. What was concluded then is not judged anew."""
-    copied = ("checked_at", "outcome", "code", "root_sha256", "reading_sha256", "ontology_iri", "version_iri")
-    expected = _event(reading, history_row["ordinal"], history_row["previous_sha256"])
-    return all(history_row[field] == expected[field] for field in copied)
+    """The newest line must name the exact check and copy its main facts."""
+    # The reading digest covers the import facts. Their summary may evolve.
+    return all(history_row[field] == value for field, value in _main_facts(reading).items())
+
+
+def _verify_imports(row):
+    # The bounds on saved imports and identifier lengths may rise but must
+    # never fall. Earlier lines must survive tighter rules for new checks.
+    imports = row["imports"]
+    require(type(imports) is list and len(imports) <= 99)
+    require(not imports or row["root_sha256"])
+    require(not row["imported"] or imports)
+    seen = set()
+    for item in imports:
+        require(type(item) is dict and item.keys() >= _IMPORT_FIELDS)
+        asked = item["asked"]
+        require(type(asked) is str and 0 < len(asked) <= 2000 and asked not in seen)
+        require("?" not in asked and "#" not in asked and re.fullmatch(r"[a-zA-Z][a-zA-Z0-9.+-]*:\S*", asked))
+        seen.add(asked)
+        require(type(item["query_omitted"]) is bool and type(item["header_read"]) is bool)
+        checksum, version = item["sha256"], item["version_iri"]
+        require(checksum is None or type(checksum) is str and re.fullmatch("[0-9a-f]{64}", checksum))
+        require(version is None or type(version) is str and 0 < len(version) <= 2000
+                and "?" not in version.partition("#")[0] and re.fullmatch(r"[a-zA-Z][a-zA-Z0-9.+-]*:\S*", version))
+        require(not item["header_read"] or checksum)
+        require(version is None or item["header_read"])
+        require(row["outcome"] != "complete" or item["header_read"])
 
 
 def _verify(row, earlier):
-    require(type(row) is dict and row.keys() - {"reason"} == _FIELDS)
+    require(type(row) is dict and row.keys() >= _FIELDS)
+    if "imports" in row:
+        _verify_imports(row)
     require(type(row["ordinal"]) is int and row["ordinal"] == len(earlier) + 1)
     require(row["previous_sha256"] == (earlier[-1]["event_sha256"] if earlier else None))
     require(type(row["checked_at"]) is str)

@@ -10,6 +10,7 @@ from .fetch import CODES, WORDS
 _PUBLISHER = "The publisher can make this change."
 _SUBMITTER = "The submitter can correct the address."
 _MAINTAINER = "The catalog maintainers can investigate."
+_RETRY_CONNECTION = "Try again later. If the problem continues, check the connection at both ends."
 _STOPS = {
     "address-not-accepted": (
         "The address does not meet the catalog’s address rules.",
@@ -57,11 +58,11 @@ _STOPS = {
         "The host did not resolve exclusively to public addresses.",
         "Give the address of a publicly accessible copy.", _SUBMITTER),
     "connect-failed": (
-        "The catalog could not connect to the server.",
-        "Check that the server accepts connections and try again.", _PUBLISHER),
+        "The catalog could not connect to the server. The problem could be on either side.",
+        _RETRY_CONNECTION, _MAINTAINER),
     "tls-failed": (
-        "The secure connection could not be established.",
-        "Check the server certificate and secure connection settings.", _PUBLISHER),
+        "The secure connection could not be established. The problem could be on either side.",
+        _RETRY_CONNECTION, _MAINTAINER),
     "timed-out": (
         "The catalog ran out of time before it received the file.", "Repeat the check later or review the time limit.", _MAINTAINER),
     "redirect-limit": (
@@ -79,11 +80,11 @@ _STOPS = {
     "too-large": (
         "The document exceeded the size limit.", "Review the file size and the catalog limit.", _MAINTAINER),
     "answer-not-read": (
-        "The server’s answer was missing, incomplete or in a form the catalog cannot read.",
-        "Return a complete HTTP response with an uncompressed document.", _PUBLISHER),
+        "The catalog could not read a complete response. The problem could be on either side.",
+        _RETRY_CONNECTION, _MAINTAINER),
     "body-cut": (
-        "The catalog could not confirm that the entire file arrived.",
-        "Check that the server sends the entire file and retry.", _PUBLISHER),
+        "The catalog could not confirm that the entire file arrived. The problem could be on either side.",
+        _RETRY_CONNECTION, _MAINTAINER),
     "empty-body": (
         "The server sent an empty document.", "Serve an ontology file at this address.", _PUBLISHER),
     "web-page": (
@@ -113,6 +114,9 @@ _STOPS = {
     "xml-doctype": (
         "This reader cannot safely process the XML declarations in the file.",
         "Supply an edition without a document type or custom entity declarations.", _PUBLISHER),
+    "header-reader-stop": (
+        "The header reader stopped unexpectedly. The cause is unknown.",
+        "Check whether the reader stops on the same document again.", _MAINTAINER),
     "parse-failed": (
         "The reader could not parse the document.",
         "Check the file’s syntax and encoding in the stated format.", _PUBLISHER),
@@ -209,11 +213,11 @@ _DETAILS = {
         "The host name lookup failed. The problem could be on either side.",
         "Repeat the check later.", _MAINTAINER),
     ("connect-failed", "refused"): (
-        "The catalog received a refusal when it tried to connect.",
-        "Check that the server accepts connections at this address.", _PUBLISHER),
+        "The catalog received a refusal when it tried to connect. The problem could be on either side.",
+        _RETRY_CONNECTION, _MAINTAINER),
     ("connect-failed", "reset"): (
-        "The connection broke while the catalog was trying to connect.",
-        "Repeat the check and investigate the network if it happens again.", _MAINTAINER),
+        "The connection broke while the catalog was trying to connect. The problem could be on either side.",
+        _RETRY_CONNECTION, _MAINTAINER),
     ("connect-failed", "no-answer"): (
         "The catalog received no answer to its connection attempt in time.",
         "Repeat the check later and check whether the host is reachable.", _MAINTAINER),
@@ -245,8 +249,8 @@ _DETAILS = {
         "The server and the catalog could not agree on a secure connection.",
         "Check that the server supports TLS 1.2 or later for this host on port 443.", _PUBLISHER),
     ("tls-failed", "connection-lost"): (
-        "The connection ended while the catalog was securing it.",
-        "Repeat the check and inspect the server if it happens again.", _PUBLISHER),
+        "The connection ended while the catalog was securing it. The problem could be on either side.",
+        _RETRY_CONNECTION, _MAINTAINER),
     ("timed-out", "one-document"): (
         "This file did not arrive within the catalog’s time limit for one file.",
         "Repeat the check later or review the time limit for a file.", _MAINTAINER),
@@ -254,11 +258,11 @@ _DETAILS = {
         "The time for the whole listing ran out before the catalog had this file.",
         "Repeat the check or review the number of imports and the time limit.", _MAINTAINER),
     ("answer-not-read", "no-answer"): (
-        "The connection ended before the catalog received an HTTP response.",
-        "Repeat the check and inspect the server if it happens again.", _PUBLISHER),
+        "The connection ended before the catalog received an HTTP response. The problem could be on either side.",
+        _RETRY_CONNECTION, _MAINTAINER),
     ("answer-not-read", "cut-head"): (
-        "The response ended before the catalog received all the HTTP headers.",
-        "Check that the server sends the complete response headers.", _PUBLISHER),
+        "The response ended before the catalog received all the HTTP headers. The problem could be on either side.",
+        _RETRY_CONNECTION, _MAINTAINER),
     ("answer-not-read", "head-too-large"): (
         "The HTTP status and header lines exceeded the catalog’s size limit.",
         "Reduce the size of the response headers.", _PUBLISHER),
@@ -290,11 +294,11 @@ _DETAILS = {
         "The server redirected a secure request to an address without encryption.",
         "Redirect to an HTTPS address.", _PUBLISHER),
     ("body-cut", "shorter-than-stated"): (
-        "The catalog received fewer bytes than the server’s Content-Length stated.",
-        "Check the stated length and confirm that the server sends the whole file.", _PUBLISHER),
+        "The catalog received fewer bytes than the server’s Content-Length stated. The problem could be on either side.",
+        _RETRY_CONNECTION, _MAINTAINER),
     ("body-cut", "no-last-chunk"): (
-        "The transfer ended before the catalog received the final block marker.",
-        "Check that the server sends every block and the final zero-length block.", _PUBLISHER),
+        "The transfer ended before the catalog received the final block marker. The problem could be on either side.",
+        _RETRY_CONNECTION, _MAINTAINER),
     ("body-cut", "end-not-shown"): (
         "The server gave no length. The catalog could not tell whether the file arrived in full.",
         "Send the file with a Content-Length header.", _PUBLISHER),
@@ -378,7 +382,8 @@ def explain(code, *, imported=False, status=None, detail=None, redirected=False,
     if code == "status-not-200" and type(status) is int and 200 < status <= 599 and status != 429:
         cause = http_cause(status)
         remedy = "Check the address and the server’s response before trying again."
-        actor = "The submitter and publisher can check the address together."
+        actor = ("The publisher can check the import declaration." if imported
+                 else "The submitter and publisher can check the address together.")
         if status == 404:
             remedy = ("The catalog cannot tell why the server had no file at this address. "
                       "If the file moved or was removed, its publisher can restore it.")

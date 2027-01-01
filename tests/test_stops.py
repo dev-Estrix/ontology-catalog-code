@@ -7,6 +7,18 @@ from ontology_catalog.stops import explain
 
 
 class Explanations(TestCase):
+    def test_interrupted_connections_do_not_identify_who_caused_them(self):
+        for code, detail in (("connect-failed", "reset"), ("tls-failed", "connection-lost"),
+                             ("answer-not-read", "no-answer"), ("answer-not-read", "cut-head"),
+                             ("body-cut", "shorter-than-stated"), ("body-cut", "no-last-chunk")):
+            for imported in (True, False):
+                with self.subTest(code=code, detail=detail, imported=imported):
+                    field, _ = WORDS[code]
+                    result = explain(code, detail={field: detail}, imported=imported)
+                    self.assertIn("either side", result["cause"])
+                    self.assertIn("maintainers", result["actor"])
+                    self.assertNotIn("publisher", result["actor"])
+
     def test_fetch_vocabulary(self):
         for code in CODES:
             generic = explain(code)

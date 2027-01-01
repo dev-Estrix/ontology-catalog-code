@@ -65,12 +65,20 @@ class StoredReadings(TestCase):
         self.submit(None)
         path = self.data / "history" / f"{key}.jsonl"
         first, second = map(json.loads, path.read_text().splitlines())
+        # Recreate the original event format, including the original chain links.
+        first.pop("imports")
+        first["reason"] = None
+        first["event_sha256"] = digest({k: v for k, v in first.items() if k != "event_sha256"})
+        second.pop("imports")
+        second["previous_sha256"] = first["event_sha256"]
         second["reason"] = "The words of that day."
         second["event_sha256"] = digest({k: v for k, v in second.items() if k != "event_sha256"})
         path.write_bytes(packed(first) + b"\n" + packed(second) + b"\n")
+        original = path.read_bytes()
         row = register.active(self.records, self.data)[key]
         self.assertIn("HTTP 404", row["history"][1]["reason"])
         self.submit(None)
+        self.assertTrue(path.read_bytes().startswith(original))
         self.assertIn(b"The words of that day.", path.read_bytes())
         self.assertEqual(len(register.active(self.records, self.data)[key]["history"]), 3)
 

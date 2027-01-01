@@ -196,6 +196,17 @@ def about():
         "scope": dict(_SCOPE),
         "limits": [
             "The API provides a subset of the version 1 fields.",
+            "When a submission has no listing, key and listed are null. See latest for the result of the check.",
+            "Before listing, listed_address is a candidate address. Even a complete check leaves last_successful "
+            "null until a curator lists the submission.",
+            "Each full reading records the files it checked in documents. For an import, look there for its own "
+            "version_iri and sha256.",
+            "In a history event, imports lists attempted imports. An empty list means none were attempted. "
+            "Older events lack this field and cannot establish which imports were checked.",
+            "For each import, asked records the address and query_omitted flags a removed query. "
+            "A null sha256 means no complete file arrived. A null version_iri means no version IRI was found "
+            "if header_read is true. Otherwise the version is unknown.",
+            "In a history, the reason is the present explanation of the code, and event_sha256 does not cover it.",
             "The listed reading supplies formats, distributions, imports and available axiom counts as read.",
             "An absent count gives no evidence that the count is zero.",
             "An absent import load result gives no evidence that the import loaded.",

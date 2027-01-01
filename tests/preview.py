@@ -21,7 +21,7 @@ CASES = (
     ("forest", "Forest habitats", "Matches the listed reading"),
     ("coast", "Coastal birds", "Only the imported file changed"),
     ("river", "River systems", "Latest check stopped"),
-    ("meadow", "Meadow plants", "Recovered after a stop"),
+    ("meadow", "Meadow plants", "The latest check finished after an earlier check stopped"),
     ("orchard", "Orchard trees", "Waiting for review"),
 )
 TIDES = practice.ORIGIN + "/tides"

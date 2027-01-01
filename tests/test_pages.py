@@ -244,8 +244,9 @@ class PageTests(unittest.TestCase):
         for render in (pages.submission, pages.listing):
             text = Markup(render(item)).text
             self.assertLess(text.index("checks this listing at the ontology IRI"), text.index("Latest attempt"))
-            for phrase in (item["address"], item["listed_address"], "First reading at the submitted address",
+            for phrase in (item["address"], item["listed_address"], "Earlier reading at the submitted address",
                            "Check at the ontology IRI", "declares the same ontology IRI",
+                           "the earlier submission check",
                            "https://example.org/original", "https://example.org/new"):
                 self.assertIn(phrase, text)
 
@@ -258,9 +259,10 @@ class PageTests(unittest.TestCase):
         text = Markup(pages.listing(item)).text
         self.assertIn("Check at the ontology IRI No file received", text)
         self.assertIn("Latest attempt · Complete as read", text)
-        self.assertIn(failure()["remedy"], text)
+        self.assertIn("Check whether the ontology IRI", text)
+        self.assertNotIn(failure()["remedy"], text)
         self.assertNotIn("checks this listing at the ontology IRI", text)
-        self.assertNotIn("First reading at the submitted address", text)
+        self.assertNotIn("Earlier reading at the submitted address", text)
 
     def test_run_summary_uses_only_the_recorded_time_and_counts(self):
         self.assertIn("No catalog run recorded", Markup(pages.home([row()])).text)

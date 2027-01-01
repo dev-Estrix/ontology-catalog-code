@@ -92,6 +92,23 @@ class EvidenceTests(TestCase):
         with self.assertRaises(ValueError):
             evidence.combine(self.headers, self.report)
 
+    def test_unexplained_header_stop_on_main_file_and_import(self):
+        for address in (ROOT, LEAF):
+            with self.subTest(address=address):
+                source = Practice()
+                source.routes[address] = (200, b'<broken></broken>')
+                result = inspect(ROOT, source)
+                stop = result["stop"]
+                self.assertEqual(stop["code"], "header-reader-stop")
+                self.assertEqual("imported file" in stop["where"], address == LEAF)
+                self.assertIn("unknown", stop["cause"])
+                self.assertIn("maintainers", stop["actor"])
+                self.assertNotIn("publisher", str(stop))
+                self.assertEqual(evidence.validate(result, ROOT), result)
+                result["documents"][-1]["stop"]["actor"] = "The publisher can make this change."
+                with self.assertRaises(ValueError):
+                    evidence.validate(result, ROOT)
+
     def test_same_files_and_readings(self):
         result = evidence.combine(self.headers, self.report)
         self.assertEqual(evidence.validate(result, ROOT)["outcome"], "complete")

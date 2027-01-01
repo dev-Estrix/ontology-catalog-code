@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 from ontology_catalog import evidence, history
 from ontology_catalog.reading import inspect
-from tests.practice import LEAF, ROOT, Practice
+from tests.practice import LEAF, ROOT, Practice, turtle
 from tests.test_evidence import answer
 
 
@@ -72,6 +72,108 @@ class HistoryTests(TestCase):
         self.assertEqual(history.project(unnamed, unnamed, unnamed), "unchanged")
         self.assertEqual(history.project(unnamed, unnamed, self.listed), "identity")
 
+    def test_earlier_format_keeps_its_bytes_and_has_no_invented_imports(self):
+        history.append(self.path, self.listed)
+        old = evidence.decode(self.path.read_bytes())
+        del old["imports"], old["event_sha256"]
+        old["event_sha256"] = evidence.digest(old)
+        original = evidence.packed(old) + b"\n"
+        self.path.write_bytes(original)
+        history.append(self.path, self.listed)
+        self.assertTrue(self.path.read_bytes().startswith(original))
+        before, after = history.load_history(self.path)
+        self.assertNotIn("imports", before)
+        self.assertTrue(history.matches(before, self.listed))
+        self.assertEqual(after["previous_sha256"], old["event_sha256"])
+        self.assertEqual(after["imports"], [{
+            "asked": LEAF, "version_iri": None, "sha256": self.listed["documents"][1]["sha256"],
+            "header_read": True, "query_omitted": False,
+        }])
+        self.assertTrue(history.matches(after, self.listed))
+
+    def test_history_keeps_direct_and_indirect_import_evidence_in_order(self):
+        fixture = Practice()
+        third = LEAF + "/third"
+        fixture.routes[LEAF] = 200, turtle(LEAF, [third], LEAF + "/v2")
+        fixture.routes[third] = 200, turtle(third)
+        headers = inspect(ROOT, fixture)
+        reading = evidence.combine(headers, answer(headers["documents"]))
+        history.append(self.path, reading)
+        row, = history.load_history(self.path)
+        self.assertEqual([i["asked"] for i in row["imports"]], [LEAF, third])
+        self.assertEqual([i["version_iri"] for i in row["imports"]], [LEAF + "/v2", None])
+        self.assertEqual([i["sha256"] for i in row["imports"]], [d["sha256"] for d in reading["documents"][1:]])
+        for field, replacement in (("asked", third), ("version_iri", None), ("sha256", "1" * 64),
+                                   ("header_read", 1), ("query_omitted", True)):
+            with self.subTest(field=field):
+                changed = deepcopy(reading)
+                if field == "header_read":
+                    changed["documents"][1]["syntax"] = None
+                else:
+                    changed["documents"][1][field] = replacement
+                self.assertFalse(history.matches(row, changed))
+        del row["reason"]
+        row["imports"][0]["version_iri"] = None
+        self.path.write_bytes(evidence.packed(row) + b"\n")
+        with self.assertRaises(ValueError):
+            history.load_history(self.path)
+
+    def test_older_writer_between_current_events_keeps_all_three_lines_readable(self):
+        history.append(self.path, self.listed)
+        first = evidence.decode(self.path.read_bytes())
+        old = dict(first, ordinal=2, previous_sha256=first["event_sha256"])
+        del old["imports"], old["event_sha256"]
+        old["event_sha256"] = evidence.digest(old)
+        prefix = self.path.read_bytes() + evidence.packed(old) + b"\n"
+        self.path.write_bytes(prefix)
+        history.append(self.path, self.listed)
+        self.assertTrue(self.path.read_bytes().startswith(prefix))
+        events = history.load_history(self.path)
+        self.assertEqual(["imports" in event for event in events], [True, False, True])
+        self.assertTrue(all(history.matches(event, self.listed) for event in events))
+        self.assertEqual(events[-1]["previous_sha256"], old["event_sha256"])
+
+    def test_extensions_are_kept_and_covered_by_the_event_digest(self):
+        history.append(self.path, self.listed)
+        row = evidence.decode(self.path.read_bytes())
+        row["extra"] = {"count": 8}
+        row["imports"][0]["extra"] = "a future field"
+        del row["event_sha256"]
+        row["event_sha256"] = evidence.digest(row)
+        original = evidence.packed(row) + b"\n"
+        self.path.write_bytes(original)
+        event, = history.load_history(self.path)
+        self.assertEqual(event["extra"], row["extra"])
+        self.assertEqual(event["imports"], row["imports"])
+        with patch.object(history, "_event", side_effect=AssertionError):
+            self.assertTrue(history.matches(event, self.listed))
+        history.append(self.path, self.listed)
+        self.assertTrue(self.path.read_bytes().startswith(original))
+        for source, replacement in ((b'"count":8', b'"count":9'), (b"a future field", b"a changed field")):
+            self.path.write_bytes(original.replace(source, replacement))
+            with self.assertRaises(ValueError):
+                history.load_history(self.path)
+
+    def test_malformed_import_details_even_with_updated_digest(self):
+        history.append(self.path, self.listed)
+        row = evidence.decode(self.path.read_bytes())
+        doc, = row["imports"]
+        cases = [None, [doc, doc], [None], [{k: v for k, v in doc.items() if k != "asked"}], [{}],
+                 [dict(doc, asked=f"{LEAF}/{i}") for i in range(100)]]
+        for field, value in (("asked", None), ("asked", LEAF + "?secret"), ("asked", LEAF + "x" * 2000),
+                             ("query_omitted", 1), ("header_read", False), ("header_read", 1),
+                             ("version_iri", LEAF + "x" * 2000), ("version_iri", 23),
+                             ("sha256", None), ("sha256", "z" * 64), ("sha256", "a" * 63)):
+            cases.append([dict(doc, **{field: value})])
+        for i, bad in enumerate(cases):
+            with self.subTest(case=i):
+                changed = dict(row, imports=bad)
+                del changed["event_sha256"]
+                changed["event_sha256"] = evidence.digest(changed)
+                self.path.write_bytes(evidence.packed(changed) + b"\n")
+                with self.assertRaises(ValueError):
+                    history.load_history(self.path)
+
     def test_missing_import(self):
         fixture = Practice()
         fixture.routes.pop(LEAF)
@@ -82,6 +184,10 @@ class HistoryTests(TestCase):
         self.assertTrue(event["received"])
         self.assertFalse(event["read"])
         self.assertTrue(event["imported"])
+        self.assertEqual(event["imports"], [{
+            "asked": LEAF, "version_iri": None, "sha256": None,
+            "header_read": False, "query_omitted": False,
+        }])
         self.assertIn("HTTP 404", event["reason"])
         self.assertIsNone(event["fingerprint"])
         self.assertEqual(event["root_sha256"], stopped["documents"][0]["sha256"])

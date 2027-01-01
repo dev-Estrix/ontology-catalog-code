@@ -63,10 +63,10 @@ class VisitorFollowup(unittest.TestCase):
         for html in (pages.submission(self.item), pages.listing(self.item), pages.home([self.item])):
             page = text(html)
             for fragment in (self.address, "http 404", "not found", "2026-01-03", "2026-01-04",
-                             "publisher", "daily", "last successful"):
+                             "nobody needs to act yet", "daily", "last successful"):
                 self.assertIn(fragment, page)
             for fragment in ("wrongly", "submit the right", "reading refused", "label refused",
-                             "nobody needs to act", "this comparison uses"):
+                             "publisher can check the address", "this comparison uses"):
                 self.assertNotIn(fragment, page)
         detail = text(pages.listing(self.item)).split("reading history")[0]
         self.assertRegex(detail, r"(returned|received|sent|provided|served|retrieved).{0,55}2026-01-03")
@@ -85,6 +85,61 @@ class VisitorFollowup(unittest.TestCase):
         self.assertIn(other, page)
         self.assertNotIn("entered correctly", page)
         self.assertNotIn("this address returned the file", page)
+        self.assertNotIn("submitter", page)
+        self.assertNotIn("entered wrongly", page)
+
+    def test_separate_iri_check_names_its_own_address_in_summary_and_evidence(self):
+        source = "https://example.org/trees.ttl"
+        first = deepcopy(self.first)
+        first["documents"][0]["asked"] = source
+        for code, status, detail in (
+            ("web-page", 200, None), ("status-not-200", 404, None),
+            ("status-not-200", 503, None), ("host-not-found", None, {"reason": "no-address"}),
+            ("host-not-public", None, None), ("address-query", None, None),
+        ):
+            with self.subTest(code=code, status=status):
+                other = missing(self.address)
+                why = stops.explain(code, status=status, detail=detail)
+                other["stop"] = why
+                doc = other["documents"][0]
+                doc.update(status=status, stop=why)
+                if code == "web-page":
+                    doc["sha256"] = "3" * 64
+                if code == "address-query":
+                    other["documents"] = []
+                item = register.pending(12, source, first, other)
+                saved = deepcopy(item)
+                page = text(pages.submission(item))
+                self.assertEqual(item, saved)
+                self.assertIn("latest attempt · complete as read", page)
+                self.assertNotIn("submitter", page)
+                self.assertNotIn("examining the submitted file", page)
+                self.assertNotIn("submitted address contains a query", page)
+                self.assertNotIn("submit the direct address", page)
+                self.assertEqual(page.count("check whether the ontology iri"), 2 if other["documents"] else 1)
+                if code == "web-page":
+                    self.assertEqual(page.count("examining the file at the ontology iri"), 2)
+                    self.assertIn("submit the direct address", text(pages.submission(
+                        register.pending(13, self.address, other))))
+
+    def test_later_checks_at_the_declared_iri_do_not_treat_it_as_typed(self):
+        self.item["address"] = "https://example.org/entered"
+        self.item["latest"] = missing(self.address, status=503)
+        for html in (pages.listing(self.item), pages.home([self.item])):
+            page = text(html)
+            self.assertIn("503", page)
+            self.assertNotIn("submitter", page)
+
+    def test_import_stops_keep_their_subject_in_the_separate_iri_check(self):
+        other = deepcopy(self.first)
+        doc = missing(self.address + "/leaf")["documents"][0]
+        doc.update(stop=stops.explain("web-page", imported=True), depth=1)
+        other["documents"].append(doc)
+        other.update(outcome="incomplete", stop=doc["stop"])
+        item = register.pending(12, "https://example.org/input", self.first, other)
+        page = text(pages.submission(item))
+        self.assertIn("examining an imported file", page)
+        self.assertNotIn("check whether the ontology iri", page)
 
     def test_what_the_http_codes_mean(self):
         for status, meaning in ((404, "not found"), (503, "unavailable")):
@@ -94,10 +149,92 @@ class VisitorFollowup(unittest.TestCase):
             self.assertIn(meaning, page)
             self.assertNotIn("before a file arrived", page)
 
+    def test_prior_evidence_applies_to_more_than_a_missing_file(self):
+        for code, status, detail in (
+            ("host-not-found", None, {"reason": "no-address"}), ("host-not-public", None, None),
+            ("web-page", 200, None), ("status-not-200", 403, None), ("status-not-200", 503, None),
+        ):
+            with self.subTest(code=code, status=status):
+                failed = missing(self.address)
+                failed["stop"] = stops.explain(code, status=status, detail=detail)
+                failed["documents"][0].update(status=status, stop=failed["stop"])
+                sequence(self.item, self.first, self.good, failed)
+                for html in (pages.listing(self.item), pages.submission(self.item), pages.home([self.item])):
+                    page = text(html)
+                    self.assertIn("returned a file on 2026-01-03", page)
+                    for wrong in ("submitter", "check the spelling", "submit the direct address"):
+                        self.assertNotIn(wrong, page)
+
+    def test_only_an_earlier_readable_file_counts(self):
+        for code in ("web-page", "empty-body"):
+            failed = missing(self.address, day=3, status=200)
+            failed["stop"] = stops.explain(code)
+            failed["documents"][0].update(sha256="c" * 64, syntax=None, stop=failed["stop"])
+            sequence(self.item, self.first, failed, self.stop)
+            self.item["alternate"] = failed
+            page = text(pages.listing(self.item))
+            self.assertNotIn("returned a file on 2026-01-03", page)
+            self.assertIn("returned a file on 2026-01-01", page)
+            self.assertNotIn("nobody needs to act yet", page)
+
+    def test_429_alone_is_not_a_recorded_wait(self):
+        for delay in (None, 0):
+            limited = missing(self.address, status=429)
+            stop = stops.explain("too-many-requests", status=429, detail={"retry_after_seconds": delay})
+            doc = limited["documents"][0]
+            doc["stop"] = limited["stop"] = stop
+            if delay is not None:
+                doc["retry_after_seconds"] = delay
+            sequence(self.item, self.first, limited)
+            for html in (pages.listing(self.item), pages.home([self.item]),
+                         pages.submission(register.pending(12, self.address, limited))):
+                page = text(html)
+                self.assertIn("429", page)
+                self.assertNotIn("waiting period", page)
+                self.assertNotIn("again at the next daily check", page)
+
+    def test_a_missing_import_needs_its_own_previous_success_and_retry_advice(self):
+        leaf = self.address + "/leaf"
+        failed = missing(leaf)
+        doc = failed["documents"][0]
+        doc["depth"] = 1
+        latest = dict(deepcopy(self.good), checked_at=failed["checked_at"], stop=doc["stop"],
+                      outcome="incomplete")
+        latest["documents"].append(doc)
+        sequence(self.item, self.first, self.good, latest)
+        imported = dict(asked=leaf, header_read=True, sha256="4" * 64, query_omitted=False)
+        self.item["history"][0]["imports"] = [imported]
+        page = text(pages.listing(self.item))
+        self.assertIn("returned a file on 2026-01-01", page)
+        self.assertNotIn("nobody needs to act yet", page)
+        self.item["history"][1]["imports"] = [imported]
+        self.assertIn("nobody needs to act yet", text(pages.listing(self.item)))
+        doc["stop"] = latest["stop"] = stops.explain("retry-later", imported=True)
+        self.assertIn("recorded waiting period", text(pages.listing(self.item)))
+        pending = register.pending(12, self.address, latest)
+        self.assertIn("close and reopen", text(pages.submission(pending)))
+
+    def test_history_extension_cannot_override_received_evidence(self):
+        record = dict(outcome="refused", received=True, code="status-not-200",
+                      reading_sha256="a" * 64, root_sha256="b" * 64)
+        for extra in ([], True):
+            self.assertEqual(pages._outcome(dict(record, documents=extra)), "No axioms read")
+
+    def test_pending_title_and_unused_reader_settings(self):
+        item = register.pending(12, self.address, self.first)
+        html = pages.submission(item)
+        self.assertEqual(text(html.split("<h1>")[1].split("</h1>")[0]), "submission #12")
+        self.assertIn("Submitted address", html)
+        self.stop["readers"] = [{"name": "Header reader"}]
+        html = pages.submission(register.pending(12, self.address, self.stop))
+        self.assertNotIn("Reader settings and limits", html)
+        self.assertIn("HTTP 404", html)
+
     def test_waiting_host_is_not_promised_a_request_tomorrow(self):
         limited = missing(self.address, status=429)
         stop = stops.explain("too-many-requests", status=429, detail={"retry_after_seconds": 172800})
         limited["documents"][0]["stop"] = limited["stop"] = stop
+        limited["documents"][0]["retry_after_seconds"] = 172800
         sequence(self.item, self.first, limited)
         page = text(pages.listing(self.item))
         self.assertIn("172800 seconds", page)
@@ -162,7 +299,8 @@ class VisitorFollowup(unittest.TestCase):
                 self.assertIn(marker, page)
             self.assertRegex(page, r"(first|earliest).{0,125}2026-01-03")
             self.assertNotIn("released on", page)
-            self.assertIn("first saw this copy", page)
+            self.assertIn("this listing's checks first recorded this copy", page)
+            self.assertNotIn("the catalog first saw", page)
 
         # A different set between the two observed versions could already have
         # contained today's import. Its compact record has no per-file digests.
@@ -170,7 +308,7 @@ class VisitorFollowup(unittest.TestCase):
         sequence(self.item, self.first, between, self.good, repeated)
         page = text(pages.listing(self.item))
         self.assertIn("earliest recorded match for this set of files was on 2026-01-03", page)
-        self.assertNotIn("first saw this copy", page)
+        self.assertNotIn("first recorded this copy", page)
 
     def test_each_failed_import_link_on_the_front_page_leads_to_its_listing(self):
         latest = deepcopy(self.good)

@@ -24,7 +24,7 @@ READER = {
 HEADER = header_settings("7.6.0")
 XML_STOPS = {"axiom-external-xml", "axiom-xml-limit"}
 HEADER_STOPS = {
-    "header-limit", "header-depth", "scope-time",
+    "header-limit", "header-depth", "header-reader-stop", "scope-time",
     "identity-query", "import-query", "xml-entity-limit", "header-time", "header-memory", "web-page", "empty-body", "xml-doctype", "unsupported-syntax", "parse-failed",
     "unnamed-ontology", "missing-header", "multiple-headers", "invalid-version", "remote-context",
     "invalid-import", "invalid-iri",

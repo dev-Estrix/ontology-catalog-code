@@ -141,10 +141,10 @@ class HeaderTests(TestCase):
             ('{"@context":"https://example.org/ignore"}', "remote-context"),
             ('{"@context":{"leaf":"https://example.org/leaf"}}', "unsupported-syntax"),
             (b"\xff", "parse-failed"),
-            ("<broken></broken>", "parse-failed"),
+            ("<broken></broken>", "header-reader-stop"),
             ('<?xml version="1.0" encoding="unknown"?><x/>', "parse-failed"),
             (f'<Ontology xmlns="{OWL}" ontologyIRI="leaf">', "parse-failed"),
-            (PREFIX + "<> a o:Ontology .\n<> o:imports", "parse-failed"),
+            (PREFIX + "<> a o:Ontology .\n<> o:imports", "header-reader-stop"),
         ]:
             with self.subTest(reason=reason):
                 self.stop(body, reason)
@@ -303,7 +303,13 @@ class HeaderTests(TestCase):
                 with self.assertRaises(fault):
                     self.read(PREFIX + "<> a o:Ontology .")
 
-    def test_broken_files_that_trip_the_parser_are_parse_failures(self):
+    def test_reader_exceptions_do_not_diagnose_the_document(self):
+        for fault in (IndexError, AssertionError, AttributeError, TypeError, Exception):
+            with self.subTest(fault=fault), patch("ontology_catalog.header._HeaderGraph.add",
+                                                  side_effect=fault("private message")):
+                self.stop(PREFIX + "<> a o:Ontology .", "header-reader-stop")
+
+    def test_broken_files_can_trigger_the_same_reader_exceptions(self):
         note = PREFIX + "<> a o:Ontology ; o:versionInfo "
         for name, body in [
             ("ends inside a string", note + '"leaf'),
@@ -315,7 +321,7 @@ class HeaderTests(TestCase):
              "<o:versionInfo><o:Thing/><leaf/></o:versionInfo></o:Ontology></r:RDF>"),
         ]:
             with self.subTest(name=name):
-                self.stop(body, "parse-failed")
+                self.stop(body, "header-reader-stop")
 
     def test_null_in_a_title_is_a_header_limit(self):
         self.stop(PREFIX + f'<> a o:Ontology ; <{TITLE}> "leaf\\u0000" .', "header-limit")
