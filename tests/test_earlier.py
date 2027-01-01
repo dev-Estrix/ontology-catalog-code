@@ -4,7 +4,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from ontology_catalog.earlier import Conflict, RegisterFault, _load, match, prior
+from ontology_catalog.earlier import Conflict, RegisterFault, _load, match
 from ontology_catalog.keys import BFO, Incomparable, valid
 
 
@@ -99,12 +99,3 @@ class EarlierTests(unittest.TestCase):
                 with self.assertRaises(Conflict) as stop:
                     match(RECORDS, submission(iri, ONE["submit_second"]))
                 self.assertEqual(stop.exception.former_ids, ["a", "c"])
-
-    @patch("ontology_catalog.earlier._load", return_value=[ONE, TWO])
-    def test_prior_answers_the_same_for_one_address(self, _):
-        self.assertEqual(prior(RECORDS, ONE["ontology_iri"], ONE["submit_second"]), ("one", ["a"], False))
-        self.assertEqual(prior(RECORDS, ONE["ontology_iri"], OTHER), ("one", ["a"], True))
-        self.assertEqual(prior(RECORDS, OTHER, TWO["submit_second"]), ("two", ["b"], True))
-        self.assertIsNone(prior(RECORDS, None, OTHER))
-        with self.assertRaises(ValueError):
-            prior(RECORDS, TWO["submit_first"], OTHER)

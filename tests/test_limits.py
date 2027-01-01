@@ -53,7 +53,11 @@ class Limits(TestCase):
                       "C:Users/a/x.owl", "c:%5CUsers%5Ca%5Cx.owl", "zip:C:" + USERS + "a/x.owl", "urn:c:" + USERS + "a",
                       "urn:c:%5CUsers%5Ca", "urn:example:file:%2Fa", "jar:nested:/C:" + USERS + "a/x.jar",
                       "jar:nested:/d:/x.jar", "vfs:" + HOME + "a/x.owl", "vfs:%252Fhome%252Fa%252Fx.owl",
-                      "vscode-file://x" + USERS + "a/x.owl", "sftp://host.example.org" + HOME + "a/x.owl"):
+                      "vscode-file://x" + USERS + "a/x.owl", "sftp://host.example.org" + HOME + "a/x.owl",
+                      # A path behind a web scheme without a host, or behind a scheme that only ends like one.
+                      "ftp://" + USERS + "a/x.owl", "ftp://C:" + USERS + "a/x.owl", "FTPS://" + HOME + "a/x.owl",
+                      "url:https://" + HOME + "a/x.owl", "https://disk" + USERS + "a/x.owl", "ftp:x.owl", "ftps:///x",
+                      "x-ftp://host.example.org" + HOME + "a/x.owl", "my.http://host.example.org" + USERS + "a/x.owl"):
             with self.subTest(value=value):
                 with self.assertRaises(header.HeaderError):
                     header._iri(value)
@@ -64,7 +68,8 @@ class Limits(TestCase):
                       "urn:example:a:b", "urn:lsid:example.org:home:42", "tag:user@example.org,2026:x",
                       "tag:example.org,2026:users/x", "doi:10.1000/182", "doi:10.1000/etc/x", "info:lc/users/x",
                       "ark:/12148/x", "ftp://ftp.example.org/var/x.owl", "FTPS://ftp.example.org" + HOME + "x",
-                      ORIGIN + HOME + "x", ORIGIN + USERS + "x",
+                      ORIGIN + HOME + "x", ORIGIN + USERS + "x", "http://example.org:8080" + HOME + "x",
+                      "https://example.org." + HOME + "x", "http://192.0.2.7" + HOME + "x", "http://ontology/x",
                       "url:" + ORIGIN + HOME + "x", "git+https://example.org" + USERS + "x"):
             with self.subTest(value=value):
                 self.assertEqual(header._iri(value), value)
@@ -102,13 +107,13 @@ class Limits(TestCase):
 
             for path in (USERS + "a/x.owl", HOME + "a/x.owl", "/C:" + USERS + "a/x.owl", "/" + USERS + "a/x.owl",
                          "file%3A//" + USERS + "a/x.owl", "%2Fhome%2Fa%2Fx.owl", "/mnt/c" + USERS + "a/x.owl",
-                         "/Volumes/d" + USERS + "a/x.owl", "../.." + USERS + "a/x.owl", "home/a/x.owl", "/D:/x.owl",
-                         "file%3A/x.owl"):
+                         "/Volumes/d" + USERS + "a/x.owl", "../.." + USERS + "a/x.owl", "/D:/x.owl", "file%3A/x.owl",
+                         "./.." + HOME + "a/x.owl", "../../c" + USERS + "a/x.owl", "../../C:" + USERS + "a/x.owl"):
                 for place in range(3):
                     with self.subTest(template=template[:9], path=path, place=place):
                         with self.assertRaises(header.HeaderError) as stop:
                             read(*sound[:place], path, *sound[place + 1:])
-                        self.assertEqual(stop.exception.code, "invalid-iri")
+                        self.assertEqual(stop.exception.code, "local-reference")
                 # No record names a class, so the same path does no harm there.
                 self.assertEqual(read(*sound[:3], path), ["https://example.org/leaf"])
             # A full web address stays. So does a short one on a site that has this folder itself.
@@ -117,9 +122,63 @@ class Limits(TestCase):
             self.assertEqual(read(own, own + "/v1", HOME + "x", "#Tree", at=own), ["https://example.org" + HOME + "x"])
             deep = "https://example.org/pub" + HOME + "onto"
             self.assertEqual(read(deep, deep + "/v1", "x/home/y", "#Tree", at=deep), [deep[:-4] + "x/home/y"])
-            # The same word elsewhere is no folder.
-            for name in ("homes/x", "x/home", "x#a" + HOME + "b"):
+            # A disk is none of its folders.
+            with self.assertRaises(header.HeaderError):
+                read(own, own + "/v1", "/mnt/c" + HOME + "x", "#Tree", at=own)
+            # The same word elsewhere is no folder, or a folder beside the file, or one of another site.
+            for name in ("homes/x", "x/home", "x#a" + HOME + "b", "home/core.ttl", "Users/a/x", "onto/home/a/x"):
                 self.assertEqual(read(*sound[:2], name, "#Tree"), ["https://example.org/" + name])
+            self.assertEqual(read(*sound[:2], "./home/x", "#Tree"), ["https://example.org" + HOME + "x"])
+            self.assertEqual(read(*sound[:2], "//files.example.org" + HOME + "x", "#Tree"),
+                             ["https://files.example.org" + HOME + "x"])
+
+    def test_declared_base_that_is_a_local_path_excuses_no_name(self):
+        """The names would look like web addresses, with the folder of a person's computer inside."""
+        turtle_file = "@prefix o: <{0}> . @base <{2}> . <{3}> a o:Ontology ; o:versionIRI <{4}> ; o:imports <{5}> ."
+        prefix = "@prefix o: <{0}> . @prefix u: <{2}> . {3} a o:Ontology ; o:versionIRI {4} ; o:imports {5} ."
+        rdf = ('<r:RDF xmlns:r="{1}" xmlns:o="{0}" xml:base="{2}"><o:Ontology r:about="{3}">'
+               '<o:versionIRI r:resource="{4}"/><o:imports r:resource="{5}"/></o:Ontology></r:RDF>')
+        owl = '<Ontology xmlns="{0}" xml:base="{2}" ontologyIRI="{3}" versionIRI="{4}"><Import>{5}</Import></Ontology>'
+        inner = ('<Ontology xmlns="{0}" ontologyIRI="{3}" versionIRI="{4}">'
+                 '<Import xml:base="{2}">{5}</Import></Ontology>')
+        nested = ('<r:RDF xmlns:r="{1}" xmlns:o="{0}" xml:base="{2}"><o:Ontology r:about="{3}" xml:base="tree/">'
+                  '<o:versionIRI r:resource="{4}"/><o:imports r:resource="{5}"/></o:Ontology></r:RDF>')
+        at = "https://example.org/onto"
+        full = [at, "https://example.org/v1", "https://example.org/b"]
+
+        def read(template, base, names):
+            if template is prefix:
+                names = [f"<{name}>" if ":" in name else "u:" + name for name in names]
+            body = template.format(OWL, RDF, base, *names).encode()
+            row = header.read_header(first_reader._Source(body), at, asked=at)
+            return [row["ontology_iri"], row["version_iri"], *row["imports"]]
+
+        for template in (turtle_file, prefix, rdf, owl, inner, nested):
+            for base in (USERS + "a/onto/", "../.." + HOME + "a/", "/C:/onto/"):
+                for place in range(2 if template is inner else 0, 3):
+                    with self.subTest(template=template[:60], base=base, place=place):
+                        names = [*full[:place], "leaf", *full[place + 1:]]
+                        with self.assertRaises(header.HeaderError) as stop:
+                            read(template, base, names)
+                        self.assertEqual(stop.exception.code, "local-reference")
+                # Without a name that rests on it, such a base does no harm.
+                self.assertEqual(read(template, base, full), full)
+            # The address that answered decides whose folder it is, and not a base that the file declares.
+            if template is not prefix:
+                with self.assertRaises(header.HeaderError):
+                    read(template, "https://files.example.org" + USERS + "a/", [*full[:2], USERS + "b/x"])
+            # A base on the web may have any folder, and so may a plain relative one.
+            for base in ("https://files.example.org" + USERS + "a/", "home/a/"):
+                step = "tree/" if template is nested else ""
+                self.assertEqual(read(template, base, [*full[:2], "leaf"])[2],
+                                 (base if ":" in base else "https://example.org/" + base) + step + "leaf")
+
+    def test_local_path_has_a_stop_of_its_own_that_can_be_recorded(self):
+        self.source.routes[ROOT] = 200, turtle(ROOT, [USERS + "a/x.owl"])
+        result = reading.inspect(ROOT, self.source)
+        self.check_stop(result, "local-reference")
+        self.assertIn("write the full address", result["stop"]["remedy"])
+        self.assertEqual(self.source.asked, [ROOT])
 
     def test_xml_declaration_behind_an_empty_line_is_a_parse_failure(self):
         body = f'\n<?xml version="1.0"?>\n<o:Ontology xmlns:o="{OWL}" xmlns:r="{RDF}" r:about="leaf"/>'

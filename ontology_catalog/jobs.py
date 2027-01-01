@@ -151,8 +151,9 @@ def check_plan(records, data, only="", *, allow_missing=False):
 
     def turn(row):
         # Listings of a waiting host come last, when its pause is most likely over.
-        # Among the others, the longest without a request comes first.
-        asked = (event["checked_at"] for event in reversed(row["history"]) if event["code"] != "retry-later")
+        # Among the others, the longest without a request comes first. If only an import was held back, it was asked.
+        asked = (event["checked_at"] for event in reversed(row["history"])
+                 if event["imported"] or event["code"] not in ("retry-later", "run-limit"))
         return not hosts[row["key"]].isdisjoint(waiting), next(asked, ""), row["key"]
 
     rows = sorted(current.values(), key=turn)

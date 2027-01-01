@@ -122,6 +122,53 @@ class Pauses(TestCase):
             self.assertEqual(self.run_day()[1], {first: "too-many-requests", second: "retry-later"})
         self.assertEqual((self.source.asked, self.slept), ([first], []))
 
+    def test_listing_that_was_set_aside_is_asked_as_soon_as_its_pause_has_ended(self):
+        first, second, *rest = NEAR + "/a", NEAR + "/b", *(FAR + f"/{n}" for n in range(4))
+        self.list(first, second, *rest)
+        self.source.routes[first] = 429, 50
+        self.cost = 30
+        # The run has time for five files. In the order of the plan the second would be the last.
+        with patch.object(process, "RUN_SECONDS", 130):
+            report, stops = self.run_day()
+        self.assertEqual(self.source.asked, [first, rest[0], rest[1], second, rest[2]])
+        self.assertEqual(stops[second], None)
+        self.assertEqual(report, {"started": 5, "not_checked": 1, "set_aside": 1, "seconds_slept": 0})
+
+    def test_listing_that_was_not_asked_keeps_its_place_in_the_order(self):
+        first, between, second, other = NEAR + "/a", FAR + "/b", NEAR + "/c", FAR + "/d"
+        self.list(first, between, second, other)
+        # The pause is over when the last file arrives. So is the time of the run.
+        self.source.routes[first] = 429, 70
+        self.cost = 60
+        with patch.object(process, "RUN_SECONDS", 170):
+            self.assertEqual(self.run_day()[1][second], "run-limit")
+        row = next(row for row in register.active(self.records, self.data).values() if row["listed_address"] == second)
+        self.assertEqual(row["latest"]["stop"]["where"], "The catalog received no ontology file.")
+        # The true cause is the time of the run. The pause was over when it ended.
+        self.assertIn("reached its time limit before it asked for this file", row["latest"]["stop"]["cause"])
+        self.assertNotIn("server", " ".join(row["latest"]["stop"].values()))
+        self.now += timedelta(hours=23)
+        self.source.asked.clear()
+        self.cost = 0
+        self.source.routes[first] = 200, turtle(first)
+        self.run_day()
+        self.assertEqual(self.source.asked[0], second)
+
+    def test_listing_whose_import_was_held_back_was_asked(self):
+        alone, both, shared = FAR + "/b", FAR + "/a", NEAR + "/shared"
+        self.list(both, alone)
+        self.source.routes.update({both: (200, turtle(both, [shared])), shared: (429, 7 * 86400)})
+        self.cost, asked, stops = 60, [], []
+        for _ in range(4):
+            self.source.asked.clear()
+            # Each day has time for one listing.
+            with patch.object(process, "RUN_SECONDS", 50):
+                stops.append(self.run_day()[1][both])
+            asked.append(self.source.asked[0])
+            self.now += timedelta(hours=23)
+        self.assertEqual(stops, ["too-many-requests"] * 2 + ["retry-later"] * 2)
+        self.assertEqual(asked, [both, alone, both, alone])
+
     def test_listing_whose_pause_has_ended_keeps_its_place(self):
         first, other, second, last = NEAR + "/a", FAR + "/b", NEAR + "/c", FAR + "/d"
         self.list(first, other, second, last)
@@ -152,7 +199,7 @@ class Pauses(TestCase):
         self.list(first, second, other)
         self.source.routes[first] = 429, 90
         with patch.object(process, "sleep", side_effect=Interrupted):
-            self.assertEqual(self.run_day()[1], {first: "too-many-requests", second: "retry-later", other: None})
+            self.assertEqual(self.run_day()[1], {first: "too-many-requests", second: "run-limit", other: None})
         self.assertEqual(self.source.asked, [first, other])
 
     def test_run_that_ends_during_the_second_turn_loses_no_other_result(self):
@@ -167,7 +214,7 @@ class Pauses(TestCase):
             return fetch(address, **options)
 
         with patch.object(self.source, "fetch", interrupted):
-            self.assertEqual(self.run_day()[1], {first: "too-many-requests", second: "retry-later", other: None})
+            self.assertEqual(self.run_day()[1], {first: "too-many-requests", second: "run-limit", other: None})
         self.assertEqual(self.slept, [90])
 
     def test_no_request_begins_after_the_time_of_the_run(self):
@@ -177,5 +224,5 @@ class Pauses(TestCase):
         self.source.routes[first] = 429, 50
         self.cost = 60
         with patch.object(process, "RUN_SECONDS", 100):
-            self.assertEqual(self.run_day()[1], {first: "too-many-requests", second: "retry-later", other: None})
+            self.assertEqual(self.run_day()[1], {first: "too-many-requests", second: "run-limit", other: None})
         self.assertEqual((self.source.asked, self.slept), ([first, other], []))

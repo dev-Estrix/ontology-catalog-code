@@ -23,6 +23,10 @@ _STOPS = {
         "The server of this address, or of one it leads to, asked the catalog to wait.",
         "Check again when the pause is over, or after seven days if it is longer.",
         "This pause says nothing about the file or its address."),
+    "run-limit": (
+        "The daily check reached its time limit before it asked for this file.",
+        "The listing remains on the schedule for daily checks.",
+        "This says nothing about the file or its address."),
     "xml-entity-limit": (
         "The XML uses an unsupported entity or exceeds the expansion limit.",
         "Reduce the number and nesting of internal entities.", _PUBLISHER),
@@ -418,7 +422,7 @@ def explain(code, *, imported=False, status=None, detail=None, redirected=False,
             remedy = "Check the import declaration. " + remedy
         else:
             remedy = "Check the import address in the file that declares it."
-    if code in CODES or code in ("address-query", "open-limit"):
+    if code in CODES or code in ("address-query", "open-limit", "run-limit"):
         if code in ("body-cut", "too-large", "answer-not-read"):
             where = ("The check stopped while requesting an imported file." if imported
                      else "The check stopped while requesting the main file.")

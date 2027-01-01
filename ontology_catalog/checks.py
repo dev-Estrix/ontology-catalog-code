@@ -38,7 +38,7 @@ def _iri(value, limit=2000):
     _check(value.count("#") <= 1)
     parts = urlsplit(value)
     _check(parts.scheme and not private_iri(value) and parts.username is None)
-    if parts.scheme in ("http", "https"):
+    if parts.scheme in ("http", "https", "ftp", "ftps"):
         _check(parts.hostname)
     return parts
 

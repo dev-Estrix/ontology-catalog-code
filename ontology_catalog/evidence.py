@@ -27,7 +27,7 @@ HEADER_STOPS = {
     "header-limit", "header-depth", "header-reader-stop", "scope-time",
     "identity-query", "import-query", "xml-entity-limit", "header-time", "header-memory", "web-page", "empty-body", "xml-doctype", "unsupported-syntax", "parse-failed",
     "unnamed-ontology", "missing-header", "multiple-headers", "invalid-version", "remote-context",
-    "invalid-import", "invalid-iri",
+    "invalid-import", "invalid-iri", "local-reference",
 }
 FETCH_STOPS = {
     "retry-later", "address-not-accepted",
@@ -282,7 +282,8 @@ def validate(value, address, *, headers_allowed=False):
         result = reader_limit(headers, value["stop"]["code"])
     elif not docs:
         code = value["stop"]["code"]
-        require(code in ("address-not-accepted", "address-query", "open-limit", "retry-later", "scope-time", "scope-bytes"))
+        require(code in ("address-not-accepted", "address-query", "open-limit", "retry-later", "run-limit",
+                         "scope-time", "scope-bytes"))
         rule = value.get("address_rule")
         result = reading([], stop=explain(code, detail={"rule": rule}), reader=HEADER if value["readers"] else None)
         if rule:

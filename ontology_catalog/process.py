@@ -72,7 +72,7 @@ def _report(name, done, items, faults):
 def fetch(job, work, transport):
     """Leave a valid empty summary if this step is interrupted.
 
-    A listing that a pause would hold back is set aside and asked at the end of the run.
+    A listing that a pause would hold back is set aside. It is asked when the pause has ended, or else at the end.
     """
     start = monotonic()
     work.mkdir(parents=True, mode=0o700)
@@ -82,7 +82,7 @@ def fetch(job, work, transport):
     save(out / "summary.json", summary)
     save(work / "job.json", job)
     blocked = {k: v for k, v in job.get("wait", {}).items() if v > summary["started"]}
-    count, faults, aside, rest = 0, {}, [], PAUSE_SECONDS
+    count, faults, aside, set_aside, rest = 0, {}, [], 0, PAUSE_SECONDS
 
     def check(i, item):
         folder = work / str(i)
@@ -94,26 +94,31 @@ def fetch(job, work, transport):
             faults[str(item["ref"])] = place(error)
         save(folder / "headers.json", header)
 
-    for i, item in enumerate(items):
-        if monotonic() - start >= RUN_SECONDS:
+    while (left := RUN_SECONDS - (monotonic() - start)) > 0:
+        ready = next((turn for turn in aside if not _pause(turn[1], blocked)), None)
+        if ready:
+            aside.remove(ready)
+            check(*ready)
+        elif count < len(items):
+            i, item = count, items[count]
+            count += 1
+            if _pause(item, blocked):
+                # This record stands if the run ends before the listing's turn. The reader stops at the first gap.
+                save(work / str(i) / "headers.json", {"submitted": _stopped("run-limit"), "alternate": None})
+                aside.append((i, item))
+                set_aside += 1
+            else:
+                check(i, item)
+        elif not aside:
             break
-        count += 1
-        if _pause(item, blocked):
-            # This record stands until a new one is whole. The reader stops at the first gap.
-            save(work / str(i) / "headers.json", {"submitted": _stopped("retry-later"), "alternate": None})
-            aside.append((i, item))
-        else:
-            check(i, item)
-    for i, item in aside:
-        pause, left = _pause(item, blocked), RUN_SECONDS - (monotonic() - start)
-        if pause and pause <= min(rest, left):
+        elif (pause := _pause(aside[0][1], blocked)) <= min(rest, left):
             sleep(pause)
             rest -= pause
-        if monotonic() - start < RUN_SECONDS:
-            check(i, item)
+        else:
+            check(*aside.pop(0))
     report = _report("started", count, items, faults)
-    if aside:
-        report.update(set_aside=len(aside), seconds_slept=PAUSE_SECONDS - rest)
+    if set_aside:
+        report.update(set_aside=set_aside, seconds_slept=PAUSE_SECONDS - rest)
     return report
 
 

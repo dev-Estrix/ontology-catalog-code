@@ -2,6 +2,7 @@
 
 from copy import deepcopy
 from pathlib import Path
+from subprocess import CompletedProcess
 from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import patch
@@ -240,6 +241,16 @@ class EvidenceTests(TestCase):
                 command = run.call_args.args[0]
                 self.assertEqual(command[0], "javac")
                 self.assertEqual(command[command.index("-encoding") + 1], "UTF-8")
+
+    def test_imports_that_differ_only_in_a_query_are_reported_once(self):
+        """The axiom reader reports the imports of every header in a file, and the header reader those of one."""
+        row = {"ontology_iri": ROOT, "version_iri": None, "imports": [LEAF + "?b", ROOT + "/x", LEAF + "?a"]}
+        done = CompletedProcess([], 0, stdout=evidence.packed({"documents": [row]}))
+        with TemporaryDirectory() as folder, patch.object(axioms, "check_isolation"), patch.object(
+            axioms, "_check_jar"
+        ), patch.object(axioms.subprocess, "run", return_value=done):
+            with axioms.StructuralReader(Path("example.jar")) as reader:
+                self.assertEqual(reader(Path(folder), [])["documents"][0]["imports"], [ROOT + "/x", LEAF])
 
     def test_loopback_alone_does_not_prove_the_runner_has_no_route(self):
         with patch.object(axioms.sys, "platform", "linux"), patch.object(

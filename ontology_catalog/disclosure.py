@@ -16,7 +16,8 @@ _PRIVATE = re.compile(r"(?i)(?:file|mailto|acct|xmpp|sips?|im|[a-z]):")
 # A name that only has the word 'file' in it, such as 'urn:example:file:formats', is neither.
 _NESTED = re.compile(r"(?i)[:+]file:/|[:/][a-z]:/")
 _FOLDER = re.compile(rf"(?i)/{_ROOTS}/")
-_WEB = re.compile(r"(?i)(?<![a-z0-9])(?:https?|ftps?)://")
+# A web address, at the start or inside another name. Without a host that has a dot, what follows can be a path.
+_WEB = re.compile(r"(?i)(?:^|(?<=[:+]))(?:https?|ftps?)://(?=[^/?#:]+\.[^/?#:])")
 _LOCAL = re.compile(
     # Behind a letter, a digit or a slash, the same words belong to a web address or to ordinary text.
     rf"(?i)(?<![^\W_])(?<!/)/?(?:~[\\/]|[a-z]:(?:{_ROOTS})?[\\/]|\\\\|[\\/](?:[a-z]/)?{_ROOTS}(?:[\\/]|$))"

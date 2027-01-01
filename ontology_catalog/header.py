@@ -3,7 +3,7 @@
 import json
 import re
 from pathlib import Path
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import urldefrag, urljoin, urlsplit
 from xml.parsers import expat
 from xml.sax import SAXException
 
@@ -12,7 +12,7 @@ from rdflib.exceptions import ParserError
 from rdflib.namespace import DC, DCTERMS
 from rdflib.parser import create_input_source
 from rdflib.plugins.parsers.notation3 import RDFSink, SinkParser
-from rdflib.plugins.parsers.rdfxml import RDFXMLHandler, create_parser
+from rdflib.plugins.parsers.rdfxml import BASE, RDFXMLHandler, create_parser
 
 from .disclosure import plain, private_iri
 from .fetch import _resolve as resolve_web, shown
@@ -32,8 +32,10 @@ _BASE = "http://www.w3.org/XML/1998/namespace base"
 _OWL = str(OWL) + " "
 _TITLES = (DCTERMS.title, DC.title, RDFS.label)
 # A reference that is a path on one computer. Joined to a web address, it looks like a public name.
-_BARE_START = re.compile(r"(?i)/*(?:file:|[a-z]:/)")
-_PEOPLE = re.compile(r"(?i)(?:^|/)(users|home)(?=/)")
+_DRIVE = re.compile(r"(?i)/*(?:file:|[a-z]:/)")
+# The folder of its people counts at the root, also on a mounted disk, and behind steps out of the file's own folder.
+# In 'home/core.ttl' it is a folder beside the file, and a web site can have one of that name.
+_PEOPLE = re.compile(r"(?i)(?!(?:\./)*[^./])(?:\.{0,2}/)+((?:mnt/)?[a-z]:?/|volumes/[^/]+/)?(users|home)/")
 
 
 def _iri(value: str) -> str:
@@ -45,7 +47,7 @@ def _iri(value: str) -> str:
         parsed = urlsplit(value)
         if private_iri(value) or parsed.username is not None:
             raise HeaderError("invalid-iri")
-        if parsed.scheme in ("http", "https") and not parsed.hostname:
+        if parsed.scheme in ("http", "https", "ftp", "ftps") and not parsed.hostname:
             raise HeaderError("invalid-iri")
     except ValueError:
         raise HeaderError("invalid-iri") from None
@@ -66,22 +68,30 @@ def _resolve(base: str, value: str) -> str:
     return result
 
 
-def _bare_path(base, value):
-    """Recognize a local path without a scheme. A web site that has the same folder itself may name it."""
-    if _SCHEME.match(value):
-        return False
-    path = plain(re.split("[?#]", value, maxsplit=1)[0])
-    folders = {name.lower() for name in _PEOPLE.findall(path)}
-    if folders:
-        folders -= {name.lower() for name in _PEOPLE.findall(plain(urlsplit(base).path))}
-    return bool(folders or _BARE_START.match(path))
+class _Local(set):
+    """The names and bases that a file makes of a path on one computer. They matter only if one would be recorded."""
 
+    def __init__(self, site):
+        super().__init__()
+        self.site = site
 
-def _name(base, value):
-    """Resolve an identifier that the catalog will record."""
-    if _bare_path(base, value):
-        raise HeaderError("invalid-iri")
-    return _iri(_resolve(base, value))
+    def _path(self, value):
+        """Recognize such a path. A web site that has the same folder itself may name it."""
+        path = plain(value)
+        people = _PEOPLE.match(path)
+        own = people and not people[1] and f"/{people[2]}/".lower() in plain(urlsplit(self.site).path).lower()
+        return bool(_DRIVE.match(path) or people and not own)
+
+    def note(self, value, base, name):
+        """Keep a resolved name if its reference is such a path, or the declared base that completes it."""
+        if not _SCHEME.match(value) and (str(base) in self or self._path(value)):
+            self.add(str(name))
+        return name
+
+    def recorded(self, name):
+        if str(name) in self:
+            raise HeaderError("local-reference")
+        return _iri(name)
 
 
 class _TurtleReader(SinkParser):
@@ -90,6 +100,7 @@ class _TurtleReader(SinkParser):
     def uri_ref2(self, source, pos, result):
         start = self.skipSpace(source, pos)
         end = super().uri_ref2(source, pos, result)
+        local = self._store.graph.local
         if start >= 0 and end > start and source[start] == "<":
             # RDFLib can append a second fragment to a base ending in '#'.
             # Resolve at the token boundary, never by rewriting the document.
@@ -100,18 +111,24 @@ class _TurtleReader(SinkParser):
                     lambda m: chr(int(m.group()[2:], 16)), value,
                 )
             if not _SCHEME.match(value):
-                result[-1] = URIRef(_resolve(self._baseURI, value))
-                if _bare_path(self._baseURI, value):
-                    self._store.graph.local.add(result[-1])
+                result[-1] = local.note(value, self._baseURI, URIRef(_resolve(self._baseURI, value)))
+        elif local and end > start >= 0 and str(self._bindings.get(source[start:end].partition(":")[0])) in local:
+            # A short name takes its beginning from such a path.
+            local.add(str(result[-1]))
         return end
 
 
 class _XmlReader(RDFXMLHandler):
+    def startElementNS(self, name, qname, attrs):
+        if attrs.get(BASE) is not None:
+            # RDFLib counts the element before this one as the current one until the next line.
+            outer = self.current.base if self.current and self.current.base else self.store.local.site
+            base = urldefrag(attrs.get(BASE))[0]
+            self.store.local.note(base, outer, urljoin(outer, base))
+        super().startElementNS(name, qname, attrs)
+
     def absolutize(self, uri):
-        name = super().absolutize(uri)
-        if _bare_path(self.current.base, uri):
-            self.store.local.add(name)
-        return name
+        return self.store.local.note(uri, self.current.base, super().absolutize(uri))
 
 
 def _result(syntax, ontology=None, version=None, imports=(), others=(), titles=()):
@@ -141,15 +158,12 @@ def _result(syntax, ontology=None, version=None, imports=(), others=(), titles=(
 
 
 class _HeaderGraph(Graph):
-    """Keep statements needed for selection, plus all facts about tied nodes.
+    """Keep statements needed for selection, plus all facts about tied nodes."""
 
-    `local` holds the names made of a bare local path. They matter only if the catalog would record one.
-    """
-
-    def __init__(self, tied=()):
+    def __init__(self, site, tied=()):
         super().__init__()
         self.tied = tied
-        self.local = set()
+        self.local = _Local(site)
 
     def parse(self, *, data, publicID, format):
         # RDFLib's own RDF/XML parser, with the handler that notes bare local paths.
@@ -172,7 +186,7 @@ class _HeaderGraph(Graph):
 
 
 def _graph(raw, base, syntax, tied=()):
-    graph = _HeaderGraph(tied)
+    graph = _HeaderGraph(base, tied)
     try:
         if syntax == "Turtle":
             _TurtleReader(RDFSink(graph), baseURI=base, turtle=True).loadBuf(raw)
@@ -199,12 +213,7 @@ def _rdf(raw: bytes, base: str, syntax: str, asked: str | None) -> dict:
     if any(not isinstance(h, URIRef) for h in headers):
         raise HeaderError("unnamed-ontology")
 
-    def recorded(node):
-        if node in graph.local:
-            raise HeaderError("invalid-iri")
-        return _iri(node)
-
-    names = {h: recorded(h) for h in headers}
+    names = {h: graph.local.recorded(h) for h in headers}
     imported = set(graph.objects(None, OWL.imports))
     candidates = headers - imported if len(headers) > 1 else headers
     if not candidates:
@@ -231,10 +240,13 @@ def _rdf(raw: bytes, base: str, syntax: str, asked: str | None) -> dict:
             if owner not in headers:
                 raise HeaderError(code)
             if owner != root:
+                # The axiom reader can choose this header. Its version must not bring a query into the record.
+                if predicate == OWL.versionIRI and str(obj) != shown(str(obj)):
+                    raise HeaderError("identity-query")
                 continue
             if not isinstance(obj, URIRef):
                 raise HeaderError(code)
-            names.append(recorded(obj))
+            names.append(graph.local.recorded(obj))
         return sorted(names)
 
     versions = targets(OWL.versionIRI, "invalid-version")
@@ -325,6 +337,7 @@ def _xml(raw: bytes, base: str, asked: str | None) -> dict:
     annotation = False
     prop = ontology = version = None
     root_base = child_base = base
+    local = _Local(base)
     # Some Python builds have no setter for the parser's amplification limit.
     output_left = max(1 << 20, 8 * len(raw))
 
@@ -333,6 +346,13 @@ def _xml(raw: bytes, base: str, asked: str | None) -> dict:
         output_left -= length
         if output_left < 0:
             raise HeaderError("xml-entity-limit")
+
+    def based(outer, attrs):
+        value = attrs.get(_BASE, "")
+        return local.note(value, outer, _resolve(outer, value))
+
+    def named(inside, value):
+        return local.recorded(local.note(value, inside, _resolve(inside, value)))
 
     def start(name, attrs):
         nonlocal depth, ontology, version, root_base, parts, child_base, rdf, prop, annotation
@@ -354,14 +374,14 @@ def _xml(raw: bytes, base: str, asked: str | None) -> dict:
                 return
             if "ontologyIRI" not in attrs:
                 raise HeaderError("unnamed-ontology")
-            root_base = _resolve(base, attrs.get(_BASE, ""))
-            ontology = _name(root_base, attrs["ontologyIRI"])
+            root_base = based(base, attrs)
+            ontology = named(root_base, attrs["ontologyIRI"])
             if "versionIRI" in attrs:
-                version = _name(root_base, attrs["versionIRI"])
+                version = named(root_base, attrs["versionIRI"])
         elif rdf:
             return
         elif depth == 2:
-            child_base = _resolve(root_base, attrs.get(_BASE, ""))
+            child_base = based(root_base, attrs)
             annotation = name == _OWL + "Annotation"
             prop = None
             if name == _OWL + "Import":
@@ -395,7 +415,7 @@ def _xml(raw: bytes, base: str, asked: str | None) -> dict:
             if depth == 2:
                 if not value.strip():
                     raise HeaderError("invalid-import")
-                imports.add(_name(child_base, value.strip()))
+                imports.add(named(child_base, value.strip()))
             elif depth == 3:
                 titles.append((prop, value))
             parts = None

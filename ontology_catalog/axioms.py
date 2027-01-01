@@ -99,7 +99,8 @@ class StructuralReader:
         require(0 < len(result.stdout) <= MAX_RESULT)
         report = decode(result.stdout)
         for row in report["documents"]:
-            row["imports"] = sorted(shown(name) for name in row["imports"])
+            # It reports the imports of every header in a file. Two of them can differ in their queries alone.
+            row["imports"] = sorted({shown(name) for name in row["imports"]})
             for name in ("ontology_iri", "version_iri"):
                 if row[name]:
                     require(row[name] == shown(row[name]))

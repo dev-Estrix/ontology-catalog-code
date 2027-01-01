@@ -323,5 +323,12 @@ class HeaderTests(TestCase):
             with self.subTest(name=name):
                 self.stop(body, "header-reader-stop")
 
+    def test_version_of_a_header_not_chosen_cannot_bring_in_a_query(self):
+        two = PREFIX + "<part> a o:Ontology ; o:versionIRI <part?v=2> . <leaf> a o:Ontology ."
+        self.stop(two, "identity-query")
+        self.assertEqual(self.read(two.replace("?v=2", "/v2"))["ontology_iri"], BASE)
+        # No record names the imports of that header with their queries.
+        self.assertEqual(self.read(two.replace("versionIRI", "imports"))["ontology_iri"], BASE)
+
     def test_null_in_a_title_is_a_header_limit(self):
         self.stop(PREFIX + f'<> a o:Ontology ; <{TITLE}> "leaf\\u0000" .', "header-limit")
