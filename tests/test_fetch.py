@@ -976,6 +976,18 @@ class Statuses(FetchCase):
                     self.assertTrue(low <= seconds <= high, seconds)
 
 
+    def test_service_unavailable_keeps_the_time_it_names(self):
+        for status, header, detail in (
+                (503, b"Retry-After: 120\r\n", {"status": 503, "retry_after_seconds": 120}),
+                (503, b"Retry-After: 0\r\n", {"status": 503, "retry_after_seconds": 0}),
+                (503, b"", {"status": 503}), (503, b"Retry-After: soon\r\n", {"status": 503}),
+                (500, b"Retry-After: 120\r\n", {"status": 500})):
+            with self.subTest(status=status, header=header):
+                record = self.ask(b"HTTP/1.1 %d X\r\n" % status + header + length(0) + b"\r\n")
+                self.assertStop(record, "status", "status-not-200")
+                self.assertEqual(record["stop"]["detail"], detail)
+
+
 class Heads(FetchCase):
     """Answers that break HTTP, or that the module does not read."""
 

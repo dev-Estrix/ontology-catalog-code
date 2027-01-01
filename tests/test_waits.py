@@ -172,6 +172,38 @@ class Waits(TestCase):
                 waits.record(self.data, _readings(doc))
         self.assertFalse(self.root.exists())
 
+    def test_host_that_the_present_rules_refuse_stops_nothing(self):
+        waits.record(self.data, _readings(_response(60, "old.example.org"), _response(60)))
+        (self.runs / "wait.json").write_text(json.dumps({"older.example.org": "2026-01-01T00:00:50Z"}))
+        rule, asked = waits.check_address, []
+
+        def stricter(address):
+            asked.append(address)
+            return {"rule": "host-name"} if "//old" in address else rule(address)
+
+        with patch.object(waits, "check_address", stricter):
+            self.assertEqual(waits.current(self.data), {_HOST: "2026-01-01T00:01:00Z"})
+            self.assertEqual(len(asked), 3)
+            # An ended pause is dropped without a look at its host.
+            self.now.return_value = "2026-01-01T00:01:00Z"
+            self.assertEqual(waits.current(self.data), {})
+            self.assertEqual(len(asked), 3)
+            with self.assertRaises(ValueError):
+                waits.record(self.data, _readings(_response(70, "old.example.org")))
+
+    def test_service_unavailable_with_a_time_is_a_pause(self):
+        busy, broken = dict(_response(60), status=503), dict(_response(60, "b.example.org"), status=500)
+        waits.record(self.data, _readings(busy, broken))
+        self.assertEqual(waits.current(self.data), {_HOST: "2026-01-01T00:01:00Z"})
+
+    def test_end_of_a_pause_as_it_was_known_at_one_moment(self):
+        later = "2026-01-01T00:00:30Z"
+        waits.record(self.data, _readings(_response(20), _response(60), _response(600, finished=later)))
+        self.assertEqual(waits.end(self.data, _HOST, _FINISHED), "2026-01-01T00:01:00Z")
+        self.assertEqual(waits.end(self.data, _HOST, later), "2026-01-01T00:10:30Z")
+        self.assertIsNone(waits.end(self.data, _HOST, "2025-12-31T23:59:59Z"))
+        self.assertIsNone(waits.end(self.data, "other.example.org", later))
+
     def test_directory_and_record_links_are_refused(self):
         self.root.mkdir(parents=True)
         outside = self.home / "elsewhere"

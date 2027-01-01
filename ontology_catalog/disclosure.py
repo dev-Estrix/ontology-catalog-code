@@ -16,7 +16,7 @@ _PRIVATE = re.compile(r"(?i)(?:file|mailto|acct|xmpp|sips?|im|[a-z]):")
 # A name that only has the word 'file' in it, such as 'urn:example:file:formats', is neither.
 _NESTED = re.compile(r"(?i)[:+]file:/|[:/][a-z]:/")
 _FOLDER = re.compile(rf"(?i)/{_ROOTS}/")
-_WEB = re.compile(r"(?i)https?://")
+_WEB = re.compile(r"(?i)(?<![a-z0-9])(?:https?|ftps?)://")
 _LOCAL = re.compile(
     # Behind a letter, a digit or a slash, the same words belong to a web address or to ordinary text.
     rf"(?i)(?<![^\W_])(?<!/)/?(?:~[\\/]|[a-z]:(?:{_ROOTS})?[\\/]|\\\\|[\\/](?:[a-z]/)?{_ROOTS}(?:[\\/]|$))"
@@ -36,9 +36,9 @@ def plain(text):
 def private_iri(value):
     """Tell whether an identifier names a place on one computer, or a person's mailbox or account.
 
-    A web address shows only what its publisher put there, also inside another identifier, as in
-    'url:http://'. Elsewhere a folder counts behind ':/', where a location begins, so that a name
-    such as 'doi:10.1000/etc/x' stays a name.
+    An HTTP or FTP address shows only what its publisher put there, also inside another identifier,
+    as in 'url:http://'. Elsewhere a folder counts behind ':/', where a location begins, so that
+    a name such as 'doi:10.1000/etc/x' stays a name.
     """
     text = _WEB.split(plain(value), 1)[0]
     return bool(_PRIVATE.match(text) or _NESTED.search(text) or ":/" in text and _FOLDER.search(text))

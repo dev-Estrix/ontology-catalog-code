@@ -207,17 +207,16 @@ def _issue(records, active_rows, row):
     for other in active_rows.values():
         if identity == _identity(other["listed"]["ontology_iri"], other["listed_address"]):
             require(other["practice"] == row["practice"])
-            return None, [], other["number"]
+            return None, [], other["number"], False
         require(keys.normalized(target(address)) != keys.normalized(target(other["listed_address"])))
     from .earlier import prior
-    known = prior(records, iri, address)
-    if row["address"] != address:
-        require(known == prior(records, iri, row["address"]))
+    # The listed address is this one or the IRI itself.
+    known = prior(records, iri, row["address"])
     if known:
-        key, former = known
+        key, former, by_address = known
         require(not row["practice"] and keys.valid(key) and key not in active_rows)
-        return key, former, None
-    return keys.draw(active_rows), [], None
+        return key, former, None, by_address
+    return keys.draw(active_rows), [], None, False
 
 
 def approve(n, address, records, data, answer, marker, *, decided_at=None):
@@ -248,7 +247,7 @@ def approve(n, address, records, data, answer, marker, *, decided_at=None):
     key = row["key"]
     # A retry after a refused push must use both trees as they now stand.
     # For an existing listing, the latest check lives outside the submission.
-    before = None
+    before, note = None, ""
     if key:
         row = known[key]
         if row["status"] == "withdrawn":
@@ -280,12 +279,15 @@ def approve(n, address, records, data, answer, marker, *, decided_at=None):
             return finish(f"The listed reading for {key} is already current.", key)
     else:
         try:
-            key, former_ids, duplicate = _issue(records, known, row)
+            key, former_ids, duplicate, by_address = _issue(records, known, row)
         except ValueError:
             return finish("The catalog cannot uniquely match the identifier. A curator must check the identity.")
         if duplicate:
             save(data / "submissions" / f"{n}.json", dict(row, duplicate_of=duplicate))
             return finish(f"Review the existing listing at #{duplicate}. No second key was issued.")
+        if by_address:
+            note = (f" This key was issued earlier for ‘{former_ids[0]}’. Only the address matches that entry, "
+                    "so check that this file is the same ontology.")
         row.update(key=key, former_ids=former_ids, day_added=utc_now()[:10])
         recheck(data, dict(row, listed=result), result)
     runs = dict(row.get("decision", {}).get("runs", {}))
@@ -299,4 +301,4 @@ def approve(n, address, records, data, answer, marker, *, decided_at=None):
     save(data / "readings" / key / "listed.json", result)
     save(data / "submissions" / f"{n}.json", row)
     save(records / "ontologies" / f"{key}.json", _record(row))
-    return finish(f"The curator listed the reading for {key}. Submission #{n} remains its reference.", key)
+    return finish(f"The curator listed the reading for {key}. Submission #{n} remains its reference.{note}", key)

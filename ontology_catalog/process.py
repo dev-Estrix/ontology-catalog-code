@@ -1,9 +1,10 @@
 """Work area of the read-only job. It never writes catalog decisions."""
 
 from contextlib import nullcontext
+from datetime import datetime
 import shutil
 import subprocess
-from time import monotonic
+from time import monotonic, sleep
 
 from . import evidence
 from .disclosure import protect
@@ -16,6 +17,8 @@ from .reading import Budget, collect, reading, utc_now
 from .stops import explain, place
 
 RUN_SECONDS = 100 * 60
+# No record of a run is public before its end. Never let one server's pauses hold back all the others for long.
+PAUSE_SECONDS = 10 * 60
 
 
 def _stopped(code, rule=None):
@@ -34,7 +37,8 @@ def _collect(folder, address, transport, budget):
 
 
 def _transfer(folder, item, intake, transport, blocked):
-    folder.mkdir(mode=0o700)
+    # A listing that was set aside has its folder already.
+    folder.mkdir(mode=0o700, exist_ok=True)
     address = item["address"]
     alternate = None
     if item["stop"]:
@@ -47,6 +51,17 @@ def _transfer(folder, item, intake, transport, blocked):
     return {"submitted": first, "alternate": alternate}
 
 
+def _pause(item, blocked):
+    """Return the seconds until the pauses on a listing's way end.
+
+    A pause without a named end lasts for the whole run. Nothing is gained by asking later.
+    """
+    now = utc_now()
+    ends = [end for host in item.get("hosts", ()) if (end := blocked.get(host)) and end > now]
+    return max((int((datetime.fromisoformat(end) - datetime.fromisoformat(now)).total_seconds())
+                for end in ends), default=0)
+
+
 def _report(name, done, items, faults):
     report = {name: done, "not_checked": len(items) - done}
     if faults:
@@ -55,7 +70,10 @@ def _report(name, done, items, faults):
 
 
 def fetch(job, work, transport):
-    """Leave a valid empty summary if this step is interrupted."""
+    """Leave a valid empty summary if this step is interrupted.
+
+    A listing that a pause would hold back is set aside and asked at the end of the run.
+    """
     start = monotonic()
     work.mkdir(parents=True, mode=0o700)
     out = work / "out"
@@ -64,10 +82,9 @@ def fetch(job, work, transport):
     save(out / "summary.json", summary)
     save(work / "job.json", job)
     blocked = {k: v for k, v in job.get("wait", {}).items() if v > summary["started"]}
-    count, faults = 0, {}
-    for i, item in enumerate(items):
-        if monotonic() - start >= RUN_SECONDS:
-            break
+    count, faults, aside, rest = 0, {}, [], PAUSE_SECONDS
+
+    def check(i, item):
         folder = work / str(i)
         try:
             header = _transfer(folder, item, job["kind"] == "intake", transport, blocked)
@@ -76,8 +93,28 @@ def fetch(job, work, transport):
             header = {"submitted": evidence.fault(), "alternate": None}
             faults[str(item["ref"])] = place(error)
         save(folder / "headers.json", header)
+
+    for i, item in enumerate(items):
+        if monotonic() - start >= RUN_SECONDS:
+            break
         count += 1
-    return _report("started", count, items, faults)
+        if _pause(item, blocked):
+            # This record stands until a new one is whole. The reader stops at the first gap.
+            save(work / str(i) / "headers.json", {"submitted": _stopped("retry-later"), "alternate": None})
+            aside.append((i, item))
+        else:
+            check(i, item)
+    for i, item in aside:
+        pause, left = _pause(item, blocked), RUN_SECONDS - (monotonic() - start)
+        if pause and pause <= min(rest, left):
+            sleep(pause)
+            rest -= pause
+        if monotonic() - start < RUN_SECONDS:
+            check(i, item)
+    report = _report("started", count, items, faults)
+    if aside:
+        report.update(set_aside=len(aside), seconds_slept=PAUSE_SECONDS - rest)
+    return report
 
 
 def _read(folder, headers, reader):

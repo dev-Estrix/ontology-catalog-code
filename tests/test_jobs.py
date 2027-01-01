@@ -12,16 +12,50 @@ import subprocess
 from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import patch
+from urllib.parse import urlsplit
 
 from ontology_catalog.__main__ import main, parse, run
-from ontology_catalog import catalog, history, jobs, process, reading, register
+from ontology_catalog import catalog, history, jobs, process, reading, register, waits
 from ontology_catalog.evidence import load
 from ontology_catalog.files import save
+from ontology_catalog.reading import utc_now
 from tests.practice import Practice, ROOT, LEAF, ORIGIN, turtle
 from tests.test_evidence import simulated_reader
 
 # What the log of a run may say of a fault: its kind, and lines of this program.
 LINES = r"^ValueError( [a-z_]+[.]py:[0-9]+)+$"
+
+
+OTHER = "http://other.example.net/file"
+
+
+class Patient(Practice):
+    """Invented servers that can name a pause or redirect, and a transport that keeps to every pause."""
+
+    @staticmethod
+    def check_address(address, *, submitted=True):
+        return None if address.startswith(OTHER) else Practice.check_address(address, submitted=submitted)
+
+    def fetch(self, address, *, blocked_hosts=(), **options):
+        hops, first = [], address
+        while True:
+            held = urlsplit(address).hostname in blocked_hosts
+            row = {} if held else super().fetch(address, **options)
+            status, answer = (None, None) if held else self.routes[address] if address in self.routes else (404, b"")
+            if status != 302:
+                break
+            hops.append({"address": address, "scheme": "http", "status": 302, "location": answer})
+            address = answer
+        if held:
+            row = dict.fromkeys(("answered", "status", "media_type", "etag", "last_modified",
+                                 "bytes", "sha256", "body_path"))
+            row.update(started=utc_now(), finished=utc_now(), hops=[], outcome="stopped",
+                       stop={"code": "retry-later", "stage": "lookup", "detail": {}})
+        elif status in (429, 503):
+            code = "too-many-requests" if status == 429 else "status-not-200"
+            detail = {"retry_after_seconds": answer} if answer else {}
+            row["stop"] = {"code": code, "stage": "status", "detail": detail}
+        return dict(row, asked=first, hops=hops + row["hops"])
 
 
 class Jobs(TestCase):
@@ -345,6 +379,111 @@ class Jobs(TestCase):
             now.return_value = retry.strftime("%Y-%m-%dT%H:%M:%SZ")
             self.assertEqual(self.submit()["checked"], 1)
             self.assertEqual(self.source.asked, [ROOT, LEAF])
+
+    def test_submission_held_back_by_a_pause_waits_for_its_end_alone(self):
+        self.source, moved = Patient(), ORIGIN + "/moved"
+        self.source.routes.update({OTHER: (503, 600), moved: (302, OTHER)})
+        self.submit(1, OTHER)
+        answered = catalog.submissions(self.data)[1]["latest"]["documents"][0]["finished"]
+        over = datetime.fromisoformat(answered) + timedelta(minutes=10)
+        self.source.routes[OTHER] = 200, turtle(OTHER)
+        self.source.asked.clear()
+        # The second address leads to the waiting server, and the third is on it.
+        end = over.strftime("%Y-%m-%dT%H:%M:%SZ")
+        for n, address in ((2, moved), (3, OTHER)):
+            self.submit(n, address)
+            self.assertEqual(catalog.submissions(self.data)[n]["latest"]["stop"]["code"], "retry-later")
+            self.assertEqual(jobs.next_check(catalog.submissions(self.data)[n], self.data), end)
+        self.assertEqual(self.source.asked, [moved])
+        for seconds, checked in ((-1, 0), (0, 1)):
+            moment = (over + timedelta(seconds=seconds)).strftime("%Y-%m-%dT%H:%M:%SZ")
+            with patch("ontology_catalog.jobs.utc_now", return_value=moment), \
+                    patch("ontology_catalog.reading.Budget.waiting", lambda budget: set()):
+                for n, address in ((2, moved), (3, OTHER)):
+                    with self.subTest(n=n, moment=moment):
+                        self.assertEqual(self.submit(n, address)["checked"], checked)
+                        if not checked:
+                            self.assertIn(end, self.reply.read_text())
+                # The first submission was asked and answered. Its six hours stay.
+                self.assertEqual(self.submit(1, OTHER)["checked"], 0)
+
+    def test_submission_held_back_by_a_pause_that_left_no_record_is_free(self):
+        self.source = Patient()
+        with patch("ontology_catalog.waits.current", return_value={"example.org": "2099-01-01T00:00:00Z"}):
+            self.submit()
+        self.assertEqual(catalog.submissions(self.data)[1]["latest"]["stop"]["code"], "retry-later")
+        self.assertEqual(self.submit()["checked"], 1)
+        self.assertEqual(catalog.submissions(self.data)[1]["latest"]["outcome"], "complete")
+
+    def test_pause_named_with_503_holds_back_the_next_file_of_the_same_server(self):
+        self.source, second = Patient(), OTHER + "2"
+        self.source.routes.update({ROOT: (200, turtle(ROOT, [OTHER, second])), OTHER: (503, 600),
+                                   second: (200, turtle(second))})
+        self.submit()
+        self.assertEqual(self.source.asked, [ROOT, OTHER])
+        docs = catalog.submissions(self.data)[1]["latest"]["documents"]
+        self.assertEqual([doc.get("stop", {}).get("code") for doc in docs], [None, "status-not-200", "retry-later"])
+        self.assertEqual(docs[1]["retry_after_seconds"], 600)
+        self.assertEqual(list(waits.current(self.data)), ["other.example.net"])
+        self.source.routes[OTHER] = 503, None
+        self.source.asked.clear()
+        with patch("ontology_catalog.waits.current", return_value={}):
+            self.submit(2)
+        self.assertEqual(self.source.asked, [ROOT, OTHER, second])
+
+    def test_new_pause_does_not_take_back_a_check_that_has_begun(self):
+        self.source = Patient()
+        self.source.routes[ROOT] = 429, 1
+        self.submit()
+        self.submit(2)
+        late = {"status": 429, "answered": ROOT, "retry_after_seconds": 900}
+        with patch("ontology_catalog.jobs.utc_now", return_value="2099-01-01T00:00:00Z"):
+            self.source.routes[ROOT] = 200, turtle(ROOT)
+            with patch("ontology_catalog.reading.Budget.waiting", lambda budget: set()):
+                self.prepare(2)
+            waits.record(self.data, [{"documents": [dict(late, finished="2098-12-31T23:59:59Z")]}])
+            self.assertEqual(self.command(*self.accept)["checked"], 1)
+        self.assertEqual(catalog.submissions(self.data)[2]["latest"]["outcome"], "complete")
+
+    def test_import_held_back_by_a_pause_keeps_the_six_hours(self):
+        self.source = Patient()
+        self.source.routes[ROOT] = 200, turtle(ROOT, [OTHER])
+        waits.record(self.data, [{"documents": [{
+            "status": 429, "answered": OTHER, "finished": utc_now(), "retry_after_seconds": 60}]}])
+        self.submit()
+        latest = catalog.submissions(self.data)[1]["latest"]
+        self.assertEqual(latest["stop"]["code"], "retry-later")
+        later = (datetime.fromisoformat(latest["checked_at"]) + timedelta(minutes=5)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        with patch("ontology_catalog.jobs.utc_now", return_value=later):
+            self.assertEqual(self.submit()["checked"], 0)
+
+    def test_listings_on_the_way_through_a_waiting_host_come_last(self):
+        self.source = Patient()
+        self.source.routes[ORIGIN + "/moved"] = 302, OTHER
+        self.source.routes[OTHER] = 200, turtle(ORIGIN + "/moved")
+        for n, address in enumerate((ORIGIN + "/moved", ROOT, LEAF), 1):
+            self.submit(n, address)
+            self.assertTrue(self.approve(n, address))
+
+        def last(host):
+            rows, waiting = register.active(self.records, self.data), {host: "2099-01-01T00:00:00Z"}
+            # By the time of its last request alone, the first listing would come first.
+            moved, = (row for row in rows.values() if row["number"] == 1)
+            moved["history"] = [dict(event, checked_at="2000-01-01T00:00:00Z") for event in moved["history"]]
+            with patch("ontology_catalog.waits.current", return_value=waiting), \
+                    patch("ontology_catalog.jobs.active", return_value=rows):
+                plan = jobs.check_plan(self.records, self.data)
+            self.assertEqual(plan["wait"], waiting)
+            return rows[plan["items"][-1]["ref"]]["number"]
+
+        self.assertNotEqual(last("unrelated.example.net"), 1)
+        self.assertEqual(last("other.example.net"), 1)
+        # Its address now leads to a third server. The last successful reading still shows the second.
+        self.source.routes[ORIGIN + "/moved"] = 302, "http://third.example.net/file"
+        with patch.object(Patient, "check_address", staticmethod(lambda address, submitted=True: None)):
+            self.submit(None)
+        self.assertEqual(last("other.example.net"), 1)
+        self.assertEqual(last("third.example.net"), 1)
 
     def test_cooldown_expires_while_the_reply_is_pending(self):
         self.submit()
@@ -725,6 +864,8 @@ class Jobs(TestCase):
         self.submit()
         before = catalog.submissions(self.data)[1]
         self.assertIsNotNone(before["alternate"])
+        waits.record(self.data, [{"documents": [{
+            "status": 429, "answered": ROOT, "finished": utc_now(), "retry_after_seconds": 600}]}])
 
         def paused(address, **kwargs):
             now = reading.utc_now()

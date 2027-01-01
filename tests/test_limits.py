@@ -53,7 +53,7 @@ class Limits(TestCase):
                       "C:Users/a/x.owl", "c:%5CUsers%5Ca%5Cx.owl", "zip:C:" + USERS + "a/x.owl", "urn:c:" + USERS + "a",
                       "urn:c:%5CUsers%5Ca", "urn:example:file:%2Fa", "jar:nested:/C:" + USERS + "a/x.jar",
                       "jar:nested:/d:/x.jar", "vfs:" + HOME + "a/x.owl", "vfs:%252Fhome%252Fa%252Fx.owl",
-                      "vscode-file://x" + USERS + "a/x.owl"):
+                      "vscode-file://x" + USERS + "a/x.owl", "sftp://host.example.org" + HOME + "a/x.owl"):
             with self.subTest(value=value):
                 with self.assertRaises(header.HeaderError):
                     header._iri(value)
@@ -63,7 +63,8 @@ class Limits(TestCase):
                       "urn:example:file:formats", "urn:example:File:1", "profile:x", ORIGIN + "/a#file:x",
                       "urn:example:a:b", "urn:lsid:example.org:home:42", "tag:user@example.org,2026:x",
                       "tag:example.org,2026:users/x", "doi:10.1000/182", "doi:10.1000/etc/x", "info:lc/users/x",
-                      "ark:/12148/x", "ftp://ftp.example.org/pub/x.owl", ORIGIN + HOME + "x", ORIGIN + USERS + "x",
+                      "ark:/12148/x", "ftp://ftp.example.org/var/x.owl", "FTPS://ftp.example.org" + HOME + "x",
+                      ORIGIN + HOME + "x", ORIGIN + USERS + "x",
                       "url:" + ORIGIN + HOME + "x", "git+https://example.org" + USERS + "x"):
             with self.subTest(value=value):
                 self.assertEqual(header._iri(value), value)
@@ -100,7 +101,9 @@ class Limits(TestCase):
                 return header.read_header(first_reader._Source(body), at, asked=at)["imports"]
 
             for path in (USERS + "a/x.owl", HOME + "a/x.owl", "/C:" + USERS + "a/x.owl", "/" + USERS + "a/x.owl",
-                         "file%3A//" + USERS + "a/x.owl", "%2Fhome%2Fa%2Fx.owl"):
+                         "file%3A//" + USERS + "a/x.owl", "%2Fhome%2Fa%2Fx.owl", "/mnt/c" + USERS + "a/x.owl",
+                         "/Volumes/d" + USERS + "a/x.owl", "../.." + USERS + "a/x.owl", "home/a/x.owl", "/D:/x.owl",
+                         "file%3A/x.owl"):
                 for place in range(3):
                     with self.subTest(template=template[:9], path=path, place=place):
                         with self.assertRaises(header.HeaderError) as stop:
@@ -112,6 +115,11 @@ class Limits(TestCase):
             full, own = "https://example.org" + USERS + "x", "https://example.org" + HOME + "onto"
             self.assertEqual(read(*sound[:2], full, "#Tree"), [full])
             self.assertEqual(read(own, own + "/v1", HOME + "x", "#Tree", at=own), ["https://example.org" + HOME + "x"])
+            deep = "https://example.org/pub" + HOME + "onto"
+            self.assertEqual(read(deep, deep + "/v1", "x/home/y", "#Tree", at=deep), [deep[:-4] + "x/home/y"])
+            # The same word elsewhere is no folder.
+            for name in ("homes/x", "x/home", "x#a" + HOME + "b"):
+                self.assertEqual(read(*sound[:2], name, "#Tree"), ["https://example.org/" + name])
 
     def test_xml_declaration_behind_an_empty_line_is_a_parse_failure(self):
         body = f'\n<?xml version="1.0"?>\n<o:Ontology xmlns:o="{OWL}" xmlns:r="{RDF}" r:about="leaf"/>'

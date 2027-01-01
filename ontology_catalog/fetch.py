@@ -745,6 +745,8 @@ def _walk(run, record, address, accept, user_agent, max_bytes, max_redirects, ou
             run.stage = "status"
             if status == 429:
                 raise run.stop("too-many-requests", retry_after_seconds=_retry_after(headers))
+            if status == 503 and (seconds := _retry_after(headers)) is not None:
+                raise run.stop("status-not-200", status=status, retry_after_seconds=seconds)
             if status != 200:
                 raise run.stop("status-not-200", status=status)
             run.stage = "body"

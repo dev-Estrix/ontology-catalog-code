@@ -31,8 +31,9 @@ _BAD = re.compile(r'[\s\x00-\x1f\x7f-\x9f\ud800-\udfff<>"{}|^\x60\\]|%(?![0-9a-f
 _BASE = "http://www.w3.org/XML/1998/namespace base"
 _OWL = str(OWL) + " "
 _TITLES = (DCTERMS.title, DC.title, RDFS.label)
-# A reference that begins like a path on one computer. Joined to a web address, it looks like a public name.
-_BARE_PATH = re.compile(r"(?i)/*(?:file:|[a-z]:/)|/+(?:users|home)/")
+# A reference that is a path on one computer. Joined to a web address, it looks like a public name.
+_BARE_START = re.compile(r"(?i)/*(?:file:|[a-z]:/)")
+_PEOPLE = re.compile(r"(?i)(?:^|/)(users|home)(?=/)")
 
 
 def _iri(value: str) -> str:
@@ -69,8 +70,11 @@ def _bare_path(base, value):
     """Recognize a local path without a scheme. A web site that has the same folder itself may name it."""
     if _SCHEME.match(value):
         return False
-    start = _BARE_PATH.match(plain(value))
-    return bool(start) and not plain(urlsplit(base).path).lower().startswith(start[0].lower())
+    path = plain(re.split("[?#]", value, maxsplit=1)[0])
+    folders = {name.lower() for name in _PEOPLE.findall(path)}
+    if folders:
+        folders -= {name.lower() for name in _PEOPLE.findall(plain(urlsplit(base).path))}
+    return bool(folders or _BARE_START.match(path))
 
 
 def _name(base, value):

@@ -24,26 +24,29 @@ def _load(records: Path) -> list[dict]:
     return rows
 
 
-def prior(records: Path, ontology_iri: str | None, address: str) -> tuple[str, list[str]] | None:
-    """Return the November key and former IDs. Conflicting leads need review.
+def prior(records: Path, ontology_iri: str | None, address: str) -> tuple[str, list[str], bool] | None:
+    """Return the November key and former IDs, and whether only an address matched. Conflicting leads need review.
 
-    A declared IRI must match an earlier declaration. When the current file
-    declares none, use either recorded address, without inferring an IRI.
+    Where November recorded an IRI, a file that declares one has to declare the same.
+    Otherwise a recorded address decides, whether it was entered now or the file now
+    declares it as its IRI. November made no statement that this could contradict.
     """
     iri = normalized(ontology_iri) if ontology_iri is not None else None
-    url = normalized(address)
+    leads = {normalized(address), iri}
     matches = []
     for row in _load(records):
         declared = row["ontology_iri"]
-        addresses = {normalized(a) for a in (row["submit_first"], row["submit_second"]) if a}
-        if iri is not None and declared is not None and iri == normalized(declared):
+        recorded = {normalized(a) for a in (row["submit_first"], row["submit_second"]) if a}
+        if iri is not None and declared is not None:
+            if iri == normalized(declared):
+                matches.append(row)
+            elif leads & recorded:
+                raise ValueError("The address matches a November entry, but its ontology IRI differs.")
+        elif leads & recorded:
             matches.append(row)
-        elif iri is None and url in addresses:
-            matches.append(row)
-        elif iri in addresses or url in addresses:
-            raise ValueError("The address matches a November entry but its ontology IRI differs or was absent.")
     if len(matches) > 1:
         raise ValueError("More than one November entry matches this submission.")
     if not matches:
         return None
-    return matches[0]["key"], [matches[0]["former_id"]]
+    row = matches[0]
+    return row["key"], [row["former_id"]], iri is None or row["ontology_iri"] is None

@@ -27,10 +27,23 @@ def _host(name):
     return name
 
 
+def _known(name):
+    """Tell whether the transport would ask this host at all. An old pause outlives a change of its rules."""
+    try:
+        return bool(_host(name))
+    except ValueError:
+        return False
+
+
+def way(document):
+    """Name the hosts from the address of a document to the last one that was asked or held back."""
+    steps = [document["asked"], *(hop["location"] for hop in document["hops"] if hop["location"])]
+    return [urlsplit(address).hostname for address in steps]
+
+
 def _until(row):
     require(type(row) is dict and row.keys() == {"host", "finished", "seconds"})
-    _host(row["host"])
-    require(type(row["finished"]) is str)
+    require(type(row["host"]) is str and type(row["finished"]) is str)
     end = datetime.fromisoformat(utc(row["finished"]))
     delay = row["seconds"]
     require(type(delay) is int and 1 <= delay <= 999999999)
@@ -48,14 +61,39 @@ def _folder(path, create=False):
     return path
 
 
+def _records(folder):
+    """Read one host's pauses. The names of the folder and its files bind what they hold."""
+    require(re.fullmatch("[0-9a-f]{64}", folder.name))
+    for path in _folder(folder).iterdir():
+        row = load(path, 1024)
+        until = _until(row)
+        require(folder.name == digest(row["host"]) and path.name == digest(row) + ".json")
+        yield row, until
+
+
+def _waits(data):
+    return _folder(_folder(_folder(Path(data)) / "runs") / "waits")
+
+
+def end(data, host, moment):
+    """Return when a host's pause ends, by the answers that had come in at one moment.
+
+    A later answer starts a pause of its own. It does not move a time that was already told.
+    """
+    folder = _waits(data) / digest(host)
+    rows = _records(folder) if folder.exists() else ()
+    return max((until for row, until in rows if row["finished"] <= moment), default=None)
+
+
 def current(data):
     """Return each host's latest unexpired deadline, without changing any file."""
     now = utc_now()
     result = {}
 
     def include(host, until):
-        if until > now:
-            result[host] = max(result.get(host, ""), until)
+        # Drop an ended pause first. Only then hold its host to the present rules.
+        if until > result.get(host, now) and _known(host):
+            result[host] = until
 
     runs = _folder(_folder(Path(data)) / "runs")
     # An older installation may still have active waits. Never rewrite them.
@@ -67,20 +105,15 @@ def current(data):
         ceiling = datetime.fromisoformat(now) + timedelta(seconds=MAX_WAIT_SECONDS)
         for host, until in previous.items():
             require(type(until) is str)
-            _host(host)
             # These old deadlines have no response timestamp. Ignore implausibly
             # distant ones instead of silently renewing a seven-day wait on every run.
             if datetime.fromisoformat(utc(until)) <= ceiling:
                 include(host, until)
 
-    root = _folder(runs / "waits")
+    root = _waits(data)
     if root.exists():
         for folder in root.iterdir():
-            require(re.fullmatch("[0-9a-f]{64}", folder.name))
-            for path in _folder(folder).iterdir():
-                row = load(path, 1024)
-                until = _until(row)
-                require(folder.name == digest(row["host"]) and path.name == digest(row) + ".json")
+            for row, until in _records(folder):
                 include(row["host"], until)
     if len(result) > MOST_WAITS:
         result = dict(nlargest(MOST_WAITS, result.items(), key=lambda wait: (wait[1], wait[0])))
@@ -105,20 +138,20 @@ def _append(data, row):
 
 
 def record(data, readings):
-    """Append explicit HTTP 429 waits from the checked readings, including imports."""
+    """Append the pauses that servers named with HTTP 429 or 503, including those of imports."""
     for reading in readings:
         docs, hosts = reading["documents"], set()
         # Every later check asks the submission's own host first. Always keep its wait, and never count it.
         own = {urlsplit(docs[0].get(field) or "").hostname for field in ("asked", "answered")} if docs else set()
         for doc in docs:
             seconds = doc.get("retry_after_seconds")
-            if doc["status"] != 429 or seconds is None:
+            if doc["status"] not in (429, 503) or seconds is None:
                 continue
             require(type(seconds) is int and 0 <= seconds <= 999999999)
             if seconds == 0:
                 continue
             _address(doc["answered"], 8000)
-            host = urlsplit(doc["answered"]).hostname
+            host = _host(urlsplit(doc["answered"]).hostname)
             if host not in (own | hosts) and len(hosts) == MOST_HOSTS:
                 continue
             hosts |= {host} - own

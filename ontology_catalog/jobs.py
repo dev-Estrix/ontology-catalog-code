@@ -59,16 +59,31 @@ def binding(job):
                 before=job["before"], requested=bool(job["items"]))
 
 
-def retry_at(row):
+def held_back(reading):
+    """Tell whether a server's pause kept the catalog from asking for the main file at all."""
+    docs = reading["documents"]
+    return bool(docs) and (docs[0].get("stop") or {}).get("code") == "retry-later"
+
+
+def next_check(row, data):
+    """Return the first UTC time at which an unlisted issue may be checked again, whether it has come or not."""
+    if not row or not row["address"] or row["key"]:
+        return None
+    checked = utc(row["latest"]["checked_at"])
+    if held_back(row["latest"]):
+        # It can be checked when that pause has ended. If a pause holds back only an import,
+        # other servers were asked as usual, and the six hours stay.
+        return waits.end(data, waits.way(row["latest"]["documents"][0])[-1], checked)
+    return (datetime.fromisoformat(checked) + timedelta(hours=6)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def retry_at(row, data):
     """Return the first UTC retry time while an unlisted issue is cooling down."""
     # Only an account with write access can start a run by hand. It may repeat a check at once.
     if os.getenv("GITHUB_EVENT_NAME") == "workflow_dispatch":
         return None
-    if not row or not row["address"] or row["key"]:
-        return None
-    checked = datetime.fromisoformat(utc(row["latest"]["checked_at"]))
-    until = (checked + timedelta(hours=6)).strftime("%Y-%m-%dT%H:%M:%SZ")
-    return until if until > utc_now() else None
+    until = next_check(row, data)
+    return until if until and until > utc_now() else None
 
 
 def intake_plan(data, n, address, over=False):
@@ -96,7 +111,7 @@ def intake_plan(data, n, address, over=False):
                 break
     if row and row.get("duplicate_of"):
         reason = row["duplicate_of"]
-    retry = retry_at(row) if reason is None else None
+    retry = retry_at(row, data) if reason is None else None
     if reason is None and row and row["address"]:
         if over:
             reason = "open-limit"
@@ -114,11 +129,22 @@ def intake_plan(data, n, address, over=False):
 
 
 def check_plan(records, data, only="", *, allow_missing=False):
-    current = active(records, data)
+    current, waiting = active(records, data), waits.current(data)
     require(allow_missing or not only or only in current)
-    rows = sorted(current.values(), key=lambda row: (row["latest"]["checked_at"], row["key"]))
-    return {"execution": execution(), "kind": "check", "only": only, "wait": waits.current(data), "items": [
-        {"ref": row["key"], "address": row["listed_address"], "stop": None,
+
+    # The last readings show which hosts lie on the way from an address to its file.
+    hosts = {key: {host for r in (row["latest"], row["last_successful"]) if r["documents"]
+                   for host in waits.way(r["documents"][0])} for key, row in current.items()}
+
+    def turn(row):
+        # Listings of a waiting host come last, when its pause is most likely over.
+        # Among the others, the longest without a request comes first.
+        asked = (event["checked_at"] for event in reversed(row["history"]) if event["code"] != "retry-later")
+        return not hosts[row["key"]].isdisjoint(waiting), next(asked, ""), row["key"]
+
+    rows = sorted(current.values(), key=turn)
+    return {"execution": execution(), "kind": "check", "only": only, "wait": waiting, "items": [
+        {"ref": row["key"], "address": row["listed_address"], "stop": None, "hosts": sorted(hosts[row["key"]]),
          "before": row["history"][-1]["event_sha256"], "latest": row["latest"]["checked_at"],
          "listed": digest([row["number"], row["listed_address"], row["listed"]])}
         for row in rows if row.get("status") != "withdrawn" and (not only or row["key"] == only)

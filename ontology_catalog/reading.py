@@ -143,7 +143,9 @@ def _receive(address, folder, transport, budget=None):
         delay = stop.get("detail", {}).get("retry_after_seconds")
         if type(delay) is int and 0 <= delay <= 999999999:
             document["retry_after_seconds"] = delay
-        if document["status"] == 429:
+        if document["status"] == 429 or "retry_after_seconds" in document:
+            # HTTP 429 blocks its host, for the rest of the run if it names no time.
+            # HTTP 503 blocks it only for a time that it names.
             end = None
             if "retry_after_seconds" in document:
                 wait = timedelta(seconds=min(document["retry_after_seconds"], MAX_WAIT_SECONDS))

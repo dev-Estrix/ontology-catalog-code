@@ -43,20 +43,24 @@ class EarlierTests(unittest.TestCase):
 
     @patch("ontology_catalog.earlier._load", return_value=[ONE, TWO])
     def test_matches(self, _):
-        self.assertEqual(prior(RECORDS, "http://EXAMPLE.org/A/", OTHER), ("one", ["a"]))
-        self.assertEqual(prior(RECORDS, ONE["ontology_iri"], ONE["submit_second"]), ("one", ["a"]))
-        self.assertEqual(prior(RECORDS, None, "http://FILES.example.org/one/"), ("one", ["a"]))
-        self.assertEqual(prior(RECORDS, None, "https://example.org/B#"), ("two", ["b"]))
-        self.assertEqual(prior(RECORDS, None, TWO["submit_second"]), ("two", ["b"]))
+        self.assertEqual(prior(RECORDS, "http://EXAMPLE.org/A/", OTHER), ("one", ["a"], False))
+        self.assertEqual(prior(RECORDS, ONE["ontology_iri"], ONE["submit_second"]), ("one", ["a"], False))
+        self.assertEqual(prior(RECORDS, None, "http://FILES.example.org/one/"), ("one", ["a"], True))
+        self.assertEqual(prior(RECORDS, None, "https://example.org/B#"), ("two", ["b"], True))
+        self.assertEqual(prior(RECORDS, None, TWO["submit_second"]), ("two", ["b"], True))
         self.assertIsNone(prior(RECORDS, None, OTHER))
         self.assertIsNone(prior(RECORDS, "https://example.org/a", OTHER))
+        # November recorded no IRI for this entry. One that the file declares now contradicts nothing.
+        for iri, address in ((OTHER, TWO["submit_first"]), (OTHER, TWO["submit_second"]), (TWO["submit_first"], OTHER)):
+            with self.subTest(iri=iri, address=address):
+                self.assertEqual(prior(RECORDS, iri, address), ("two", ["b"], True))
 
     @patch("ontology_catalog.earlier._load", return_value=[ONE, TWO])
     def test_conflicting_leads(self, _):
-        for iri, address in [(OTHER, ONE["submit_first"]), (OTHER, TWO["submit_second"]),
-                             (ONE["ontology_iri"], TWO["submit_first"]), (TWO["submit_first"], OTHER),
+        for iri, address in [(OTHER, ONE["submit_first"]), (OTHER, ONE["submit_second"]), (ONE["submit_second"], OTHER),
+                             (ONE["ontology_iri"], TWO["submit_first"]), (TWO["submit_first"], ONE["submit_second"]),
                              ("", OTHER)]:
-            with self.assertRaises(ValueError):
+            with self.subTest(iri=iri, address=address), self.assertRaises(ValueError):
                 prior(RECORDS, iri, address)
 
     def test_ambiguous(self):

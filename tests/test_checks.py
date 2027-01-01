@@ -165,6 +165,13 @@ class Documents(TestCase):
         validate_documents([self.root, d], ROOT, partial=True)
         self.reject([self.root, d])
         self.reject([self.root, dict(d, retry_after_seconds=True)], partial=True)
+        for status in (503, 500):
+            hops = [dict(d["hops"][0], status=status)]
+            other = dict(d, status=status, hops=hops)
+            if status == 503:
+                validate_documents([self.root, other], ROOT, partial=True)
+            else:
+                self.reject([self.root, other], partial=True)
         self.reject([self.root, dict(d, sha256="1"*64)], partial=True)
         self.reject([self.root, dict(d, ontology_iri=LEAF)], partial=True)
         self.reject([self.root, d, self.root], partial=True)

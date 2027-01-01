@@ -123,7 +123,7 @@ def _transfer(doc, failed):
         _check(stage in _STAGES and doc["bytes"] is None and doc["sha256"] is None)
         if "retry_after_seconds" in doc:
             delay = doc["retry_after_seconds"]
-            _check(doc["status"] == 429 and type(delay) is int and 0 <= delay <= 999999999)
+            _check(doc["status"] in (429, 503) and type(delay) is int and 0 <= delay <= 999999999)
     else:
         _check(type(doc["bytes"]) is int and 0 <= doc["bytes"] <= MAX_BYTES)
         _check(type(doc["sha256"]) is str and re.fullmatch(r"[0-9a-f]{64}", doc["sha256"]))
