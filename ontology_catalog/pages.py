@@ -1792,7 +1792,8 @@ def about(*, preview=False):
   A later check cannot change it.
   The latest attempt records what happened even if the check stopped.</p>
   <p>The last successful reading is the latest check in which both readers loaded all the files
-  and agreed on their identifiers and imports. The main file’s ontology identifier must match
+  and agreed on each file’s imports. They must also agree on the ontology and version identifiers
+  unless the axiom reader chose another ontology declared in the same file. The main file’s ontology identifier must match
   the listing, including when both have none. The reading may still be incomplete if the axiom
   reader left statements unread or inferred a property type without a declaration.</p>
   <p>A file can import another file. An import can change while the main file stays the same.
