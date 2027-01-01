@@ -8,7 +8,7 @@ on:
         required: true
         type: string
       reason:
-        description: "The reason, which the listing's page will state"
+        description: "The reason, which the listing's page will state. No run can undo a withdrawal or change its reason."
         required: true
         type: choice
         options:
@@ -116,7 +116,7 @@ jobs:
                 echo "The branches moved during the withdrawal. It is made again."
                 continue
               fi
-              echo "The program withdrew nothing. No listing has this key, or the listing was withdrawn for another reason."
+              echo "The program withdrew nothing: no listing has this key, the listing was withdrawn for another reason, or the catalog's records could not be read. Its own line above names the kind of fault."
               exit "$code"
             fi
             git -C "$data" add --all
