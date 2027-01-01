@@ -5,7 +5,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import SkipTest, TestCase
 
-from ontology_catalog import axioms, evidence, reading
+from ontology_catalog import axioms, evidence, header, reading
 from tests.practice import LEAF, ORIGIN, ROOT, Practice, turtle
 
 
@@ -116,6 +116,55 @@ class LiveReader(TestCase):
                 self.assertEqual(result["ontology_iri"], ROOT)
                 self.assertEqual(result["imports"], [LEAF])
                 self.assertEqual(result["owl"]["documents"][1]["ontology_iri"], LEAF)
+
+    def test_relative_names_in_turtle_rest_on_the_address_of_the_file(self):
+        """OWL API's own parser puts each of them behind the last slash of the base.
+
+        Then the two readers disagree about a sound file that names itself by '<>', and it can never be listed.
+        """
+        body = '{0} a owl:Ontology .\n{1} a owl:AnnotationProperty .\n{2} a owl:Class ; {3} "Green" .\n'
+        full = [f"<{ROOT}>", f"<{ROOT}#note>", f"<{ROOT}#Tree>", f"<{ROOT}#note>"]
+        short = [name.replace(ROOT, "") for name in full]
+        last = ROOT.rpartition("/")[2]
+        for label, directives, names in (
+            ("all names in full", "", full),
+            ("only the file itself", "", [short[0], *full[1:]]),
+            ("all names relative", "", short),
+            ("a declared base", f"@base <{ROOT}#> .\n", short),
+            ("a base that rests on another", f"@base <{ORIGIN}/a/b/> .\n@base <../../{last}> .\n", short),
+            ("a name relative, others with a prefix", f"@prefix : <{ROOT}#> .\n", [full[0], short[1], ":Tree", ":note"]),
+            ("a relative prefix", "@prefix : <#> .\n", [short[0], full[1], ":Tree", ":note"]),
+        ):
+            with self.subTest(label=label):
+                text = f"@prefix owl: <{_OWL}> .\n" + directives + body.format(*names)
+                result = self.complete({ROOT: text.encode()}, [(3, 0)], 3)
+                self.assertEqual(result["ontology_iri"], ROOT)
+                self.assertEqual(result["owl"]["documents"][0]["undeclared_annotations"], 0)
+
+    def test_both_readers_complete_a_relative_name_alike(self):
+        names = ["#a", "part", "./part/x", "../part", "../../up", "/root", "//files.example.org/part", "part/../other",
+                 "a/b#c", "part/.", "..", "p%41rt", "a//b"]
+        for base in (ROOT, ORIGIN + "/a/b/onto", ORIGIN + "/c/", "https://base.example.org", ORIGIN + "/d#e"):
+            with self.subTest(base=base):
+                uses = "".join(f' ; <{name}> "Green"' for name in names)
+                text = (f"@prefix owl: <{_OWL}> .\n<{ROOT}> a owl:Ontology .\n@base <{base}> .\n"
+                        f"<{ROOT}#Tree> a owl:Class{uses} .\n")
+                row = self.inspect({ROOT: text.encode()})["owl"]["documents"][0]
+                expected = {f"<{header._resolve(base, name)}>" for name in names}
+                self.assertEqual(row["undeclared_examples"], sorted(expected))
+
+    def test_crash_of_a_parser_is_a_stop_of_the_file(self):
+        """OWL API answers some mistakes with an exception of its own code. They are no fault of the catalog."""
+        misspelt = f'<subClassOf><Class IRI="{ROOT}#Sapling"/><Class IRI="{ROOT}#Tree"/></subClassOf>'
+        for label, body in (
+            ("misspelt elements", f'<Ontology xmlns="{_OWL}" ontologyIRI="{ROOT}">{misspelt}{misspelt}</Ontology>'),
+            ("an annotated axiom without a target", f"""@prefix owl: <{_OWL}> . @prefix rdfs: <{_RDFS}> .
+<{ROOT}> a owl:Ontology . <{ROOT}#Tree> a owl:Class .
+[] a owl:Axiom ; owl:annotatedSource <{ROOT}#Tree> ; owl:annotatedProperty rdfs:subClassOf ; rdfs:comment "A" ."""),
+        ):
+            with self.subTest(label=label):
+                result = self.inspect({ROOT: body.encode()})
+                self.assertEqual((result["outcome"], result["stop"]["code"]), ("refused", "axiom-parse"))
 
     def test_utf8_ontology_and_version(self):
         name, version = ORIGIN + "/Bäume", ORIGIN + "/été"

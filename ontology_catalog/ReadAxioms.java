@@ -3,18 +3,20 @@ import java.nio.file.*;
 import java.net.URI;
 import java.security.MessageDigest;
 import java.util.*;
+import java.util.regex.*;
 import javax.xml.XMLConstants;
 import javax.xml.parsers.SAXParserFactory;
 import org.xml.sax.SAXException;
 import org.xml.sax.ext.DefaultHandler2;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.semanticweb.owlapi.apibinding.OWLManager;
+import org.semanticweb.owlapi.formats.TurtleDocumentFormat;
 import org.semanticweb.owlapi.io.*;
 import org.semanticweb.owlapi.model.*;
 import org.semanticweb.owlapi.model.parameters.Imports;
 import org.semanticweb.owlapi.owlxml.parser.OWLXMLParser;
 import org.semanticweb.owlapi.rdf.rdfxml.parser.RDFXMLParser;
-import org.semanticweb.owlapi.rdf.turtle.parser.TurtleOntologyParser;
+import org.semanticweb.owlapi.rdf.turtle.parser.*;
 import org.semanticweb.owlapi.util.OWLObjectVisitorAdapter;
 import org.semanticweb.owlapi.util.OWLObjectWalker;
 import org.semanticweb.owlapi.util.VersionInfo;
@@ -89,6 +91,77 @@ public final class ReadAxioms {
     private static String request(String iri) {
         int hash = iri.indexOf('#');
         return hash < 0 ? iri : iri.substring(0, hash);
+    }
+
+    private static final Pattern SCHEME = Pattern.compile("[A-Za-z][A-Za-z0-9+.-]*:");
+    private static final Pattern BASE =
+        Pattern.compile("(([^:/?#]+:)//[^/?#]*)([^?#]*)(\\?[^#]*)?(?:#.*)?", Pattern.DOTALL);
+    private static final Pattern REFERENCE =
+        Pattern.compile("(//[^/?#]*)?([^?#]*)(\\?[^#]*)?(#.*)?", Pattern.DOTALL);
+
+    /** Complete a relative name by RFC 3986, sections 5.2.2 to 5.2.4, as the header reader does.
+     * Java's own URI.resolve loses the end of the base if the name is empty. */
+    private static String resolve(String base, String name) {
+        if (SCHEME.matcher(name).lookingAt()) return name;
+        Matcher from = BASE.matcher(base), to = REFERENCE.matcher(name);
+        if (!from.matches() || !to.matches())
+            return name.isEmpty() || name.startsWith("#") ? request(base) + name : name;
+        String host = to.group(1), path = to.group(2), folder = from.group(3);
+        String query = Objects.toString(to.group(3), ""), fragment = Objects.toString(to.group(4), "");
+        if (host == null && path.isEmpty())
+            return from.group(1) + folder
+                + (query.isEmpty() ? Objects.toString(from.group(4), "") : query) + fragment;
+        if (host == null && !path.startsWith("/"))
+            path = folder.substring(0, Math.max(0, folder.lastIndexOf('/'))) + "/" + path;
+        List<String> kept = new ArrayList<>();
+        String[] parts = path.split("/", -1);
+        for (int i = 1; i < parts.length; ++i) {
+            if (parts[i].equals("..")) {
+                if (!kept.isEmpty()) kept.remove(kept.size() - 1);
+            } else if (!parts[i].equals(".")) kept.add(parts[i]);
+        }
+        if (parts.length > 1 && Set.of(".", "..").contains(parts[parts.length - 1])) kept.add("");
+        StringBuilder out = new StringBuilder(host == null ? from.group(1) : from.group(2) + host);
+        for (String part : kept) out.append('/').append(part);
+        return out + query + fragment;
+    }
+
+    /** OWL API's Turtle reader, except for relative names. It puts each one behind the last slash of the base,
+     * so that '<>' at https://example.org/onto names https://example.org/ and '<#a>' loses 'onto' as well. */
+    private static final class Turtle extends TurtleOntologyParser {
+        private static final long serialVersionUID = 1L;
+
+        @Override public OWLDocumentFormat parse(OWLOntologyDocumentSource source, OWLOntology ontology,
+                                                 OWLOntologyLoaderConfiguration settings) {
+            IRI address = source.getDocumentIRI();
+            String[] base = {address.toString()};
+            var consumer = new OWLRDFConsumerAdapter(ontology, settings) {
+                @Override public void handleBaseDirective(IRI name) {
+                    base[0] = resolve(base[0], name.toString());
+                }
+            };
+            var format = new TurtleDocumentFormat();
+            consumer.setOntologyFormat(format);
+            consumer.startModel(address);
+            try (Reader text = source.getReader()) {
+                new TurtleParser(text, consumer, address) {
+                    @Override public IRI getIRI(String token) {
+                        return token.startsWith("<")
+                            ? IRI.create(resolve(base[0], token.substring(1, token.length() - 1)))
+                            : super.getIRI(token);
+                    }
+                }.parseDocument();
+            } catch (ParseException | IOException e) {
+                throw new OWLParserException(e);
+            }
+            return format;
+        }
+    }
+
+    /** A parser refused a file, or it tripped over the file instead of naming the mistake in it. */
+    private static final class Crash extends RuntimeException {
+        private static final long serialVersionUID = 1L;
+        Crash(Throwable cause) { super(cause); }
     }
 
     private static final class XmlLimit extends SAXException {
@@ -291,7 +364,7 @@ public final class ReadAxioms {
         FileInfo file = files.get(index);
         byte[] bytes = file.verifiedBytes();
         OWLParser parser = switch (file.syntax) {
-            case "Turtle" -> new TurtleOntologyParser();
+            case "Turtle" -> new Turtle();
             case "RDF/XML" -> new RDFXMLParser();
             case "OWL/XML" -> new OWLXMLParser();
             default -> throw new IllegalArgumentException();
@@ -308,7 +381,12 @@ public final class ReadAxioms {
         OWLOntology ontology = manager.createOntology();
         manager.setOntologyDocumentIRI(ontology, base);
         StreamDocumentSource source = new StreamDocumentSource(new ByteArrayInputStream(bytes), base);
-        OWLDocumentFormat format = parser.parse(source, ontology, manager.getOntologyLoaderConfiguration());
+        OWLDocumentFormat format;
+        try {
+            format = parser.parse(source, ontology, manager.getOntologyLoaderConfiguration());
+        } catch (RuntimeException e) {
+            throw new Crash(e);
+        }
         manager.setOntologyFormat(ontology, format);
         return new Parsed(ontology, report(ontology, format, file));
     }
@@ -345,7 +423,8 @@ public final class ReadAxioms {
                 if (i == 0) rootAlone = true;
             } catch (ExternalXml | XmlLimit e) {
                 throw e;
-            } catch (OWLParserException | SAXException e) {
+            } catch (SAXException | Crash e) {
+                // The file was read by itself. So something in the file stopped the parser.
                 failed = true;
             }
         }
