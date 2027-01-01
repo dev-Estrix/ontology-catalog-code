@@ -18,6 +18,9 @@ MOST_WAITS = 50_000
 # A stranger's file could take over the job that reads it and make up a pause. So a pause that an unlisted
 # submission tells holds back other submissions for an hour at most, and never a listing's daily check.
 MAX_SUBMISSION_SECONDS = 60 * 60
+# The file of a pause stays this long after its end. A record job can be repeated while the result of its run is kept,
+# and it then asks when a pause had ended. If files stayed for good, the branch would grow with every such answer.
+KEEP_DAYS = 14
 
 
 def _host(name):
@@ -69,7 +72,7 @@ def _records(folder, most):
         row = load(path, 1024)
         until = _until(row, most)
         require(folder.name == digest(row["host"]) and path.name == digest(row) + ".json")
-        yield row, until
+        yield path, row, until
 
 
 def _stores(data, submissions):
@@ -88,7 +91,7 @@ def end(data, host, moment):
     """
     folders = ((root / digest(host), most) for root, most in _stores(data, True))
     rows = (row for folder, most in folders if folder.exists() for row in _records(folder, most))
-    return max((until for row, until in rows if row["finished"] <= moment < until), default=None)
+    return max((until for _, row, until in rows if row["finished"] <= moment < until), default=None)
 
 
 def current(data, *, submissions=False):
@@ -104,28 +107,22 @@ def current(data, *, submissions=False):
         if until > result.get(host, now) and _known(host):
             result[host] = until
 
-    runs = _folder(_folder(Path(data)) / "runs")
-    # An older installation may still have active waits. Never rewrite them.
-    legacy = runs / "wait.json"
-    require(not legacy.is_symlink())
-    if legacy.exists():
-        previous = load(legacy)
-        require(type(previous) is dict)
-        ceiling = datetime.fromisoformat(now) + timedelta(seconds=MAX_WAIT_SECONDS)
-        for host, until in previous.items():
-            require(type(until) is str)
-            # These old deadlines have no response timestamp. Ignore implausibly
-            # distant ones instead of silently renewing a seven-day wait on every run.
-            if datetime.fromisoformat(utc(until)) <= ceiling:
-                include(host, until)
-
     for root, most in _stores(data, submissions):
         for folder in root.iterdir() if root.exists() else ():
-            for row, until in _records(folder, most):
+            for _, row, until in _records(folder, most):
                 include(row["host"], until)
     if len(result) > MOST_WAITS:
         result = dict(nlargest(MOST_WAITS, result.items(), key=lambda wait: (wait[1], wait[0])))
     return result
+
+
+def drop_ended(data):
+    """Remove the files of pauses that ended long ago. The readings that met them keep the facts."""
+    limit = (datetime.fromisoformat(utc_now()) - timedelta(days=KEEP_DAYS)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    for root, most in _stores(data, True):
+        for folder in root.iterdir() if root.exists() else ():
+            for path in [path for path, _, until in _records(folder, most) if until < limit]:
+                path.unlink()
 
 
 def _append(data, row, store):

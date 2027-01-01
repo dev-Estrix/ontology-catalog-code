@@ -371,6 +371,7 @@ def accept(args):
         # Only the writer's own plan can say whose pause an unlisted submission may tell.
         submitted = (item["address"] or "") if args.kind == "intake" else None
         waits.record(args.data, filter(None, (first, second)), submitted=submitted)
+    waits.drop_ended(args.data)
     report.update(checked=count, not_checked=len(expected["items"]) - count)
     if changed:
         report["skipped"] = changed

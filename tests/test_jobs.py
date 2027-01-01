@@ -672,6 +672,18 @@ class Jobs(TestCase):
         for submissions in (False, True):
             self.assertEqual(list(waits.current(self.data, submissions=submissions)), ["other.example.net"])
 
+    def test_each_record_job_drops_the_pauses_that_ended_long_ago(self):
+        self.source = Patient()
+        for finished in ("2020-01-01T00:00:00Z", utc_now()):
+            for submitted in (None, LEAF):
+                answer = {"status": 429, "answered": LEAF, "finished": finished, "retry_after_seconds": 1}
+                waits.record(self.data, [{"documents": [answer]}], submitted=submitted)
+        self.assertEqual(len(list((self.data / "runs").rglob("*.json"))), 4)
+        self.source.routes = {OTHER: (200, turtle(OTHER))}
+        with patch("ontology_catalog.waits.current", return_value={}):
+            self.submit(1, OTHER)
+        self.assertEqual(len(list((self.data / "runs").rglob("*.json"))), 2)
+
     def test_pause_at_the_files_own_iri_counts_if_it_is_on_the_submitted_host(self):
         self.source = Patient()
         for n, iri, hosts in ((1, OTHER, []), (2, LEAF, ["example.org"])):
@@ -1347,7 +1359,8 @@ class Jobs(TestCase):
         batch = self.accept
         self.submit(2, LEAF)
         added = self.approve(2, LEAF)
-        save(self.data / "runs/wait.json", {"other.example.org": "2099-01-01T00:00:00Z"})
+        waits.record(self.data, [{"documents": [{"status": 429, "answered": "https://other.example.org/x",
+                                                 "finished": utc_now(), "retry_after_seconds": 600}]}])
         self.assertEqual(self.command(*batch), {"checked": 1, "not_checked": 1, "catalog_errors": 0})
         rows = register.active(self.records, self.data)
         self.assertEqual([len(rows[k]["history"]) for k in (first, added)], [2, 1])
@@ -1359,7 +1372,8 @@ class Jobs(TestCase):
         self.prepare(2, LEAF)
         submission = self.accept
         self.submit(None)
-        save(self.data / "runs/wait.json", {"other.example.org": "2099-01-01T00:00:00Z"})
+        waits.record(self.data, [{"documents": [{"status": 429, "answered": "https://other.example.org/x",
+                                                 "finished": utc_now(), "retry_after_seconds": 600}]}])
         self.assertEqual(self.command(*submission)["checked"], 1)
         self.assertEqual(catalog.submissions(self.data)[2]["address"], LEAF)
 

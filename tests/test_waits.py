@@ -3,6 +3,7 @@
 from concurrent.futures import ThreadPoolExecutor
 import json
 from pathlib import Path
+import re
 from shutil import copytree
 from tempfile import TemporaryDirectory
 from unittest import TestCase
@@ -13,6 +14,7 @@ from tests.practice import Practice, ROOT
 from ontology_catalog.evidence import MAX_PLAN, digest, packed
 
 
+_ROOT = Path(__file__).resolve().parents[1]
 _FINISHED = "2026-01-01T00:00:00Z"
 _HOST = "files.example.org"
 
@@ -100,14 +102,6 @@ class Waits(TestCase):
         self.now.return_value = "2026-01-08T00:00:00Z"
         self.assertEqual(waits.current(self.data), {})
 
-    def test_legacy_deadlines_cannot_create_a_rolling_seven_day_wait(self):
-        self.runs.mkdir(parents=True)
-        path = self.runs / "wait.json"
-        path.write_text(json.dumps({_HOST: "2057-01-01T00:00:00Z"}))
-        for day in ("01", "08"):
-            self.now.return_value = f"2026-01-{day}T00:00:00Z"
-            self.assertEqual(waits.current(self.data), {})
-
     def test_every_pause_that_a_listing_met_is_kept(self):
         """Its page promises that the next daily check respects it, also at the last of a hundred files."""
         root = {"status": 200, "asked": "https://source.example.org/x", "answered": "https://store.example.org/x"}
@@ -133,15 +127,6 @@ class Waits(TestCase):
         waits.record(self.data, _readings({"status": 200}, {"status": 429},
                                           _response(None), _response(0)))
         self.assertFalse(self.data.exists())
-
-    def test_old_deadlines_are_respected_without_rewriting(self):
-        self.runs.mkdir(parents=True)
-        path = self.runs / "wait.json"
-        original = json.dumps({_HOST: "2026-01-01T00:10:00Z"})
-        path.write_text(original)
-        waits.record(self.data, _readings(_response(5)))
-        self.assertEqual(waits.current(self.data), {_HOST: "2026-01-01T00:10:00Z"})
-        self.assertEqual(path.read_text(), original)
 
     def test_host_and_observation_names_are_checked(self):
         waits.record(self.data, _readings(_response(45)))
@@ -169,7 +154,6 @@ class Waits(TestCase):
 
     def test_host_that_the_present_rules_refuse_stops_nothing(self):
         waits.record(self.data, _readings(_response(60, "old.example.org"), _response(60)))
-        (self.runs / "wait.json").write_text(json.dumps({"older.example.org": "2026-01-01T00:00:50Z"}))
         rule, asked = waits.check_address, []
 
         def stricter(address):
@@ -178,11 +162,11 @@ class Waits(TestCase):
 
         with patch.object(waits, "check_address", stricter):
             self.assertEqual(waits.current(self.data), {_HOST: "2026-01-01T00:01:00Z"})
-            self.assertEqual(len(asked), 3)
+            self.assertEqual(len(asked), 2)
             # An ended pause is dropped without a look at its host.
             self.now.return_value = "2026-01-01T00:01:00Z"
             self.assertEqual(waits.current(self.data), {})
-            self.assertEqual(len(asked), 3)
+            self.assertEqual(len(asked), 2)
             with self.assertRaises(ValueError):
                 waits.record(self.data, _readings(_response(70, "old.example.org")))
 
@@ -214,6 +198,29 @@ class Waits(TestCase):
         # Nothing was held back once the last pause was over.
         self.assertIsNone(waits.end(self.data, _HOST, "2026-01-01T00:10:30Z"))
         self.assertIsNone(waits.end(self.data, "other.example.org", later))
+
+    def test_file_of_a_pause_goes_two_weeks_after_its_end(self):
+        waits.drop_ended(self.data)
+        self.assertFalse(self.data.exists())
+        waits.record(self.data, _readings(_response(60), _response(604800, "second.example.org")))
+        # A submission's pause ends after an hour, whatever the server named.
+        waits.record(self.data, _readings(_response(604800)), submitted="https://" + _HOST + "/mine")
+        for now, left in (("15T00:01:00", 3), ("15T00:01:01", 2), ("15T01:00:00", 2), ("15T01:00:01", 1),
+                          ("22T00:00:00", 1), ("22T00:00:01", 0)):
+            with self.subTest(now=now):
+                self.now.return_value = f"2026-01-{now}Z"
+                waits.drop_ended(self.data)
+                self.assertEqual(len(list(self.runs.rglob("*.json"))), left)
+        waits.record(self.data, _readings(_response(60, finished="2026-01-22T00:00:01Z")))
+        self.assertEqual(waits.current(self.data), {_HOST: "2026-01-22T00:01:01Z"})
+
+    def test_file_of_a_pause_outlives_every_result_that_can_ask_for_its_end(self):
+        """A repeated job reads the result of its run again, for as long as GitHub keeps it."""
+        texts = [path.read_text(encoding="utf-8") for path in (_ROOT / ".github/workflows").glob("*.yml")]
+        kept = [int(days) for text in texts for days in re.findall(r"retention-days: ([0-9]+)", text)]
+        self.assertTrue(kept)
+        self.assertEqual(len(kept), sum(text.count("uses: actions/upload-artifact@") for text in texts))
+        self.assertLess(max(kept), waits.KEEP_DAYS)
 
     def test_directory_and_record_links_are_refused(self):
         self.root.mkdir(parents=True)
