@@ -1589,6 +1589,76 @@ class Jobs(TestCase):
             self.assertNotIn("The check stopped for 2 files", page)
             self.assertIsNone(self.approve(n))
 
+    def test_multiple_headers_explain_only_a_disagreement_in_that_file(self):
+        extra = b'<urn:test:second> a owl:Ontology ; owl:imports <urn:test:extra> .\n'
+        for n, (multiple, conflict) in enumerate(((0, 0), (1, 1), (0, 1)), 1):
+            self.source.routes[ROOT] = 200, turtle(ROOT, [LEAF]) + (extra if multiple == 0 else b"")
+            self.source.routes[LEAF] = 200, turtle(LEAF) + (extra if multiple == 1 else b"")
+
+            def reader(folder, documents):
+                report = simulated_reader(folder, documents)
+                self.assertEqual(documents[multiple]["other_headers"], ["urn:test:second"])
+                report["documents"][conflict]["imports"] = ["urn:test:extra"]
+                return dict(report, code="axiom-scope", with_imports=False, closure_axioms=None)
+
+            self.submit(n, reader=reader)
+            page = (self.site(f"headers-{n}") / f"submissions/{n}/index.html").read_text()
+            for text in (self.reply.read_text(), Markup(page).text):
+                self.assertIn("The two readers disagree", text)
+                self.assertIn("catalog maintainers", text)
+                self.assertNotIn("A curator can now review", text)
+                if multiple == conflict:
+                    subject = "The main file" if conflict == 0 else "Imported file 1"
+                    self.assertIn(subject + " has several ontology headers", text)
+                    self.assertIn("may have used different headers", text)
+                    self.assertIn("publisher can check", text)
+                    self.assertNotIn("resolved a relative name differently", text)
+                else:
+                    self.assertNotIn("may have used different headers", text)
+                    self.assertNotIn("publisher can check", text)
+                    self.assertIn("resolved a relative name differently", text)
+            self.assertIsNone(self.approve(n))
+
+    def test_no_header_selected_when_each_ontology_imports_the_other(self):
+        self.source.routes[ROOT] = 200, (turtle(ROOT, [LEAF])
+                                         + f"<{LEAF}> a owl:Ontology ; owl:imports <{ROOT}> .".encode())
+
+        def reader(folder, documents):
+            self.assertIsNone(documents[0]["ontology_iri"])
+            report = simulated_reader(folder, documents)
+            report["documents"][0]["ontology_iri"] = ROOT
+            return report
+
+        self.submit(reader=reader)
+        page = (self.site("no-selection") / "submissions/1/index.html").read_text()
+        for text in (self.reply.read_text(), Markup(page).text):
+            self.assertIn("several ontology headers", text)
+            self.assertIn("did not select a header", text)
+            self.assertNotIn("used different headers", text)
+            self.assertIn("publisher can check", text)
+
+    def test_several_headers_at_the_other_address_are_explained_separately(self):
+        self.source.routes[ROOT] = 200, turtle(LEAF)
+        self.source.routes[LEAF] = 200, (turtle(LEAF + "/other", version=LEAF + "/v1")
+                                          + b'<urn:test:second> a owl:Ontology .\n')
+
+        def reader(folder, documents):
+            report = simulated_reader(folder, documents)
+            if documents[0]["asked"] == LEAF:
+                report["documents"][0]["version_iri"] = None
+            return report
+
+        self.submit(reader=reader)
+        reply = self.reply.read_text()
+        key = self.approve()
+        self.assertTrue(key)
+        site = self.site("other-headers")
+        for text in (reply, (site / "index.html").read_text(), (site / f"ontologies/{key}/index.html").read_text()):
+            self.assertIn("several ontology headers", text)
+            self.assertIn("may have used different headers", text)
+            self.assertIn("publisher can check", text)
+            self.assertIn("catalog maintainers", text)
+
     def test_disagreement_and_axiom_limit_in_different_files(self):
         for n, (index, field, code) in enumerate(((1, "undeclared_annotations", "axiom-guessed"),
                                                   (0, "unparsed", "axiom-unparsed")), 1):
@@ -1682,17 +1752,32 @@ class Jobs(TestCase):
             self.submit(2, LEAF, reader=reader)
         saved = self.data / "submissions/2.json"
         before = saved.read_bytes()
-        site = self.site("older")
+        with patch.dict(os.environ, GITHUB_REPOSITORY="example-org/collection"):
+            site = self.site("older")
         record = load(site / f"api/v1/ontologies/{key}.json")
         self.assertEqual(record["listed"]["stop"]["cause"], old[0])
         self.assertEqual(record["history"][0]["reading_sha256"], digest(record["listed"]))
         self.assertEqual(record["history"][0]["reason"], explain("axiom-guessed")["cause"])
-        self.assertNotIn(old[0], (site / f"ontologies/{key}/index.html").read_text())
+        listed = (site / f"ontologies/{key}/index.html").read_text()
+        self.assertNotIn(old[0], listed)
+        self.assertNotIn("needs a new check", listed)
+        waiting = Markup((site / "submissions/2/index.html").read_text())
+        self.assertIn("https://github.com/example-org/collection/issues/2", waiting.links)
+        self.assertNotIn("A curator can now review", waiting.text)
+        self.assertNotIn(old[0], waiting.text)
+        self.assertIn("1 annotation property", waiting.text)
+        self.assertIn("A curator needs a new check", waiting.text)
+        self.assertIn("six hours", waiting.text)
+        self.assertIn("close and reopen the same GitHub issue", waiting.text)
+        self.assertIn("maintainer can also run Intake", waiting.text)
         self.assertIsNone(self.approve(2, LEAF))
         self.assertIn("Start a new check", self.reply.read_text())
         self.assertEqual(saved.read_bytes(), before)
         with patch.dict(os.environ, GITHUB_EVENT_NAME="workflow_dispatch"):
             self.submit(2, LEAF, reader=reader)
+        updated = (self.site("newer") / "submissions/2/index.html").read_text()
+        self.assertIn("A curator can now review", updated)
+        self.assertNotIn("needs a new check", updated)
         self.assertTrue(self.approve(2, LEAF))
 
     def test_one_undeclared_annotation_in_an_import_follows_the_listed_reading(self):

@@ -228,6 +228,12 @@ def about():
             "recorded no version IRI. It may have skipped a header that declares one.",
             "In history, reason gives the current explanation of the stop code. The records do not store it. "
             "The digest event_sha256 covers all stored fields except itself.",
+            "In a reading, stop keeps the explanation recorded at the time of the check. An earlier reading with "
+            "code axiom-guessed or axiom-unparsed can also contain a disagreement between the readers. "
+            "Use document_indices to match each entry in owl.documents to its file in documents, counting from zero. "
+            "If document_indices is absent, the entries follow the file order. For files with an axiom count, "
+            "compare the ontology_iri, version_iri and imports that each reader reported for that file. "
+            "If the names differ, check other_headers. The readers may have chosen different headers in one file.",
             "A listing gives each of its readings as recorded, also one that no curator has reviewed yet. In history, "
             "reading_sha256 is the SHA-256 of that reading as JSON in UTF-8, with sorted keys, no spaces between "
             "its parts, and letters beyond ASCII written as they are.",

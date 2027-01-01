@@ -17,7 +17,7 @@ NOTICE = "Inclusion in the catalog does not imply NCOR endorsement or certificat
 COMPLETE = "Every file was retrieved and read. This says nothing about the ontology’s quality or consistency."
 RUN_ENDED = "The daily check ended before it asked for this file."
 ANNOTATION_LIMIT = explain("axiom-guessed")["cause"]
-ANNOTATION_REVIEW = "A curator can now review this submission with that limitation. It has not been listed."
+LIMITED_REVIEW = "A curator can now review this submission with that limitation. It has not been listed."
 OUTCOMES = {
     "complete": "Complete as read",
     "incomplete": "Incomplete as read",
@@ -136,6 +136,9 @@ def _outcome(reading):
         if reading.get("received") is False or (
                 "reading_sha256" not in reading and "documents" in reading and not _main_digest(reading)) or (
                 reading.get("code") == "status-not-200" and not reading.get("root_sha256")):
+            if code == "answer-not-read" and reading.get("documents"):
+                if (reading["documents"][0].get("detail") or {}).get("rule") == "no-answer":
+                    return "No file received"
             if code in ("body-cut", "too-large", "answer-not-read"):
                 return "No complete file confirmed"
             return "No file received"
@@ -356,9 +359,33 @@ def _unrequested_iri(reading):
     return f"The catalog did not request the ontology IRI. {reason} This is not an error in the ontology."
 
 
+def _disagreement_advice(reading, conflicts):
+    """Several headers may explain a disagreement only if they occur in a file in question."""
+    words = explain("reader-disagreement")
+    several = [i for i in conflicts if reading["documents"][i].get("other_headers")]
+    if not several:
+        words["cause"] += " The catalog’s readers may have resolved a relative name differently."
+        return words
+    if len(several) == 1:
+        which = f"Imported file {several[0]}" if several[0] else "The main file"
+        clue = f"{which} has several ontology headers."
+    else:
+        clue = f"{len(several)} of the files where the readers disagree have several ontology headers."
+    if any(not reading["documents"][i].get("ontology_iri") for i in several):
+        place = "that file" if len(several) == 1 else "at least one of those files"
+        clue += f" The header reader did not select a header in {place}."
+    else:
+        clue += " The readers may have used different headers."
+    return dict(words,
+                cause=f"{words['cause']} {clue}",
+                remedy="The catalog maintainers can compare how the readers handled the headers.",
+                actor="The publisher can check which identifiers and imports belong to each ontology.")
+
+
 def _separate_advice(reading, doc):
     """Keep the remedy and role, without promising another check at the IRI."""
-    stop = explain("reader-disagreement") if _disagreements(reading) else reading["stop"]
+    conflicts = _disagreements(reading)
+    stop = _disagreement_advice(reading, conflicts) if conflicts else reading["stop"]
     if stop["code"] == "axiom-guessed":
         stop = explain("axiom-guessed")
     code, status = stop["code"], doc.get("status")
@@ -414,8 +441,9 @@ def separate_result(row):
     else:
         if _limitation(alternate):
             result = "The separate check at the ontology IRI finished with a limitation."
-        elif _disagreements(alternate):
-            result = "The separate check at the ontology IRI found a problem. " + explain("reader-disagreement")["cause"]
+        elif conflicts := _disagreements(alternate):
+            result = ("The separate check at the ontology IRI found a problem. "
+                      + _disagreement_advice(alternate, conflicts)["cause"])
         elif _all_read(alternate):
             result = "The separate check at the ontology IRI read every file but found a problem."
         else:
@@ -514,13 +542,20 @@ def _limitation(reading):
 
 def _disagreements(reading):
     """A reported axiom limitation can hide a disagreement in the same reading."""
-    if (reading.get("stop") or {}).get("code") not in ("axiom-guessed", "axiom-unparsed", "reader-disagreement"):
+    code = (reading.get("stop") or {}).get("code")
+    if code not in ("axiom-guessed", "axiom-unparsed", "reader-disagreement"):
         return set()
     docs = reading["documents"]
     reports = (reading.get("owl") or {}).get("documents", [])
     indices = reading.get("document_indices", range(len(reports)))
+    conflicts = {i for i, report in zip(indices, reports, strict=True)
+                 if type(i) is int and 0 <= i < len(docs) and headers_disagree(report, docs[i])}
+    if conflicts or code != "reader-disagreement":
+        return conflicts
+    # An earlier check could stop solely because the readers chose different headers of the same file.
     return {i for i, report in zip(indices, reports, strict=True)
-            if type(i) is int and 0 <= i < len(docs) and headers_disagree(report, docs[i])}
+            if type(i) is int and 0 <= i < len(docs) and report.get("axioms") is not None
+            and report.get("ontology_iri") in (docs[i].get("other_headers") or ())}
 
 
 def _import_was_read(events, event, address):
@@ -600,9 +635,8 @@ def _stop_words(stop, row, reading, doc, limitation=False):
     if code == "reader-disagreement" or conflicts:
         if conflicts:
             where = disagreement_where(conflicts, all_read=_all_read(reading))
-        disagreement = explain("reader-disagreement")
-        cause = (disagreement["cause"] + " The catalog’s readers may have resolved a relative name differently. "
-                 "This reading cannot support a listing.")
+        disagreement = _disagreement_advice(reading, conflicts)
+        cause = disagreement["cause"] + " This reading cannot support a listing."
         remedy, actor = disagreement["remedy"], disagreement["actor"]
     if code == "too-large":
         # Keep the recorded cause, which distinguishes the file limit from the total limit.
@@ -619,6 +653,13 @@ def _stop_words(stop, row, reading, doc, limitation=False):
         where, cause = "The catalog made no request.", RUN_ENDED
     if code == "catalog-error":
         where = "This attempt gives no reliable result about the file."
+    if code == "answer-not-read" and (doc.get("detail") or {}).get("rule") == "no-answer":
+        remedy = "If this happens again, the catalog maintainers can check the connection with the publisher."
+        actor = ""
+    if (code == "host-not-found" and (doc.get("detail") or {}).get("reason") == "no-address"
+            and not imported and not doc.get("hops") and not row.get("key")):
+        remedy = "Check the spelling of the host name in the submitted address."
+        actor = "If the address is wrong, the submitter can send a new form with the correct address."
     if code == "web-page":
         cause = "The reader recognized HTML, the format used for web pages, in the response."
         if doc.get("media_type") == "application/octet-stream":
@@ -677,16 +718,16 @@ def _retry_advice(row):
     if _limitation(latest):
         return ""
     doc = _stopped_document(latest, latest["stop"])
-    wait = "Wait six hours after this check."
+    wait = "wait six hours after this check."
     if _paused(latest, doc):
-        wait = "Wait at least six hours and until the server’s pause is over."
+        wait = "wait at least six hours and until the server’s pause is over."
         if (latest["stop"]["code"] == "retry-later" and not doc.get("depth")
                 and not doc.get("hops") and doc.get("asked") == target(row["address"])):
             # No server was asked. Only the pause counts, and the catalog's own record of it can end earlier.
-            wait = ("Wait until the server’s pause is over. If you reopen the issue too early, "
+            wait = ("wait until the server’s pause is over. If you reopen the issue too early, "
                     "the catalog answers with the time of the next check.")
-    return (f"The catalog does not automatically retry unlisted submissions. {wait} "
-            "Then close and reopen the GitHub issue to check the same address again.")
+    return ("The catalog does not automatically retry unlisted submissions. "
+            f"To retry the same address, {wait} Whoever opened the GitHub issue can then close and reopen it.")
 
 
 def attempt_outcome(row):
@@ -770,7 +811,7 @@ def _property_names(report):
         yield name
 
 
-def _annotation_file(doc, index, *, issue, listed, page):
+def _limitation_file(doc, index, *, issue, listed, page):
     label = f"Imported file {index}" if index else "Main file"
     # Use the actual filename when a title is unavailable. Never infer a title from an IRI.
     answered = _without_query(doc.get("answered"))
@@ -794,25 +835,27 @@ def _annotation_file(doc, index, *, issue, listed, page):
     return " · ".join(filter(None, (heading, shown, address)))
 
 
-def _annotation_opening(row, *, issue=False, page=""):
-    """Explain a whole reading with an annotation limit, counting properties within each file."""
+def _limitation_opening(row, *, issue=False, page=""):
+    """Report unread statements and annotation limits separately, with counts for each file."""
     reading = row["latest"]
-    if (reading["stop"]["code"] != "axiom-guessed" or not _limitation(reading)
-            or _disagreements(reading)):
+    if not _limitation(reading) or _disagreements(reading):
         return ""
     docs = reading["documents"]
     reports = reading["owl"]["documents"]
     indices = reading.get("document_indices", range(len(reports)))
-    if any(report.get("unparsed") for report in reports):
-        return ""
     affected = [(i, report) for i, report in zip(indices, reports, strict=True)
-                if docs[i].get("syntax") != "OWL/XML"
-                and (report.get("undeclared_annotations") or report.get("guessed_annotations"))]
-    if not affected:
+                if docs[i].get("syntax") != "OWL/XML" and (
+                    report.get("unparsed") or report.get("undeclared_annotations") or report.get("guessed_annotations"))]
+    unread = any(report.get("unparsed") for _, report in affected)
+    if not affected or (reading["stop"]["code"] == "axiom-unparsed" and not unread):
         return ""
     listed = not issue and row.get("key") and reading == row.get("listed")
-    lead = {1: "The catalog read 1 file.", 2: "The catalog read both files."}.get(
-        len(docs), f"The catalog read all {len(docs)} files.")
+    verb = "loaded" if unread else "read"
+    scope = {1: "1 file", 2: "both files"}.get(len(docs), f"all {len(docs)} files")
+    lead = f"The catalog {verb} {scope}."
+    if unread:
+        # Even the short view should locate a file with unread statements.
+        affected.sort(key=lambda pair: not pair[1].get("unparsed"))
     if len(affected) > 1:
         lead += f" It found a limitation in {len(affected)} files. The counts apply to each file separately."
     parts = [lead]
@@ -820,7 +863,12 @@ def _annotation_opening(row, *, issue=False, page=""):
     limit = 3 if issue or page else len(affected)
     for i, report in affected[:limit]:
         doc = docs[i]
-        parts.append(_annotation_file(doc, i, issue=issue, listed=listed, page=page))
+        parts.append(_limitation_file(doc, i, issue=issue, listed=listed, page=page))
+        if count := report.get("unparsed"):
+            axioms = report["axioms"]
+            read = "1 axiom" if axioms == 1 else f"{axioms} axioms"
+            left = "1 RDF statement" if count == 1 else f"{count} RDF statements"
+            parts.append(f"The axiom reader counted {read} in this file and left {left} unread.")
         missing = report.get("undeclared_annotations") or 0
         guesses = report.get("guessed_annotations") or 0
         if guesses:
@@ -848,24 +896,50 @@ def _annotation_opening(row, *, issue=False, page=""):
     else:
         publisher, single = "The publisher of each affected file", False
     noun, pronoun = ("the property", "it") if single else ("the properties", "them")
-    parts.append("An annotation property records information such as a title or note.")
-    parts.append(f"{publisher} can check the reader’s interpretation. "
-                 f"If it is correct, the publisher can declare {noun} in that file "
-                 f"or import a file that declares {pronoun}.")
-    if not listed:
-        parts.append("The catalog page shows property names only for the listed reading.")
+    if unread:
+        parts.append("An RDF statement is a triple (subject, property, value). "
+                     "It can take several triples to express one axiom.")
+        if any(r.get("undeclared_annotations") or r.get("guessed_annotations") for _, r in affected):
+            parts.append("An annotation property records information such as a title or note. "
+                         "The counts do not tell us whether a missing declaration explains an unread statement.")
+        parts.append(f"{publisher} can check the statements and the declarations they depend on. "
+                     "The catalog maintainers can check how the reader interpreted the file.")
+        if not listed:
+            parts.append("The catalog page shows examples of unread statements only for the listed reading.")
+    else:
+        parts.append("An annotation property records information such as a title or note.")
+        parts.append(f"{publisher} can check the reader’s interpretation. "
+                     f"If it is correct, the publisher can declare {noun} in that file "
+                     f"or import a file that declares {pronoun}.")
+        if not listed:
+            parts.append("The catalog page shows property names only for the listed reading.")
     return "\n\n".join(parts) if issue else "".join(f"<p>{part}</p>" for part in parts)
+
+
+def _review_step(row, invitation):
+    """Approval checks the original reading. Compare only the public stop words, never the redacted file text."""
+    stop = row["latest"].get("stop") or {}
+    if not row.get("key") and stop.get("code") == "axiom-guessed":
+        current = explain("axiom-guessed")
+        if any(stop.get(field) != current[field] for field in ("cause", "remedy", "actor")):
+            return ("The catalog has changed how it explains this limitation. A curator needs a new check "
+                    "before listing this submission. Once six hours have passed since the check shown here, "
+                    "close and reopen the same GitHub issue. A maintainer can also run Intake by hand "
+                    "with the issue number.")
+    return invitation
 
 
 def issue_stop(row, *, notice=""):
     """Give the same advice on GitHub, without quoting titles or examples from the files."""
     reading = row["latest"]
     stop = reading["stop"]
-    if opening := _annotation_opening(row, issue=True):
-        return "\n\n".join(filter(None, (_submission_context(row), opening, notice or ANNOTATION_REVIEW)))
+    if opening := _limitation_opening(row, issue=True):
+        return "\n\n".join(filter(None, (_submission_context(row), opening,
+                                           notice or _review_step(row, LIMITED_REVIEW))))
     where, cause, prior, remedy, actor = _stop_words(stop, row, reading, _stopped_document(reading, stop))
     previous = "This address returned a file at an earlier check." if prior else ""
-    followup = (notice or "A curator can now review the reading.") if _limitation(reading) else _retry_advice(row)
+    followup = (notice or _review_step(row, "A curator can now review the reading.")
+                if _limitation(reading) else _retry_advice(row))
     return " ".join(filter(None, (_submission_context(row), where, cause, previous, remedy, actor, followup)))
 
 
@@ -945,10 +1019,7 @@ def _stop_summary(row, other=None):
     latest = row["latest"]
     text = _stop_text(latest["stop"], row=row, reading=latest, limitation=_limitation(latest))
     if other and not row.get("key"):
-        label = "withdrawn listing" if _withdrawn(other) else "listing"
-        key = _key(other)
-        return (text + f'<p>This address already has a {label}. '
-                f'<a href="../../ontologies/{key}/index.html">Open {key} for its checks</a>.</p>')
+        return text
     stopped = _stopped_document(latest, latest["stop"])
     missing_import = stopped.get("depth") and not stopped.get("sha256")
     if not row.get("key"):
@@ -989,23 +1060,28 @@ def _latest(row, other=None, *, notice=""):
         parts.append(_explanation(latest, row))
         parts.append(f"<p>{_date(latest)}</p>")
         stop = latest.get("stop")
-        opening = _annotation_opening(row) if stop else ""
+        opening = _limitation_opening(row) if stop else ""
         if opening:
             parts.append(opening)
         elif stop:
             parts.extend([_affected_files(latest), _stop_summary(row, other)])
+        if other and not row.get("key"):
+            label = "withdrawn listing" if _withdrawn(other) else "listing"
+            key = _key(other)
+            parts.append(f'<p>The submitted address already has a {label}. '
+                         f'<a href="../../ontologies/{key}/index.html">Open {key} for its checks</a>.</p>')
         note = _header_note(latest)
-        if note and latest.get("documents"):
+        if note and latest.get("documents") and not (latest.get("other_headers") and 0 in _disagreements(latest)):
             parts.append(f"<p>{note}</p>")
         if latest["outcome"] == "header-only":
             parts.append(
                 "<p>Only the headers have been read. The catalog still needs to check the axioms. "
                 "This reading cannot be listed yet.</p>"
             )
-        elif not notice and not row.get("key") and not row.get("duplicate_of") and (
+        elif not notice and not other and not row.get("key") and not row.get("duplicate_of") and (
                 (not stop and latest["outcome"] == "complete") or _limitation(latest)):
-            invitation = ANNOTATION_REVIEW if opening else "A curator can now review this submission for listing."
-            parts.append(f"<p>{invitation}</p>")
+            invitation = LIMITED_REVIEW if opening else "A curator can now review this submission for listing."
+            parts.append(f"<p>{_review_step(row, invitation)}</p>")
     else:
         parts.append("<p>The catalog has no result for this address yet.</p>")
     if row.get("key"):
@@ -1480,6 +1556,8 @@ def _detail(row, is_listing, other=None, records=None, assigned=None):
         link = f'<a href="../../submissions/{number}/index.html">Submission #{number}</a>'
     elif key:
         link = f'<a href="../../ontologies/{key}/index.html">Open {entry.lower()} {key}</a>'
+    elif not row.get("simulated") and (project := repository()) and _project_url(project):
+        link = f'<a href="{escape(project)}/issues/{number}">Open GitHub issue #{number}</a>'
     readings = []
     if key:
         readings.extend([("Listed reading", row.get("listed")), ("Last successful reading", row.get("last_successful"))])
@@ -1533,7 +1611,7 @@ def _detail(row, is_listing, other=None, records=None, assigned=None):
             opened = " open" if name == "Latest attempt" else ""
             summary = f'{name} · {_outcome(reading)} · {_date(reading)}'
             listed = bool(key and reading == row.get("listed"))
-            link_files = opened and (reading.get("stop") or {}).get("code") == "axiom-guessed"
+            link_files = opened and _limitation(reading)
             evidence = _evidence(reading, listed, row=row, show_title=bool(key),
                                  simulated=row.get("simulated"), anchor=_anchor(name) if link_files else "")
             body += f'<details{opened}><summary id="{_anchor(name)}">{summary}</summary>{evidence}</details>'
@@ -1568,7 +1646,7 @@ def _entries(rows):
             status = f'<p>Latest attempt · {_outcome(latest)} · {_date(latest)}</p>'
         status += _explanation(latest, row)
         if not _withdrawn(row):
-            if (latest or {}).get("stop") and (opening := _annotation_opening(row, page=f"ontologies/{key}/index.html")):
+            if (latest or {}).get("stop") and (opening := _limitation_opening(row, page=f"ontologies/{key}/index.html")):
                 status += opening
             elif (latest or {}).get("stop"):
                 address = _affected_files(latest, f"ontologies/{key}/index.html#evidence")

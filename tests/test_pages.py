@@ -592,13 +592,86 @@ class PageTests(unittest.TestCase):
         check = evidence.combine(headers, report)
         text = Markup(pages.submission(dict(row(), latest=check))).text
         self.assertIn("Imported file 1 · " + LEAF, text.split("Evidence as read", 1)[0])
-        self.assertIn("The check read every file and found this in an imported file.", text)
+        self.assertIn("counted 1 axiom in this file and left 2 RDF statements unread", text)
+        self.assertIn("The publisher of imported file 1", text)
+        self.assertNotIn("a missing declaration explains", text)
         self.assertIn("0 properties, as read", text)
         self.assertNotIn("propertys", text)
         for value in ("RDFLib version 7.6.0", "Distribution ROBOT", "Release 1.9.10",
                       "Request started " + check["documents"][0]["started"],
                       "Request finished " + check["documents"][0]["finished"]):
             self.assertIn(value, text)
+
+    def test_unread_statement_and_property_are_counted_separately_before_the_evidence(self):
+        from ontology_catalog import register
+        from ontology_catalog.stops import explain
+        check = reading(1, None, "incomplete")
+        check.update(imports=[], stop=explain("axiom-unparsed"))
+        check["owl"] = matching_report(check)
+        check["owl"]["documents"][0].update(axioms=32, unparsed=1, undeclared_annotations=1,
+                                           unparsed_examples=["urn:test:unread"],
+                                           undeclared_examples=["<urn:test:property>"])
+        item = register.pending(12, check["documents"][0]["asked"], check)
+        page = Markup(pages.submission(item))
+        anchor = "evidence-latest-attempt-file-0"
+        self.assertIn("#" + anchor, page.links)
+        self.assertEqual(page.ids.count(anchor), 1)
+        for text in (page.text.split("Evidence as read")[0], pages.issue_stop(item)):
+            self.assertIn("Main file", text)
+            self.assertIn("32 axioms in this file and left 1 RDF statement unread", text)
+            self.assertIn("1 annotation property", text)
+            self.assertIn("several triples", text)
+            self.assertIn("publisher of the main file", text)
+            self.assertIn("catalog maintainers", text)
+            self.assertIn("only for the listed reading", text)
+            self.assertIn("A curator can now review", text)
+            self.assertNotIn("urn:test:", text)
+        self.assertNotIn("urn:test:", page.text)
+        listed = dict(row(), listed=check, latest=check, last_successful=check)
+        self.assertIn("urn:test:unread", pages.listing(listed))
+        self.assertIn("ontologies/oc-qw234567/index.html#" + anchor, Markup(pages.home([listed])).links)
+        self.assertNotIn("urn:test:", pages.issue_stop(listed))
+
+    def test_missing_response_and_unknown_host_have_distinct_next_steps(self):
+        from ontology_catalog import register
+        from ontology_catalog.stops import explain
+        for code, detail in (("answer-not-read", {"rule": "no-answer"}),
+                             ("answer-not-read", {"rule": "cut-head"}),
+                             ("host-not-found", {"reason": "no-address"})):
+            address = "https://example.org/file"
+            stop = explain(code, detail=detail)
+            doc = dict(asked=address, answered=None, status=None, depth=0, hops=[], sha256=None,
+                       detail=detail, stop=stop)
+            check = dict(reading(1, None, "refused"), documents=[doc], syntax=None, stop=stop,
+                         imports=[], ontology_iri=None, fingerprint=None)
+            item = register.pending(12, address, check)
+            page = Markup(pages.submission(item)).text
+            outcome = "No complete file confirmed" if detail.get("rule") == "cut-head" else "No file received"
+            self.assertIn("Latest attempt · " + outcome, page)
+            for text in (pages.issue_stop(item), page):
+                self.assertIn("To retry the same address, wait six hours", text)
+                self.assertIn("close and reopen", text)
+                if code == "host-not-found":
+                    self.assertIn("If the address is wrong", text)
+                    self.assertIn("new form", text)
+                elif detail["rule"] == "no-answer":
+                    self.assertIn("before the catalog received an HTTP response", text)
+                    self.assertIn("maintainers can check the connection", text)
+                    self.assertNotIn("new form", text)
+
+    def test_recorded_disagreement_over_another_header_keeps_its_explanation(self):
+        from ontology_catalog.stops import explain
+        check = reading(1, None, "incomplete")
+        check.update(other_headers=["urn:test:also"], stop=explain("reader-disagreement"))
+        check["documents"][0]["other_headers"] = check["other_headers"]
+        check["owl"] = matching_report(check)
+        check["owl"]["documents"][0]["ontology_iri"] = "urn:test:also"
+        item = dict(row(), latest=check, listed=None, last_successful=None, key=None)
+        with patch.object(pages, "headers_disagree", return_value=False):
+            for text in (pages.issue_stop(item), Markup(pages.submission(item)).text):
+                self.assertIn("The main file has several ontology headers", text)
+                self.assertNotIn("relative name", text)
+                self.assertNotIn("A curator can now review", text)
 
     def test_old_stop_locates_the_disagreement_instead_of_the_axiom_limit(self):
         from ontology_catalog import evidence, reading as reader
@@ -693,6 +766,28 @@ class PageTests(unittest.TestCase):
         issue = pages.issue_stop(dict(item, key=None, listed=None), notice="Check the earlier entry.")
         self.assertIn("Check the earlier entry.", issue)
         self.assertNotIn("A curator can now review", issue)
+
+    def test_waiting_issue_only_links_to_a_known_project(self):
+        from ontology_catalog.stops import explain
+        item = dict(row(), listed=None, last_successful=None, key=None)
+        check = item["latest"]
+        check.update(outcome="incomplete", owl=matching_report(check),
+                     stop=dict(explain("axiom-guessed"), remedy="Previous advice."))
+        check["owl"]["documents"][0].update(undeclared_annotations=1)
+        self.assertIn("needs a new check", pages.issue_stop(item))
+        self.assertNotIn("needs a new check", pages.issue_stop(item, notice="Check the earlier entry."))
+        owned = Markup(pages.submission(item, other=dict(row(), number=1)))
+        self.assertIn("The submitted address already has a listing", owned.text)
+        self.assertIn("../../ontologies/oc-qw234567/index.html", owned.links)
+        self.assertNotIn("close and reopen", owned.text)
+        self.assertNotIn("A curator can now review", owned.text)
+        for project in ("", "example-org/..", "example-org/catalog/other", "example-org/catalog"):
+            with self.subTest(project=project), patch.dict(os.environ, GITHUB_REPOSITORY=project):
+                page = Markup(pages.submission(item))
+                links = [link for link in page.links if "/issues/" in link]
+                self.assertEqual(links, ["https://github.com/example-org/catalog/issues/12"]
+                                 if project == "example-org/catalog" else [])
+                self.assertNotIn("/issues/12", pages.submission(dict(item, simulated=True)))
 
     def test_owl_xml_does_not_treat_a_missing_declaration_as_a_guess(self):
         item = row()

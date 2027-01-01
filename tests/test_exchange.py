@@ -183,6 +183,10 @@ class ExchangeTests(unittest.TestCase):
         self.assertIn("recorded no version IRI", limits)
         self.assertIn("skipped a header that declares one", limits)
         self.assertIn("reason gives the current explanation", limits)
+        self.assertIn("stop keeps the explanation recorded at the time of the check", limits)
+        self.assertIn("axiom-guessed or axiom-unparsed can also contain a disagreement", limits)
+        self.assertIn("document_indices to match each entry in owl.documents", limits)
+        self.assertIn("ontology_iri, version_iri and imports", limits)
         self.assertIn("event_sha256 covers all stored fields except itself", limits)
         self.assertIn("The records do not store it", limits)
 
