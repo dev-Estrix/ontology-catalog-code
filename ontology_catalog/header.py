@@ -64,6 +64,9 @@ def _resolve(base: str, value: str) -> str:
     # A base's fragment is never inherited, even for an empty reference.
     if re.match(r"^[a-zA-Z][a-zA-Z0-9+.-]*://", base):
         return resolve_web(base.partition("#")[0], value)
+    if value.startswith("#"):
+        # Python's urljoin leaves the base out if its scheme is one such as 'urn:'.
+        return base.partition("#")[0] + value
     result = urljoin(base.partition("#")[0], value)
     if value.endswith("#") and not result.endswith("#"):
         result += "#"
@@ -136,7 +139,10 @@ class _XmlReader(RDFXMLHandler):
         super().startElementNS(name, qname, attrs)
 
     def absolutize(self, uri):
-        return self.store.local.note(uri, self.current.base, super().absolutize(uri))
+        base, name = self.current.base, super().absolutize(uri)
+        if uri.startswith("#") and "//" not in base:
+            name = URIRef(_resolve(base, uri))
+        return self.store.local.note(uri, base, name)
 
 
 def _result(syntax, ontology=None, version=None, imports=(), others=(), titles=(), *, local=False):

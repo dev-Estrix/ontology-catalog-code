@@ -50,10 +50,12 @@ public final class ReadAxioms {
         @Override public boolean isIgnoredImport(IRI iri) { return true; }
     };
 
+    // No parser may ask for an address. If one does, that is a fault of this program. An Error ends the process without
+    // a report, and the caller takes that for a fault of the service, while an exception counts as a stop of the file.
     private static OWLOntologyManager manager() {
         OWLOntologyManager manager = OWLManager.createOWLOntologyManager();
         manager.setOntologyLoaderConfiguration(LOCAL);
-        manager.setIRIMappers(Set.of(iri -> { throw new IllegalStateException(); }));
+        manager.setIRIMappers(Set.of(iri -> { throw new AssertionError(); }));
         return manager;
     }
 
@@ -65,7 +67,7 @@ public final class ReadAxioms {
         SuppliedManager() {
             super(OWLManager.getOWLDataFactory(), new java.util.concurrent.locks.ReentrantReadWriteLock());
             OWLManager.createOWLOntologyManager().getOntologyFactories().forEach(getOntologyFactories()::add);
-            setIRIMappers(Set.of(iri -> { throw new IllegalStateException(); }));
+            setIRIMappers(Set.of(iri -> { throw new AssertionError(); }));
             setOntologyLoaderConfiguration(new OWLOntologyLoaderConfiguration() {
                 @Override public boolean isIgnoredImport(IRI iri) {
                     OWLOntology dependency = copies.get(request(iri.toString()));
@@ -126,8 +128,25 @@ public final class ReadAxioms {
         return out + query + fragment;
     }
 
-    /** OWL API's Turtle reader, except for relative names. It puts each one behind the last slash of the base,
-     * so that '<>' at https://example.org/onto names https://example.org/ and '<#a>' loses 'onto' as well. */
+    private static final Pattern LONG_ESCAPE = Pattern.compile("\\\\U([0-9A-Fa-f]{8})");
+    private static final Pattern ESCAPED_SIGN = Pattern.compile("\\\\([-_~.!$&'()*+,;=/?#@%])");
+
+    /** Write out the escapes that OWL API's lexer leaves in a name, and complete a name in angle brackets. */
+    private static String written(String base, String token) {
+        try {
+            return token.startsWith("<")
+                ? resolve(base, LONG_ESCAPE.matcher(token.substring(1, token.length() - 1)).replaceAll(
+                    sign -> Matcher.quoteReplacement(Character.toString(Integer.parseInt(sign.group(1), 16)))))
+                : ESCAPED_SIGN.matcher(token).replaceAll("$1");
+        } catch (RuntimeException e) {
+            // A mistake in this program must not pass for one in the file.
+            throw new AssertionError(e);
+        }
+    }
+
+    /** OWL API's Turtle reader, except for names. It puts a relative one behind the last slash of the base,
+     * so that '<>' at https://example.org/onto names https://example.org/ and '<#a>' loses 'onto' as well.
+     * And it keeps the backslash of ':a\\.b' and the eight digits of a long escape as parts of the name. */
     private static final class Turtle extends TurtleOntologyParser {
         private static final long serialVersionUID = 1L;
 
@@ -137,7 +156,7 @@ public final class ReadAxioms {
             String[] base = {address.toString()};
             var consumer = new OWLRDFConsumerAdapter(ontology, settings) {
                 @Override public void handleBaseDirective(IRI name) {
-                    base[0] = resolve(base[0], name.toString());
+                    base[0] = written(base[0], "<" + name + ">");
                 }
             };
             var format = new TurtleDocumentFormat();
@@ -146,9 +165,11 @@ public final class ReadAxioms {
             try (Reader text = source.getReader()) {
                 new TurtleParser(text, consumer, address) {
                     @Override public IRI getIRI(String token) {
-                        return token.startsWith("<")
-                            ? IRI.create(resolve(base[0], token.substring(1, token.length() - 1)))
-                            : super.getIRI(token);
+                        return token.startsWith("<") ? IRI.create(written(base[0], token)) : super.getIRI(token);
+                    }
+
+                    @Override protected IRI getIRIFromQName(String token) throws ParseException {
+                        return super.getIRIFromQName(written(base[0], token));
                     }
                 }.parseDocument();
             } catch (ParseException | IOException e) {
@@ -156,12 +177,6 @@ public final class ReadAxioms {
             }
             return format;
         }
-    }
-
-    /** A parser refused a file, or it tripped over the file instead of naming the mistake in it. */
-    private static final class Crash extends RuntimeException {
-        private static final long serialVersionUID = 1L;
-        Crash(Throwable cause) { super(cause); }
     }
 
     private static final class XmlLimit extends SAXException {
@@ -385,7 +400,8 @@ public final class ReadAxioms {
         try {
             format = parser.parse(source, ontology, manager.getOntologyLoaderConfiguration());
         } catch (RuntimeException e) {
-            throw new Crash(e);
+            // OWL API can trip over a file, or over two files together, instead of naming the mistake in it.
+            throw new OWLParserException(e);
         }
         manager.setOntologyFormat(ontology, format);
         return new Parsed(ontology, report(ontology, format, file));
@@ -423,8 +439,7 @@ public final class ReadAxioms {
                 if (i == 0) rootAlone = true;
             } catch (ExternalXml | XmlLimit e) {
                 throw e;
-            } catch (SAXException | Crash e) {
-                // The file was read by itself. So something in the file stopped the parser.
+            } catch (OWLParserException | SAXException e) {
                 failed = true;
             }
         }

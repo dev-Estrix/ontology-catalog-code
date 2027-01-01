@@ -330,6 +330,18 @@ class HeaderTests(TestCase):
         # No record names the imports of that header with their queries.
         self.assertEqual(self.read(two.replace("versionIRI", "imports"))["ontology_iri"], BASE)
 
+    def test_fragment_completes_a_base_that_is_no_web_address(self):
+        turtle = "@base <urn:example:onto#old> . <> a o:Ontology ; o:versionIRI <#v1> ; o:imports <#a> ."
+        rdf = (f'<r:RDF xmlns:r="{RDF}" xmlns:o="{OWL}" xml:base="urn:example:onto#old"><o:Ontology r:about="">'
+               '<o:versionIRI r:resource="#v1"/><o:imports r:resource="#a"/></o:Ontology></r:RDF>')
+        owl = (f'<Ontology xmlns="{OWL}" xml:base="urn:example:onto#old" ontologyIRI="" versionIRI="#v1">'
+               "<Import>#a</Import></Ontology>")
+        for body in (PREFIX + turtle, rdf, owl):
+            with self.subTest(body=body[:9]):
+                row = self.read(body)
+                self.assertEqual((row["ontology_iri"], row["version_iri"]), ("urn:example:onto", "urn:example:onto#v1"))
+                self.assertEqual(row["imports"], ["urn:example:onto#a"])
+
     def test_names_of_a_header_not_chosen_are_held_to_the_same_rules(self):
         """The axiom reader reports the imports of every header, and it can choose another one."""
         local, drive = "/" + "Users/a/x.owl", "C:/" + "Users/a/x.owl"

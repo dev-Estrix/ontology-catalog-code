@@ -6,6 +6,7 @@ from tempfile import TemporaryDirectory
 from unittest import SkipTest, TestCase
 
 from ontology_catalog import axioms, evidence, header, reading
+from ontology_catalog.fetch import shown
 from tests.practice import LEAF, ORIGIN, ROOT, Practice, turtle
 
 
@@ -36,6 +37,16 @@ def _uses(address, source):
 """.encode()
 
 
+class Discreet(Practice):
+    """Leave a query out of the record, as the real transport does, and hand on the full address for the readers."""
+
+    def fetch(self, address, **options):
+        response, clean = super().fetch(address, **options), shown(address)
+        omitted = {"address": clean, "query_omitted": clean != address}
+        return dict(response, asked=clean, answered=clean, base=address, query_omitted=clean != address,
+                    hops=[dict(hop, **omitted) for hop in response["hops"]])
+
+
 class LiveReader(TestCase):
     @classmethod
     def setUpClass(cls):
@@ -45,7 +56,7 @@ class LiveReader(TestCase):
 
     def inspect(self, files):
         """Require exact request order and pass the same files to both readers."""
-        transport = Practice()
+        transport = Discreet()
         transport.routes = {url: (200, body) for url, body in files.items()}
         with TemporaryDirectory() as temporary:
             folder = Path(temporary)
@@ -141,23 +152,66 @@ class LiveReader(TestCase):
                 self.assertEqual(result["ontology_iri"], ROOT)
                 self.assertEqual(result["owl"]["documents"][0]["undeclared_annotations"], 0)
 
+    def used(self, base, names):
+        """Use some names as properties that nobody declares. Return them as the axiom reader completes them."""
+        uses = "".join(f' ; <{name}> "Green"' for name in names)
+        text = (f"@prefix owl: <{_OWL}> .\n<{ROOT}> a owl:Ontology .\n@base <{base}> .\n"
+                f"<{ROOT}#Tree> a owl:Class{uses} .\n")
+        return self.inspect({ROOT: text.encode()})["owl"]["documents"][0]["undeclared_examples"]
+
+    def test_examples_of_the_standard_for_relative_names(self):
+        """RFC 3986, section 5.4, but for the names with a query, which no report shows."""
+        for examples in ({
+            "g": "http://a/b/c/g", "./g": "http://a/b/c/g", "g/": "http://a/b/c/g/", "/g": "http://a/g",
+            "//g": "http://g", "g#s": "http://a/b/c/g#s", ";x": "http://a/b/c/;x", "g;x": "http://a/b/c/g;x",
+            ".": "http://a/b/c/",
+            "..": "http://a/b/", "../g": "http://a/b/g", "../..": "http://a/", "../../g": "http://a/g",
+        }, {
+            "../../../../g": "http://a/g", "/./h": "http://a/h", "/../i": "http://a/i", "g.": "http://a/b/c/g.",
+            ".g": "http://a/b/c/.g", "g..": "http://a/b/c/g..", "..g": "http://a/b/c/..g", "./../g": "http://a/b/g",
+            "./g/.": "http://a/b/c/g/", "g/./h": "http://a/b/c/g/h", "g/../h": "http://a/b/c/h",
+            "g;x=1/./y": "http://a/b/c/g;x=1/y", "g;x=1/../y": "http://a/b/c/y", "g#s/../x": "http://a/b/c/g#s/../x",
+        }):
+            expected = sorted({f"<{iri}>" for iri in examples.values()})
+            self.assertEqual(self.used("http://a/b/c/d;p?q", examples), expected)
+
     def test_both_readers_complete_a_relative_name_alike(self):
         names = ["#a", "part", "./part/x", "../part", "../../up", "/root", "//files.example.org/part", "part/../other",
                  "a/b#c", "part/.", "..", "p%41rt", "a//b"]
         for base in (ROOT, ORIGIN + "/a/b/onto", ORIGIN + "/c/", "https://base.example.org", ORIGIN + "/d#e"):
             with self.subTest(base=base):
-                uses = "".join(f' ; <{name}> "Green"' for name in names)
-                text = (f"@prefix owl: <{_OWL}> .\n<{ROOT}> a owl:Ontology .\n@base <{base}> .\n"
-                        f"<{ROOT}#Tree> a owl:Class{uses} .\n")
-                row = self.inspect({ROOT: text.encode()})["owl"]["documents"][0]
                 expected = {f"<{header._resolve(base, name)}>" for name in names}
-                self.assertEqual(row["undeclared_examples"], sorted(expected))
+                self.assertEqual(self.used(base, names), sorted(expected))
+
+    def test_base_that_is_no_web_address(self):
+        text = (f"@prefix owl: <{_OWL}> .\n@base <urn:example:onto#old> .\n"
+                "<> a owl:Ontology ; owl:versionIRI <#v1> .\n<#Tree> a owl:Class .\n")
+        result = self.complete({ROOT: text.encode()}, [(1, 0)], 1)
+        self.assertEqual(result["ontology_iri"], "urn:example:onto")
+        self.assertEqual(result["version_iri"], "urn:example:onto#v1")
+
+    def test_escapes_in_a_name_are_written_out(self):
+        for name, iri in ((r"<#a\U0001F333>", ROOT + "#a\U0001F333"), (r"<#b\u00e4r>", ROOT + "#b\u00e4r"),
+                          (r"<#a\U00000024b>", ROOT + "#a$b"), (r":v1\.2\-a", ROOT + "#v1.2-a"),
+                          (r":a\'b\,c", ROOT + "#a'b,c")):
+            with self.subTest(name=name):
+                text = f"@prefix owl: <{_OWL}> .\n@prefix : <#> .\n{name} a owl:Ontology .\n:Tree a owl:Class .\n"
+                self.assertEqual(self.complete({ROOT: text.encode()}, [(1, 0)], 1)["ontology_iri"], iri)
+
+    def test_relative_import_keeps_its_query(self):
+        """Without it the second pass would not find the file that the catalog supplied for this import."""
+        name = LEAF.rpartition("/")[2] + "?part=1"
+        text = f"@prefix owl: <{_OWL}> .\n<> a owl:Ontology ; owl:imports <{name}> .\n<#Tree> a owl:Class .\n"
+        leaf = f"<{LEAF}> a <{_OWL}Ontology> .\n<#Leaf> a <{_OWL}Class> .\n"
+        result = self.complete({ROOT: text.encode(), f"{LEAF}?part=1": leaf.encode()}, [(1, 0), (1, 0)], 2)
+        self.assertEqual(result["imports"], [LEAF])
 
     def test_crash_of_a_parser_is_a_stop_of_the_file(self):
         """OWL API answers some mistakes with an exception of its own code. They are no fault of the catalog."""
         misspelt = f'<subClassOf><Class IRI="{ROOT}#Sapling"/><Class IRI="{ROOT}#Tree"/></subClassOf>'
+        broken = f'<Ontology xmlns="{_OWL}" ontologyIRI="{{}}">{misspelt}{misspelt}</Ontology>'
         for label, body in (
-            ("misspelt elements", f'<Ontology xmlns="{_OWL}" ontologyIRI="{ROOT}">{misspelt}{misspelt}</Ontology>'),
+            ("misspelt elements", broken.format(ROOT)),
             ("an annotated axiom without a target", f"""@prefix owl: <{_OWL}> . @prefix rdfs: <{_RDFS}> .
 <{ROOT}> a owl:Ontology . <{ROOT}#Tree> a owl:Class .
 [] a owl:Axiom ; owl:annotatedSource <{ROOT}#Tree> ; owl:annotatedProperty rdfs:subClassOf ; rdfs:comment "A" ."""),
@@ -165,6 +219,27 @@ class LiveReader(TestCase):
             with self.subTest(label=label):
                 result = self.inspect({ROOT: body.encode()})
                 self.assertEqual((result["outcome"], result["stop"]["code"]), ("refused", "axiom-parse"))
+        # A main file that stops the parser does not hide what its import holds.
+        main = broken.format(ROOT).replace("<subClassOf>", f"<Import>{LEAF}</Import><subClassOf>", 1)
+        result = self.inspect({ROOT: main.encode(), LEAF: turtle(LEAF)})
+        self.assertEqual(result["stop"]["code"], "axiom-parse")
+        self.assertEqual([row["axioms"] for row in result["owl"]["documents"]], [None, 1])
+        # Here the main file is sound, and its own axioms stay on record.
+        alone = {LEAF: broken.format(LEAF)}
+        # Each of these two can be read by itself. Together they make OWL API trip over a label of two blank nodes.
+        together = {LEAF: f"_:b a <{_OWL}TransitiveProperty> ."}
+        for label, leaf, more in (
+            ("the imported file", alone, ""),
+            ("both files together", together,
+             f"_:b <{_OWL}someValuesFrom> <{ROOT}#Leaf> . <{ROOT}#Tree> <{_OWL}complementOf> _:b ."),
+        ):
+            with self.subTest(label=label):
+                text = turtle(ROOT, [LEAF]) + more.encode()
+                result = self.inspect({ROOT: text, LEAF: leaf[LEAF].encode()})
+                self.assertEqual((result["outcome"], result["stop"]["code"]), ("incomplete", "axiom-parse"))
+                self.assertTrue(result["owl"]["root_alone"])
+                self.assertFalse(result["owl"]["with_imports"])
+                self.assertGreater(result["owl"]["documents"][0]["axioms"], 0)
 
     def test_utf8_ontology_and_version(self):
         name, version = ORIGIN + "/Bäume", ORIGIN + "/été"
