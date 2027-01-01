@@ -165,13 +165,76 @@ class DecisionTests(TestCase):
         self.assertEqual(row["listed"], next_check)
         self.assertEqual(len(row["history"]), 2)
 
+    def test_a_reading_that_is_not_accepted_any_more_says_how_to_get_a_new_one(self):
+        stamp = self.submit()
+        for event, words, absent in (
+            (1, ("Start a new check, then set the label again.", "close and reopen this issue at least six hours after",
+                 "start the Intake workflow"), "daily check"),
+            (3, ("The next daily check brings a new one. Set the label again after it.",), "reopen"),
+        ):
+            with self.subTest(event=event), patch.object(register, "validate", side_effect=ValueError):
+                self.assertIsNone(self.decide(stamp, event))
+                text = self.comment.read_text()
+                for part in ("does not accept the latest recorded reading. No listing changed.", *words):
+                    self.assertIn(part, text)
+                self.assertNotIn(absent, text)
+            # The first time the submission waits for a listing. The second time it has one.
+            self.assertTrue(self.decide(stamp, event + 1))
+
+    def test_file_with_two_headers_is_listed_and_checked(self):
+        """The axiom reader names the other header. What an earlier rule recorded as a disagreement stays one."""
+        def check(day, rule=evidence.headers_disagree):
+            source = Practice()
+            source.routes[ROOT] = 200, b"<urn:test:second> a <http://www.w3.org/2002/07/owl#Ontology> .\n" + turtle(ROOT)
+            headers = reading.inspect(ROOT, source)
+            self.assertEqual(headers["documents"][0]["other_headers"], ["urn:test:second"])
+            report = answer(headers["documents"])
+            report["documents"][0]["ontology_iri"] = "urn:test:second"
+            headers["checked_at"] = stamp = f"2020-01-{day:02}T00:00:00Z"
+            headers["documents"][0].update(started=stamp, finished=stamp)
+            with patch.object(evidence, "headers_disagree", rule):
+                return evidence.validate(evidence.combine(headers, report), ROOT)
+
+        def strict(row, doc):
+            return row["ontology_iri"] != doc["ontology_iri"]
+
+        def submit(result):
+            row = dict(register.pending(1, ROOT, result), recorded_at=result["checked_at"])
+            save(self.data / "submissions/1.json", row)
+            return result["checked_at"]
+
+        def record(result, rule=evidence.headers_disagree):
+            with patch.object(evidence, "headers_disagree", rule):
+                register.recheck(self.data, register.active(self.records, self.data)[key], result, result["checked_at"])
+            return register.active(self.records, self.data)[key]
+
+        old = check(2, strict)
+        self.assertEqual(old["stop"]["code"], "reader-disagreement")
+        self.assertIsNone(self.decide(submit(old), 1))
+        self.assertIn("does not support listing", self.comment.read_text())
+        first = check(3)
+        self.assertEqual((first["outcome"], first["stop"]), ("complete", None))
+        key = self.decide(submit(first), 2)
+        self.assertTrue(key)
+        later = check(4)
+        row = record(later)
+        self.assertEqual((row["last_successful"], row["change"]), (later, "unchanged"))
+        # A line that an earlier rule wrote keeps its word, and the listing goes on from it.
+        row = record(check(5, strict), strict)
+        self.assertEqual(row["last_successful"], later)
+        self.assertIsNone(self.decide(row["latest"]["checked_at"], 3))
+        self.assertIn("does not support listing", self.comment.read_text())
+        row = record(check(6))
+        self.assertEqual([event["read"] for event in row["history"]], [True, True, False, True])
+        self.assertEqual(row["last_successful"], row["latest"])
+
     def test_an_address_of_another_listing_is_named_with_that_listing(self):
         stamp = self.submit()
         key = self.decide(stamp, 1)
         other = ROOT + "/"
         self.submit(2, other, LEAF)
         self.assertIsNone(self.decide(stamp, 2, 2, other))
-        self.assertIn(f"The address is that of the listing at #1 ({key}), which has another identity.",
+        self.assertIn(f"The address is that of the listing at #1 ({key}), but the two files do not declare the same",
                       self.comment.read_text())
 
     def test_competing_listing_wins_before_retry(self):

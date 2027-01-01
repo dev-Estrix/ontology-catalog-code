@@ -71,6 +71,29 @@ class EarlierAddress(TestCase):
         self.assertIsNone(self.listed(own=False))
         self.assertIn("does not agree with an earlier entry of the catalog: ‘trees’", self.reply.read_text())
 
+    def test_key_follows_the_header_that_the_catalog_chose(self):
+        """A file can declare the name of another entry too, and the axiom reader can take that one."""
+        trees, another = self.entries(("trees", ROOT, ROOT, None), ("another", NAME, NAME, None))
+
+        def reader(folder, documents):
+            report = simulated_reader(folder, documents)
+            self.assertEqual(documents[0]["other_headers"], [NAME])
+            report["documents"][0]["ontology_iri"] = NAME
+            return report
+
+        for n, address, entry in ((1, ROOT, trees), (2, ORIGIN + "/copy", None)):
+            with self.subTest(address=address):
+                self.source.routes = {address: (200, turtle(address) + f"<{NAME}> a owl:Ontology .\n".encode())}
+                self.submit(n, address, reader=reader)
+                self.assertTrue(self.reply.read_text().startswith("Complete as read."))
+                key = self.approve(n, address)
+                self.assertTrue(key)
+                self.assertNotEqual(key, another)
+                self.assertEqual(key == trees, entry == trees)
+                row = register.active(self.records, self.data)[key]
+                self.assertEqual(row["listed"]["ontology_iri"], address)
+                self.assertEqual(row["former_ids"], ["trees"] if entry else [])
+
     def test_file_elsewhere_that_declares_the_iri_is_told_to_the_curator(self):
         key, = self.entries(("trees", NAME, NAME, MIRROR))
         row = self.listed(own=False)

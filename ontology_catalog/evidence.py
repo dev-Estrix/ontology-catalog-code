@@ -87,8 +87,14 @@ def _missing_annotation_type(row, doc):
 
 
 def headers_disagree(row, doc):
-    return row.get("axioms") is not None and any(
-        row.get(k) != doc.get(k) for k in ("ontology_iri", "version_iri", "imports"))
+    """A file can declare several ontologies, and OWL API takes the first of them.
+
+    The header reader has a rule for its choice. Both read the same statements, so another choice is no disagreement.
+    The axiom reader reports the imports of every header, and the catalog asks only for those of the chosen one.
+    """
+    another = doc.get("ontology_iri") and row.get("ontology_iri") in (doc.get("other_headers") or ())
+    fields = ("imports",) if another else ("ontology_iri", "version_iri", "imports")
+    return row.get("axioms") is not None and any(row.get(k) != doc.get(k) for k in fields)
 
 
 def _compare(report, docs):
@@ -167,13 +173,16 @@ def _compare(report, docs):
 
 
 def successful(value, identity):
-    """Both readers read the full scope. Unparsed statements can still limit the result."""
+    """Both readers read the full scope. Unparsed statements can still limit the result.
+
+    A reading that was recorded as a disagreement stays one, even if the present rule would see none in it.
+    """
     report = value.get("owl")
     return bool(value["outcome"] in ("complete", "incomplete") and value["ontology_iri"] == identity
+                and (value.get("stop") or {}).get("code") != "reader-disagreement"
                 and value["fingerprint"] and report and report["root_alone"] and report["with_imports"]
                 and len(report["documents"]) == len(value["documents"])
-                and all(r["axioms"] is not None and all(r[k] == d[k] for k in
-                        ("ontology_iri", "version_iri", "imports"))
+                and all(r["axioms"] is not None and not headers_disagree(r, d)
                         for r, d in zip(report["documents"], value["documents"])))
 
 

@@ -231,8 +231,8 @@ def _issue(records, active_rows, row):
                              "The catalog cannot list it again yet, and a new label does not change that.")
             return None, [], other["number"], "both"
         if keys.normalized(target(address)) == keys.normalized(target(other["listed_address"])):
-            raise _Taken(f"The address is that of the listing at {_holder(other)}, which has another identity. "
-                         "A curator must check which of the two is right.")
+            raise _Taken(f"The address is that of the listing at {_holder(other)}, but the two files do not declare the "
+                         "same ontology identifier. A curator must check which ontology the address serves.")
     known = earlier.match(records, row)
     if known:
         require(not row["practice"] and keys.valid(known.key))
@@ -311,8 +311,10 @@ def approve(n, address, records, data, answer, marker, *, decided_at=None, said=
         # A new decision rests on a reading that the present program would accept.
         result = validate(row["latest"], row["listed_address"])
     except (ValueError, KeyError, TypeError):
-        return finish("The catalog’s program does not accept the latest recorded reading. No listing changed. "
-                      "Start a new check, then set the label again.")
+        advice = ("The next daily check brings a new one. Set the label again after it." if key else
+                  "Start a new check, then set the label again. To start one, close and reopen this issue at least six "
+                  "hours after the last check. A maintainer can also start the Intake workflow with this issue’s number.")
+        return finish("The catalog’s program does not accept the latest recorded reading. No listing changed. " + advice)
     if key:
         if result["ontology_iri"] != row["listed"]["ontology_iri"]:
             return finish("The ontology identifier changed. A curator must review the identity. No listing changed.")

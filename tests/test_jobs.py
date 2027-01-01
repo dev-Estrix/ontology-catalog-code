@@ -255,7 +255,7 @@ class Jobs(TestCase):
             self.assertIn("ontology identifiers differ", text)
             self.assertNotIn("A curator can now review", text)
         self.assertIsNone(self.approve(2, second))
-        self.assertIn("another identity", self.reply.read_text())
+        self.assertIn("do not declare the same ontology identifier", self.reply.read_text())
 
     def test_matching_address_when_only_one_file_declares_an_identifier(self):
         second = ROOT + "/"
@@ -268,6 +268,8 @@ class Jobs(TestCase):
             self.assertIn(f"address matches the listing for submission #1 ({key})", text)
             self.assertIn("only one of the two files declares an ontology identifier", text)
             self.assertNotIn("ontology identifiers differ", text)
+        self.assertIsNone(self.approve(2, second))
+        self.assertIn("do not declare the same ontology identifier", self.reply.read_text())
 
     def test_other_spelling_is_not_offered_for_a_listed_or_withdrawn_ontology(self):
         self.source.routes[ROOT] = 200, turtle(ROOT)

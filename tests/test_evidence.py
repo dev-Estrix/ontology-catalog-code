@@ -148,6 +148,40 @@ class EvidenceTests(TestCase):
         with self.assertRaises(ValueError):
             evidence.validate(self.headers, ROOT)
 
+    def test_axiom_reader_may_take_another_header_of_the_same_file(self):
+        """The header reader takes one by a rule, and the record names the others."""
+        another, stranger = "https://files.example/another", "https://files.example/stranger"
+        main, row = self.headers["documents"][0], self.report["documents"][0]
+        for label, chosen, name, version, imports, code in (
+            ("another header of the file", main["ontology_iri"], another, None, main["imports"], None),
+            ("the version of that header", main["ontology_iri"], another, another + "/1", main["imports"], None),
+            ("a name that the file does not declare", main["ontology_iri"], stranger, None, main["imports"],
+             "reader-disagreement"),
+            ("the same header in another version", main["ontology_iri"], main["ontology_iri"], another + "/1",
+             main["imports"], "reader-disagreement"),
+            ("an import of the other header alone", main["ontology_iri"], another, None, [*main["imports"], ROOT],
+             "reader-disagreement"),
+            ("no header was chosen", None, another, None, main["imports"], "reader-disagreement"),
+        ):
+            with self.subTest(label=label):
+                headers, report = deepcopy(self.headers), deepcopy(self.report)
+                for doc in (headers, headers["documents"][0]):
+                    doc["ontology_iri"] = chosen
+                headers["documents"][0]["other_headers"] = [another]
+                report["documents"][0].update(ontology_iri=name, version_iri=version, imports=sorted(imports))
+                result = evidence.combine(headers, report)
+                self.assertEqual((result["stop"] or {}).get("code"), code)
+                self.assertEqual(result["outcome"], "incomplete" if code else "complete")
+                self.assertEqual(result["ontology_iri"], chosen)
+                self.assertEqual(evidence.successful(result, chosen), not code)
+        # An earlier rule let a limit hide a disagreement. Such a record supports no listing either.
+        report = deepcopy(self.report)
+        report["code"], report["documents"][0]["undeclared_annotations"] = "axiom-guessed", 1
+        hidden = evidence.combine(self.headers, report)
+        self.assertTrue(evidence.successful(hidden, main["ontology_iri"]))
+        hidden["owl"]["documents"][0]["ontology_iri"] = stranger
+        self.assertFalse(evidence.successful(hidden, main["ontology_iri"]))
+
     def test_header_and_import_disagreements(self):
         for field, value in [("ontology_iri", LEAF), ("version_iri", None), ("imports", [])]:
             report = deepcopy(self.report)

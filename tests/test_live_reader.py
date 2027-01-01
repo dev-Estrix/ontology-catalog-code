@@ -250,6 +250,17 @@ class LiveReader(TestCase):
                 self.assertFalse(result["owl"]["with_imports"])
                 self.assertGreater(result["owl"]["documents"][0]["axioms"], 0)
 
+    def test_file_that_declares_two_ontologies(self):
+        """OWL API takes the first in the file, and the header reader the one at the address. Each reads the whole file."""
+        text = (f"@prefix owl: <{_OWL}> .\n<{LEAF}> a owl:Ontology .\n"
+                f"<{ROOT}> a owl:Ontology ; owl:versionIRI <{ROOT}/1> .\n<{ROOT}#Tree> a owl:Class .\n")
+        result = self.inspect({ROOT: text.encode()})
+        self.assertEqual((result["outcome"], result["stop"]), ("complete", None))
+        self.assertEqual((result["ontology_iri"], result["version_iri"]), (ROOT, ROOT + "/1"))
+        self.assertEqual(result["documents"][0]["other_headers"], [LEAF])
+        self.assertEqual(result["owl"]["documents"][0]["ontology_iri"], LEAF)
+        self.assertTrue(evidence.successful(result, ROOT))
+
     def test_utf8_ontology_and_version(self):
         name, version = ORIGIN + "/Bäume", ORIGIN + "/été"
         result = self.complete({ROOT: turtle(name, version=version)}, [(1, 0)], 1)
