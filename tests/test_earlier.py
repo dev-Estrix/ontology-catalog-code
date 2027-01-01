@@ -104,6 +104,14 @@ class EarlierTests(unittest.TestCase):
         row["latest"]["syntax"] = None
         self.assertEqual(match(RECORDS, row).differences(row), [
             f"November recorded the ontology IRI {ONE['ontology_iri']}. The catalog could not read the header of this file."])
+        # Several headers of which the reader chose none: the file declares names, so 'declares none' would be false.
+        row = submission(None, ONE["submit_second"])
+        row["latest"]["other_headers"] = [{"ontology_iri": OTHER}, {"ontology_iri": OTHER + "/second"}]
+        facts = match(RECORDS, row).differences(row)
+        self.assertEqual(facts, [
+            f"November recorded the ontology IRI {ONE['ontology_iri']}. This file has several ontology headers, "
+            "and the catalog’s reader chose none of them."])
+        self.assertNotIn(OTHER, " ".join(facts))
 
     @patch("ontology_catalog.earlier._load", return_value=[ONE, TWO])
     def test_entries_that_do_not_agree_are_named(self, _):

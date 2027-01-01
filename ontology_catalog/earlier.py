@@ -54,6 +54,10 @@ class Match(NamedTuple):
                              "at its ontology IRI.")
             if not self.ontology_iri:
                 facts.append("November recorded no ontology IRI for it.")
+            elif row["latest"].get("other_headers") and not row["latest"].get("ontology_iri"):
+                # The file does declare names: it has several headers, and the reader chose none of them.
+                facts.append(f"November recorded the ontology IRI {self.ontology_iri}. This file has several "
+                             "ontology headers, and the catalog’s reader chose none of them.")
             elif row["latest"].get("syntax"):
                 facts.append(f"November recorded the ontology IRI {self.ontology_iri}, and this file declares none.")
             else:
