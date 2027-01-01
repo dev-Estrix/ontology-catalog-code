@@ -9,7 +9,7 @@ from .catalog import number, submissions
 from .disclosure import WITHHELD
 from .evidence import MAX_RESULT, digest, load, packed, require, successful, utc, validate
 from .files import comment, replace, save
-from .pages import NOTICE
+from .pages import NOTICE, november_notice
 from .reading import target, utc_now, repository
 
 READINGS = {"listed": "listed", "last_successful": "last-successful", "latest": "latest"}
@@ -210,6 +210,14 @@ def recheck(data, row, reading, recorded_at=None):
     save(folder / "latest.json", reading)
 
 
+class _Taken(ValueError):
+    """An earlier listing stands against a new key. The text names it."""
+
+
+def _holder(listing):
+    return f"#{listing['number']} ({listing['key']}{', withdrawn' if listing['status'] == 'withdrawn' else ''})"
+
+
 def _issue(records, active_rows, row):
     iri = row["latest"]["ontology_iri"]
     address = row["listed_address"]
@@ -217,11 +225,20 @@ def _issue(records, active_rows, row):
     for other in active_rows.values():
         if identity == _identity(other["listed"]["ontology_iri"], other["listed_address"]):
             require(other["practice"] == row["practice"])
+            if other["status"] == "withdrawn":
+                # No note of a duplicate. It would outlast a later rule that lets a curator list this again.
+                raise _Taken(f"The {'ontology IRI' if iri else 'address'} is that of the listing at {_holder(other)}. "
+                             "The catalog cannot list it again yet, and a new label does not change that.")
             return None, [], other["number"], "both"
-        require(keys.normalized(target(address)) != keys.normalized(target(other["listed_address"])))
+        if keys.normalized(target(address)) == keys.normalized(target(other["listed_address"])):
+            raise _Taken(f"The address is that of the listing at {_holder(other)}, which has another identity. "
+                         "A curator must check which of the two is right.")
     known = earlier.match(records, row)
     if known:
-        require(not row["practice"] and keys.valid(known.key) and known.key not in active_rows)
+        require(not row["practice"] and keys.valid(known.key))
+        if known.key in active_rows:
+            raise _Taken(f"This file matches the November entry ‘{known.former_ids[0]}’, and the key of that entry belongs "
+                         f"to the listing at {_holder(active_rows[known.key])}. A key cannot move to another listing.")
         return known.key, known.former_ids, None, known.by
     return keys.draw(active_rows), [], None, "both"
 
@@ -236,8 +253,11 @@ def _recorded(row):
     return max(checked, utc(newest.get("recorded_at", checked)))
 
 
-def approve(n, address, records, data, answer, marker, *, decided_at=None):
-    """A label can select a new reading. It cannot change a listing's identity."""
+def approve(n, address, records, data, answer, marker, *, decided_at=None, said=""):
+    """A label can select a new reading. It cannot change a listing's identity.
+
+    `said` is the text of the catalog's own comments that stood on the issue when the curator decided.
+    """
     n = number(n)
     if decided_at is not None:
         require(type(decided_at) is str and utc(decided_at) <= utc_now())
@@ -258,8 +278,10 @@ def approve(n, address, records, data, answer, marker, *, decided_at=None):
         return finish("There is no submission with this reference. Submit the address using the form.")
     if not address or row["address"] != address:
         return finish("The address on this issue differs from the recorded address. No listing changed.")
-    if row.get("duplicate_of"):
-        return finish(f"This ontology already has a reference at #{number(row['duplicate_of'])}.")
+    if original := row.get("duplicate_of"):
+        if submissions(data)[number(original)].get("status") != "withdrawn":
+            return finish(f"This ontology already has a reference at #{original}.")
+        row = dict(row, duplicate_of=None)
     known = active(records, data, repair=n)
     key = row["key"]
     # A retry after a refused push must use both trees as they now stand.
@@ -278,11 +300,14 @@ def approve(n, address, records, data, answer, marker, *, decided_at=None):
     if key and repair:
         save(ref, before)
         return finish(f"The record for {key} is in place. No new key was issued and no newer reading was selected.", key)
-    if decided_at is not None and _recorded(row) > decided_at:
-        return finish(f"The check of {row['latest']['checked_at']} was recorded after the curator’s decision. "
-                      "No listing changed. When the page shows that check, review it and set the label again.")
     # A check of a listing counts as it was recorded, even if the present program would judge it better.
-    if not successful(row["latest"], row["latest"]["ontology_iri"]) or key and not row["history"][-1]["read"]:
+    supports = successful(row["latest"], row["latest"]["ontology_iri"]) and (not key or row["history"][-1]["read"])
+    if decided_at is not None and _recorded(row) > decided_at:
+        advice = ("review it. Set the label again only if nothing there speaks against a listing." if supports else
+                  "see there why it does not support a listing, and the next step.")
+        return finish(f"The check of {row['latest']['checked_at']} was recorded after the curator’s decision. "
+                      f"No listing changed. When the page shows that check, {advice}")
+    if not supports:
         return finish("The latest check does not support listing. See the reason on the submission page.")
     try:
         # A new decision rests on a reading that the present program would accept.
@@ -306,11 +331,16 @@ def approve(n, address, records, data, answer, marker, *, decided_at=None):
             return finish(f"This file does not agree with an earlier entry of the catalog: {names}. Its address or its "
                           "ontology IRI is on record there, and the rest differs. A curator must check the identity. "
                           "No listing changed.")
+        except _Taken as reason:
+            return finish(f"{reason} No listing changed.")
         except ValueError:
             return finish("The catalog cannot uniquely match the identifier. A curator must check the identity.")
         if duplicate:
             save(data / "submissions" / f"{n}.json", dict(row, duplicate_of=duplicate))
             return finish(f"Review the existing listing at #{duplicate}. No second key was issued.")
+        if by != "both" and (notice := november_notice(records, row)) not in said:
+            # A key cannot be taken back. What does not match has to stand on the issue before the label is set.
+            return finish(f"{notice} Nothing is listed yet. After that check, set the label again.")
         if by != "both":
             fact = ("Only the address matches that entry" if by == "address" else
                     "Only the ontology IRI matches that entry, and this address is not on record for it")

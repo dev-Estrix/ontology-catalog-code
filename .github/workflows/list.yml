@@ -93,6 +93,11 @@ jobs:
           # A run that a label started is decided at the label's time; a run started by hand, at the time the run was made,
           # which stays the same when the run is started again.
           decided="${LABEL_TIME:-$(GH_TOKEN="$GITHUB_TOKEN" gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" --jq .created_at)}"
+          # The time goes into a filter below, so it is held to its form first.
+          case "$decided" in
+            [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]Z) ;;
+            *) echo "This run has no usable time for its decision."; exit 1 ;;
+          esac
           took() {
             # A push whose answer was lost may have been taken all the same. Then both commits stand in GitHub's branches,
             # and deciding again would answer as if this run had recorded nothing.
@@ -101,6 +106,10 @@ jobs:
             git -C "$main" merge-base --is-ancestor HEAD refs/remotes/took/main || return 1
             git -C "$main" merge-base --is-ancestor "$(git -C "$data" rev-parse HEAD)" refs/remotes/took/data
           }
+          # The catalog's own comments that stood on the page before the label was set. If a file matches a November entry only
+          # in part, the program gives it that entry's key only if it has said so there, for the same check.
+          GH_TOKEN="$GITHUB_TOKEN" gh api --method GET --paginate "repos/$GITHUB_REPOSITORY/issues/$NUMBER/comments" -f per_page=100 \
+            --jq ".[] | select(.user.login == \"github-actions[bot]\" and .created_at < \"$decided\") | .body" > "$RUNNER_TEMP/said.txt"
           # Runs that start together take turns, each with one push. A batch of labels can start twenty at once.
           for attempt in $(seq 40); do
             fresh
@@ -118,7 +127,7 @@ jobs:
             # The program decides on these trees. It never sees the token.
             code=0
             env --unset=GITHUB_TOKEN python -m ontology_catalog approve --number "$NUMBER" \
-              --body-file "$RUNNER_TEMP/body.txt" --decided-at "$decided" --records catalog --data data \
+              --body-file "$RUNNER_TEMP/body.txt" --decided-at "$decided" --said "$RUNNER_TEMP/said.txt" --records catalog --data data \
               --comment "$RUNNER_TEMP/answer/comment.md" --listed "$RUNNER_TEMP/answer/listed" || code=$?
             if [ "$code" -ne 0 ]; then
               # If the branches moved while the program read them, the two trees may not belong together: try again.

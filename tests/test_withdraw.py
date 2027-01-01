@@ -82,7 +82,19 @@ class WithdrawalTests(TestCase):
         self.assertEqual(before, self.snapshot())
         self.assertIsNone(self.listing(2, LEAF))
         self.assertEqual(set(register.active(self.records, self.data)), {self.key})
+        self.assertIn(f"The ontology IRI is that of the listing at #1 ({self.key}, withdrawn).", self.comment.read_text())
+        self.assertIsNone(catalog.submissions(self.data)[2]["duplicate_of"])
+
+    def test_note_of_a_duplicate_ends_with_the_listing_that_it_names(self):
+        self.assertIsNone(self.listing(2, LEAF))
         self.assertEqual(catalog.submissions(self.data)[2]["duplicate_of"], 1)
+        for withdrawn in (False, True):
+            if withdrawn:
+                self.withdraw()
+            result = register.approve(2, LEAF, self.records, self.data, self.comment, None)
+            self.assertIsNone(result["listed"])
+            self.assertEqual("already has a reference at #1" in self.comment.read_text(), not withdrawn)
+            self.assertEqual(f"#1 ({self.key}, withdrawn)" in self.comment.read_text(), withdrawn)
 
     def test_unknown_or_changed_reason_and_tampering(self):
         before = self.snapshot()

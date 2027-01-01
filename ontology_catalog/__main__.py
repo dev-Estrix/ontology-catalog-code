@@ -57,6 +57,7 @@ def parse(argv):
     approve.add_argument("--data", type=Path, required=True)
     approve.add_argument("--comment", type=Path, required=True)
     approve.add_argument("--decided-at")
+    approve.add_argument("--said", type=Path)
     approve.add_argument("--listed", type=Path, required=True)
     withdraw = commands.add_parser("withdraw")
     withdraw.add_argument("--key", required=True)
@@ -117,7 +118,8 @@ def run(args, transport):
         if os.getenv("GITHUB_ACTIONS") == "true" and transport is None and not args.decided_at:
             return 1, {"error": "approve-decision-time-required"}
         return 0, approve(args.number, form(args.body_file), args.records, args.data, args.comment, args.listed,
-                          decided_at=args.decided_at)
+                          decided_at=args.decided_at,
+                          said=args.said.read_text(encoding="utf-8") if args.said else "")
     if args.command == "accept":
         from .accept import CheckBatchTooOld, accept
         try:

@@ -13,6 +13,10 @@ _DEFAULT_PORT = re.compile(r"(?i)(http(?=://[^/#:]*:80(?:[/#]|$))|https(?=://[^/
                            r"(://[^/#:]*):[0-9]+")
 
 
+class RegisterFault(RuntimeError):
+    """One of the catalog's own tables of keys is missing or damaged. No submission can cause that."""
+
+
 class Incomparable(ValueError):
     """A name of a form that the catalog cannot compare with others yet, such as 'urn:' or one with a query."""
 
@@ -36,10 +40,13 @@ def valid(key: str) -> bool:
 
 def reserved():
     """The November edition issued or set aside these bodies. Never draw one again."""
-    rows = Path(__file__).with_name("reserved.txt").read_text(encoding="ascii").splitlines()
+    try:
+        rows = Path(__file__).with_name("reserved.txt").read_text(encoding="ascii").splitlines()
+    except (OSError, UnicodeError):
+        raise RegisterFault("The key reservations are missing or unreadable") from None
     if (len(set(rows)) != 193 or "bf0000" not in rows or
             any(len(row) != 6 or not set(row) <= set(_ALPHABET) for row in rows)):
-        raise ValueError("Invalid key reservations")
+        raise RegisterFault("Invalid key reservations")
     return frozenset(rows)
 
 

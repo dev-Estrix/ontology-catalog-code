@@ -1,8 +1,9 @@
 """Catalog identifiers and duplicate review using invented examples."""
 
 from unittest import TestCase
+from unittest.mock import patch
 
-from ontology_catalog.keys import BFO, Incomparable, draw, normalized, valid, reserved
+from ontology_catalog.keys import BFO, Incomparable, RegisterFault, draw, normalized, valid, reserved
 
 
 def choices(sequence):
@@ -33,6 +34,14 @@ class KeyTests(TestCase):
                     self.assertFalse(valid(key[:i] + char + key[i+1:]))
         for i in range(3, 8):
             self.assertFalse(valid(key[:i] + key[i+1] + key[i] + key[i+2:]))
+
+    def test_a_damaged_table_of_reservations_is_a_fault_of_the_catalog(self):
+        unreadable = UnicodeDecodeError("ascii", b"\xc3", 0, 1, "no ASCII")
+        for answer in (dict(return_value="bf0000\n"), dict(side_effect=unreadable), dict(side_effect=FileNotFoundError)):
+            with self.subTest(answer=answer), patch("pathlib.Path.read_text", **answer):
+                for use in (reserved, lambda: draw({})):
+                    with self.assertRaises(RegisterFault):
+                        use()
 
     def test_draw_avoids_reserved_held_and_hexadecimal_suffixes(self):
         self.assertFalse(valid("oc-abcdff24"))

@@ -81,9 +81,17 @@ class WorkflowCommands(unittest.TestCase):
 
     def test_list(self):
         self.assertEqual(commands(workflow("list")), [
-            dict(command="approve", decided_at="2025-04-03T02:01:00Z", comment=COMMENT, listed=TEMP / "answer" / "listed",
-                 **ISSUE, **TREES)
+            dict(command="approve", decided_at="2025-04-03T02:01:00Z", said=TEMP / "said.txt",
+                 comment=COMMENT, listed=TEMP / "answer" / "listed", **ISSUE, **TREES)
         ])
+
+    def test_only_the_catalogs_own_comments_before_the_label_reach_the_decision(self):
+        text = workflow("list")
+        line = next(line for line in text.splitlines() if line.endswith('> "$RUNNER_TEMP/said.txt"'))
+        self.assertIn('select(.user.login == \\"github-actions[bot]\\" and .created_at < \\"$decided\\") | .body', line)
+        # A request that fails has to end the step. So its answer goes to a file and through no pipe.
+        self.assertNotIn('" | ', line)
+        self.assertLess(text.index("          decided="), text.index(line))
 
     def test_a_failed_reading_that_was_still_recorded_is_answered_once(self):
         text = workflow("intake")
@@ -227,6 +235,12 @@ class WorkflowCommands(unittest.TestCase):
         answer = listing[listing.index("\n  answer:\n"):listing.index("\n  fault:\n")]
         self.assertLess(answer.index("          esac\n"), answer.index('if [ "$PUBLISHED" = "failure" ]; then'))
         self.assertLess(answer.index('if [ "$PUBLISHED" = "failure" ]; then'), answer.index("again gh issue close"))
+
+    def test_the_time_of_a_decision_is_held_to_its_form_before_a_filter_uses_it(self):
+        text = workflow("list")
+        form = "[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]Z) ;;"
+        self.assertLess(text.index('decided="${LABEL_TIME:-'), text.index(form))
+        self.assertLess(text.index(form), text.index('.created_at < \\"$decided\\"'))
 
     def test_a_push_whose_answer_was_lost_is_not_made_again(self):
         one, two = 'push "$remote" HEAD:refs/heads/data || took; then', "HEAD:refs/heads/main || took; then"

@@ -3,16 +3,23 @@
 from unittest import TestCase
 from unittest.mock import patch
 
-from ontology_catalog import keys, register
+from ontology_catalog import catalog, keys, register
 from tests import test_jobs
 from tests.practice import ORIGIN, ROOT, turtle
+from tests.test_evidence import simulated_reader
 
 NAME, MIRROR = ORIGIN + "/name", "https://files.example.org/copy"
 
 
 class EarlierAddress(TestCase):
-    setUp, command, prepare, submit, approve, site = (getattr(test_jobs.Jobs, name) for name in (
-        "setUp", "command", "prepare", "submit", "approve", "site"))
+    setUp, command, prepare, submit, site = (getattr(test_jobs.Jobs, name) for name in (
+        "setUp", "command", "prepare", "submit", "site"))
+
+    def approve(self, n=1, address=ROOT, said=None):
+        """Set the label. The catalog's newest answer stands on the issue, unless another text is given."""
+        comments = self.folder / "said"
+        comments.write_text(self.reply.read_text() if said is None else said)
+        return test_jobs.Jobs.approve(self, n, address, "--said", comments)
 
     def entries(self, *rows):
         """Put invented entries on record, each with its former name, its IRI and its two addresses."""
@@ -123,6 +130,60 @@ class EarlierAddress(TestCase):
         self.assertNotEqual(row["key"], earlier)
         self.assertEqual(row["former_ids"], [])
         self.assertNotIn("issued earlier", self.reply.read_text())
+
+    def test_a_partial_match_needs_the_catalogs_word_before_the_label(self):
+        key, = self.entries(("trees", NAME, MIRROR, None))
+        self.source.routes = {ROOT: (200, turtle(NAME))}
+        self.submit()
+        path = self.data / "submissions/1.json"
+        before, answer = path.read_bytes(), self.reply.read_text()
+        checked = catalog.submissions(self.data)[1]["latest"]["checked_at"]
+        self.assertIn(checked, answer)
+        for said in ("", "Complete as read. A curator can now review the reading.",
+                     answer.replace(checked, "2020-01-01T00:00:00Z"), answer.replace("‘trees’", "‘shrubs’")):
+            with self.subTest(said=said):
+                self.assertIsNone(self.approve(said=said))
+                self.assertIn("The ontology IRI matches the November entry ‘trees’", self.reply.read_text())
+                self.assertIn("Nothing is listed yet. After that check, set the label again.", self.reply.read_text())
+                self.assertEqual(path.read_bytes(), before)
+                self.assertFalse((self.records / "ontologies").exists())
+        # The refusal says it too. A label after it counts, and so does one after the answer to the check.
+        self.assertIn(self.reply.read_text().partition(" Nothing is listed yet")[0], answer)
+        self.assertEqual(self.approve(), key)
+
+    def test_the_word_also_stands_in_the_answer_on_a_limitation(self):
+        def limited(folder, documents):
+            report = simulated_reader(folder, documents)
+            report["documents"][0].update(unparsed=1, unparsed_examples=["urn:example:note"])
+            return dict(report, code="axiom-unparsed")
+
+        key, = self.entries(("trees", NAME, MIRROR, None))
+        self.source.routes = {ROOT: (200, turtle(NAME))}
+        self.submit(reader=limited)
+        self.assertIn("Incomplete as read", self.reply.read_text())
+        self.assertEqual(self.approve(), key)
+
+    def test_a_whole_match_needs_no_word(self):
+        key, = self.entries(("trees", NAME, NAME, ROOT))
+        self.source.routes = {ROOT: (200, turtle(NAME))}
+        self.submit()
+        self.assertEqual(self.approve(said=""), key)
+
+    def test_a_key_that_another_listing_holds_is_named_with_that_listing(self):
+        # One entry without an IRI can have two addresses, and two files can stand there.
+        key, = self.entries(("trees", None, NAME, ROOT))
+        self.source.routes = {ROOT: (200, turtle(ORIGIN + "/one")), NAME: (200, turtle(NAME))}
+        self.submit(1, ROOT)
+        self.assertEqual(self.approve(1, ROOT), key)
+        self.submit(2, NAME)
+        before = (self.data / "submissions/2.json").read_bytes()
+        for state in ("", ", withdrawn"):
+            self.assertIsNone(self.approve(2, NAME))
+            self.assertIn("matches the November entry ‘trees’, and the key", self.reply.read_text())
+            self.assertIn(f"belongs to the listing at #1 ({key}{state}). A key cannot move", self.reply.read_text())
+            self.assertEqual((self.data / "submissions/2.json").read_bytes(), before)
+            if not state:
+                register.withdraw(key, "identity", self.records, self.data)
 
     def test_iri_alone_warns_before_the_curator_decides(self):
         key, = self.entries(("trees", NAME, MIRROR, None))

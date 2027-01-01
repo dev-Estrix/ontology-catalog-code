@@ -108,12 +108,12 @@ class Jobs(TestCase):
         self.prepare(n, address, **kwargs)
         return self.command(*self.accept)
 
-    def approve(self, n=1, address=ROOT):
+    def approve(self, n=1, address=ROOT, *options):
         self.counter += 1
         self.marker = self.folder / f"listed-{self.counter}"
         self.body.write_text("### Address\n\n" + address)
         result = self.command("approve", *self.common, "--number", n, "--body-file", self.body,
-                              "--comment", self.reply, "--listed", self.marker)
+                              "--comment", self.reply, "--listed", self.marker, *options)
         key = result["listed"]
         self.assertEqual(self.marker.exists(), bool(key))
         return key

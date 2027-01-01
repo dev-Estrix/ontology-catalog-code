@@ -1255,7 +1255,9 @@ def november_notice(records, row, assigned=()):
                   "is not among the addresses recorded for that entry.")
     else:
         reason = f"Only the address matches {entry}."
-    return reason + " Before listing, the curator must check that the file describes the same ontology."
+    # A label counts only after the catalog has written exactly this on the issue, so it names the check.
+    return (f"{reason} Before listing, the curator must check that the file read at {latest['checked_at']} "
+            "describes the same ontology.")
 
 
 def _detail(row, is_listing, other=None, records=None, assigned=()):

@@ -5,14 +5,10 @@ import json
 from pathlib import Path
 from typing import NamedTuple
 
-from .keys import normalized, reserved, valid
+from .keys import RegisterFault, normalized, reserved, valid
 
 
 _REGISTER = "6e777ed99d92c3fcecf5424c29b28af39fa959767001cd82dc9848716a5d0210"
-
-
-class RegisterFault(RuntimeError):
-    """The catalog's own table of November keys is missing or damaged. No submission can cause that."""
 
 
 def _load(records: Path) -> list[dict]:

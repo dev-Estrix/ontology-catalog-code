@@ -74,6 +74,7 @@ class DecisionTests(TestCase):
         for when in (checked, "2020-01-02T00:08:59Z"):
             self.assertIsNone(self.decide(when, 1))
             self.assertIn(f"The check of {checked} was recorded after the curator’s decision", self.comment.read_text())
+            self.assertIn("review it. Set the label again only if nothing there", self.comment.read_text())
         self.assertEqual(self.snapshot(), before)
         key = self.decide(recorded, 2)
         self.assertIn(f"listed the reading of {checked} for {key}", self.comment.read_text())
@@ -87,6 +88,31 @@ class DecisionTests(TestCase):
         self.assertEqual(self.snapshot(), before)
         self.assertEqual(self.decide("2020-01-03T02:00:00Z", 4), key)
         self.assertEqual(register.active(self.records, self.data)[key]["listed"], following)
+
+    def test_a_failed_check_after_the_label_asks_for_no_new_label(self):
+        source = Practice()
+        source.routes[ROOT] = 404, b""
+        failed = reading.inspect(ROOT, source)
+        stamp = self.submit()
+        for listed in (False, True):
+            with self.subTest(listed=listed):
+                if listed:
+                    self.submit()
+                    key = self.decide(stamp, 1)
+                    row = register.active(self.records, self.data)[key]
+                    register.recheck(self.data, row, failed, failed["checked_at"])
+                else:
+                    row = dict(register.pending(1, ROOT, failed), recorded_at=failed["checked_at"])
+                    save(self.data / "submissions/1.json", row)
+                before = self.snapshot()
+                self.assertIsNone(self.decide(stamp, 2))
+                answer = self.comment.read_text()
+                self.assertIn("recorded after the curator’s decision", answer)
+                self.assertIn("see there why it does not support a listing", answer)
+                self.assertNotIn("the label again", answer)
+                self.assertIsNone(self.decide(failed["checked_at"], 3))
+                self.assertIn("The latest check does not support listing", self.comment.read_text())
+                self.assertEqual(self.snapshot(), before)
 
     def test_an_older_record_goes_by_the_time_of_its_check(self):
         stamp = self.submit()
@@ -138,6 +164,15 @@ class DecisionTests(TestCase):
         row = register.active(self.records, self.data)[key]
         self.assertEqual(row["listed"], next_check)
         self.assertEqual(len(row["history"]), 2)
+
+    def test_an_address_of_another_listing_is_named_with_that_listing(self):
+        stamp = self.submit()
+        key = self.decide(stamp, 1)
+        other = ROOT + "/"
+        self.submit(2, other, LEAF)
+        self.assertIsNone(self.decide(stamp, 2, 2, other))
+        self.assertIn(f"The address is that of the listing at #1 ({key}), which has another identity.",
+                      self.comment.read_text())
 
     def test_competing_listing_wins_before_retry(self):
         stamp = self.submit()
