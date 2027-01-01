@@ -231,7 +231,21 @@ class VersionPages(Forest, TestCase):
         self.assertIn("Unreviewed submission", help_text)
         self.assertIn("unless the catalog found them at the ontology IRI", help_text)
         self.assertIn(f'href="../{importer}/index.html"', html)
-        self.assertEqual(data["versions"][0]["places"][0]["by"], [importer])
+        self.assertIn('href="../../submissions/2/index.html"', panel)
+        places = [spot for file in data["versions"] for spot in file["places"]]
+        expected = {"listing": ([], [key]), "import": ([], [importer]),
+                    "submission": ([1], []), "submitted-import": ([2], [])}
+        self.assertCountEqual([spot["how"] for spot in places], expected.keys())
+        for spot in places:
+            self.assertNotIn("by", spot)
+            self.assertEqual((spot["submissions"], spot["listings"]), expected[spot["how"]])
+            self.assertTrue(all(type(n) is int for n in spot["submissions"]))
+            self.assertTrue(all(type(key) is str for key in spot["listings"]))
+        api = self.folder / "versions/api/v1"
+        words = load(api / "index.json")["scope"]["places"]
+        self.assertIn("submission numbers as integers", words)
+        self.assertIn("listing keys as strings", words)
+        self.assertIn(words, load(api / "about.json")["limits"])
         self.assertEqual(data["ontology_iri_check"]["version_iri"], OLD)
         other, imported = self.published(importer, "leaf")
         self.assertEqual([f["version_iri"] for f in other["versions"]], [None])

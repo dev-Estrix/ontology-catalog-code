@@ -2,7 +2,7 @@
 
 from unittest import TestCase
 
-from ontology_catalog import pages
+from ontology_catalog import catalog, pages, register
 from ontology_catalog.evidence import load
 from tests.practice import LEAF
 from tests.test_as_entered import Forest, NAME, OLD, version
@@ -60,6 +60,12 @@ class VersionNames(Forest, TestCase):
         self.assertNotEqual(files[0]["sha256"], files[1]["sha256"])
         warning = "Different files state this same version IRI."
         self.assertEqual(html.count(warning), 2)
+        # The renderer takes the book's places, before the API splits their sources.
+        rows = register.active(self.records, self.data)
+        book = catalog.version_book(rows, register.submissions(self.data))
+        links = catalog._version_links(self.records, rows)
+        row = catalog._with_versions(rows[self.key], book, links[rows[self.key]["practice"]])
+        self.assertEqual(pages._versions(row).count(warning), 2)
         # Identical bytes can resolve a relative name differently under two bases.
-        files[1]["sha256"] = files[0]["sha256"]
+        row["versions"][1]["sha256"] = row["versions"][0]["sha256"]
         self.assertNotIn(warning, pages._versions(row))

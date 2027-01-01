@@ -25,6 +25,9 @@ _SCOPE = {
                 "See the entry for each reading and the explanation of each stop.",
     "history_imports": "In newer events, each import also gives the ontology_iri that its file stated, the HTTP status, "
                        "and the code of its stop, if any. Older events lack these fields.",
+    "places": "Each entry in versions[].places has two arrays. When how is submission or submitted-import, "
+              "submissions holds the submission numbers as integers. When how is listing or import, listings holds "
+              "the listing keys as strings. The other array is empty.",
     "counts": "Practice entries appear in the index and are excluded from collection counts.",
 }
 
@@ -167,7 +170,15 @@ def listing(row):
                   "unreviewed_submissions"):
         if field in row:
             result[field] = row[field]
-    return deepcopy(result)
+    # Only the API splits the references. The book and the page still use the original places.
+    result = deepcopy(result)
+    for version in result.get("versions") or ():
+        for place in version["places"]:
+            sources = place.pop("by")
+            submitted = place["how"] in ("submission", "submitted-import")
+            place["submissions"] = sources if submitted else []
+            place["listings"] = [] if submitted else sources
+    return result
 
 
 def _summary(item, base):
@@ -312,9 +323,8 @@ def about():
             "distinguish different files under one pair of names. A null version_iri means "
             "the reader recorded none. The dates are check times. Only listed marks the curator’s choice. "
             "An empty array means there are no files to group for this listing. When versions is null, the "
-            "catalog could not compare the records and withholds ontology_iri_check too. "
-            "In places, how identifies a listing check, a submission or an import. The by list gives submission "
-            "numbers for submission and submitted-import, listing keys otherwise. "
+            "catalog could not compare the records and withholds ontology_iri_check too.",
+            _SCOPE["places"],
             "The catalog excludes files seen only in undecided submissions away from the "
             "ontology IRI. A file’s declaration of the ontology IRI does not establish who made the file. "
             "The count unreviewed_submissions gives the number of submissions with files excluded this way. "
