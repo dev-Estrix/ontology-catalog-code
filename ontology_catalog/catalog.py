@@ -183,6 +183,8 @@ def _render(rows, site, run, base_url, preview, records=None):
         if key:
             listed.append(row)
             emit(f"ontologies/{key}", detail, record)
+    # The home page and API index share submission order, independent of filenames.
+    listed.sort(key=lambda row: row["number"])
     index = exchange.index(listed, run, base_url)
     index["unavailable_submissions"] = unavailable
     project = repository()

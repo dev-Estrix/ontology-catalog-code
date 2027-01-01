@@ -1890,6 +1890,21 @@ class Jobs(TestCase):
                 self.assertNotIn("shows property names only for the listed reading", opening(before))
                 self.assertEqual(Markup(before).ids.count(anchor), 1)
 
+    def test_home_and_api_index_follow_numeric_submission_order(self):
+        keys = {}
+        for number in (40, 4, 100, 10):
+            address = f"{ORIGIN}/tree-{number}"
+            self.source.routes[address] = 200, turtle(address)
+            self.submit(number, address)
+            keys[number] = self.approve(number, address)
+        site = self.site("ordered")
+        expected = [keys[n] for n in (4, 10, 40, 100)]
+        home = Markup((site / "index.html").read_text())
+        links = [link for link in home.links if link.startswith("ontologies/") and link.endswith("/index.html")]
+        self.assertEqual(links, [f"ontologies/{key}/index.html" for key in expected])
+        index = load(site / "api/v1/index.json")
+        self.assertEqual([entry["id"] for entry in index["ontologies"]], expected)
+
     def test_api_gives_the_readings_of_a_listing_as_recorded(self):
         """A program can hold each of them to the digest in the history. A waiting submission has no history."""
         def check(number, name):
