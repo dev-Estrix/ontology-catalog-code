@@ -9,6 +9,7 @@ body:
         Enter the web address at which the ontology can be retrieved. Most often this is the ontology's own IRI.
         You enter nothing else: the catalog reads every fact from the file. The number of this page is your reference.
         This page and the address are public. Leave out passwords and tokens. An address with a question mark is not accepted.
+        The catalog reads the form as you send it. To give another address, send a new form.
   - type: input
     id: address
     attributes:

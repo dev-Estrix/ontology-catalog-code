@@ -64,14 +64,16 @@ class WorkflowCommands(unittest.TestCase):
 
     def test_a_submission_has_one_run_at_a_time_and_one_text_for_both_jobs(self):
         text = workflow("intake")
-        self.assertIn("  group: intake-${{ github.event.issue.number || inputs.number }}\n  cancel-in-progress: false", text)
+        self.assertIn("  group: intake-${{ github.event_name }}-${{ github.event.issue.number || inputs.number }}\n  cancel-in-progress: false", text)
         steps = [step for step in text.split("      - name: ") if step.startswith("Take the submission")]
         self.assertEqual(len(steps), 2)
         for step in steps:
             event, other = step.split("          else\n")[:2]
             self.assertIn(""".issue.body // ""' "$GITHUB_EVENT_PATH" > "$RUNNER_TEMP/body.txt\"""", event)
             self.assertNotIn("gh api", event)
-            self.assertIn("(.number <= $NUMBER)", other)
+            self.assertIn('(.created_at <= \\"$until\\")) or (.number == $NUMBER)', other)
+            self.assertIn("sort --unique", other)
+            self.assertNotIn("| length", other)
         self.assertEqual(*[step[step.index("if ["):step.index("account=")] for step in steps])
 
     def test_list(self):

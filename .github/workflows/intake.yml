@@ -13,8 +13,9 @@ on:
 permissions: {}
 
 concurrency:
-  # One run at a time for each submission. Of the runs that wait, GitHub keeps the newest.
-  group: intake-${{ github.event.issue.number || inputs.number }}
+  # One run at a time for each submission and each kind of start. Of the runs that wait, GitHub keeps the newest,
+  # so a reopening cannot cancel a run that a maintainer started by hand.
+  group: intake-${{ github.event_name }}-${{ github.event.issue.number || inputs.number }}
   cancel-in-progress: false
 
 env:
@@ -60,11 +61,16 @@ jobs:
           if [ "$GITHUB_EVENT_NAME" = "issues" ]; then
             # The form as it stood when this run was started. Both jobs take the same text, whatever is edited meanwhile.
             jq --raw-output '.issue.body // ""' "$GITHUB_EVENT_PATH" > "$RUNNER_TEMP/body.txt"
-            since="$(jq --raw-output '.issue.updated_at | fromdateiso8601 - 86400 | todateiso8601' "$GITHUB_EVENT_PATH")"
+            until="$(jq --raw-output '.issue.updated_at' "$GITHUB_EVENT_PATH")"
           else
             gh api "repos/$GITHUB_REPOSITORY/issues/$NUMBER" --jq '.body // ""' > "$RUNNER_TEMP/body.txt"
-            since="$(date --utc --date='24 hours ago' +%Y-%m-%dT%H:%M:%SZ)"
+            until="$(date --utc +%Y-%m-%dT%H:%M:%SZ)"
           fi
+          case "$until" in
+            [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]Z) ;;
+            *) echo "This run has no usable time for its submission."; exit 1 ;;
+          esac
+          since="$(jq --null-input --raw-output --arg t "$until" '$t | fromdateiso8601 - 86400 | todateiso8601')"
           account="$(gh api "repos/$GITHUB_REPOSITORY/issues/$NUMBER" --jq '.user.login')"
           level="$(gh api "repos/$GITHUB_REPOSITORY/collaborators/$account/permission" --jq .permission 2>/dev/null || echo none)"
           case "$level" in
@@ -73,10 +79,11 @@ jobs:
               echo 0 > "$RUNNER_TEMP/open.txt"
               ;;
             *)
-              # The day before this run was started, up to this submission: later ones do not change what it is told.
+              # The account's submissions of the day before this run was started, and this one, each counted once.
+              # Later ones do not change what this one is told, and a reopened one is held to the day of its reopening.
               gh api --method GET --paginate "repos/$GITHUB_REPOSITORY/issues" -f state=all -f creator="$account" -f since="$since" -f per_page=100 \
-                --jq "map(select((.pull_request | not) and (.created_at >= \"$since\") and (.number <= $NUMBER))) | length" > "$RUNNER_TEMP/pages.txt"
-              awk '{ n += $1 } END { print n + 0 }' "$RUNNER_TEMP/pages.txt" > "$RUNNER_TEMP/open.txt"
+                --jq ".[] | select((.pull_request | not) and (((.created_at >= \"$since\") and (.created_at <= \"$until\")) or (.number == $NUMBER))) | .number" > "$RUNNER_TEMP/numbers.txt"
+              sort --unique "$RUNNER_TEMP/numbers.txt" | wc -l | tr -d ' ' > "$RUNNER_TEMP/open.txt"
               ;;
           esac
       - name: Decide what this run checks
@@ -135,11 +142,16 @@ jobs:
           if [ "$GITHUB_EVENT_NAME" = "issues" ]; then
             # The form as it stood when this run was started. Both jobs take the same text, whatever is edited meanwhile.
             jq --raw-output '.issue.body // ""' "$GITHUB_EVENT_PATH" > "$RUNNER_TEMP/body.txt"
-            since="$(jq --raw-output '.issue.updated_at | fromdateiso8601 - 86400 | todateiso8601' "$GITHUB_EVENT_PATH")"
+            until="$(jq --raw-output '.issue.updated_at' "$GITHUB_EVENT_PATH")"
           else
             gh api "repos/$GITHUB_REPOSITORY/issues/$NUMBER" --jq '.body // ""' > "$RUNNER_TEMP/body.txt"
-            since="$(date --utc --date='24 hours ago' +%Y-%m-%dT%H:%M:%SZ)"
+            until="$(date --utc +%Y-%m-%dT%H:%M:%SZ)"
           fi
+          case "$until" in
+            [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]Z) ;;
+            *) echo "This run has no usable time for its submission."; exit 1 ;;
+          esac
+          since="$(jq --null-input --raw-output --arg t "$until" '$t | fromdateiso8601 - 86400 | todateiso8601')"
           account="$(gh api "repos/$GITHUB_REPOSITORY/issues/$NUMBER" --jq '.user.login')"
           level="$(gh api "repos/$GITHUB_REPOSITORY/collaborators/$account/permission" --jq .permission 2>/dev/null || echo none)"
           case "$level" in
@@ -147,10 +159,11 @@ jobs:
               echo 0 > "$RUNNER_TEMP/open.txt"
               ;;
             *)
-              # The day before this run was started, up to this submission: later ones do not change what it is told.
+              # The account's submissions of the day before this run was started, and this one, each counted once.
+              # Later ones do not change what this one is told, and a reopened one is held to the day of its reopening.
               gh api --method GET --paginate "repos/$GITHUB_REPOSITORY/issues" -f state=all -f creator="$account" -f since="$since" -f per_page=100 \
-                --jq "map(select((.pull_request | not) and (.created_at >= \"$since\") and (.number <= $NUMBER))) | length" > "$RUNNER_TEMP/pages.txt"
-              awk '{ n += $1 } END { print n + 0 }' "$RUNNER_TEMP/pages.txt" > "$RUNNER_TEMP/open.txt"
+                --jq ".[] | select((.pull_request | not) and (((.created_at >= \"$since\") and (.created_at <= \"$until\")) or (.number == $NUMBER))) | .number" > "$RUNNER_TEMP/numbers.txt"
+              sort --unique "$RUNNER_TEMP/numbers.txt" | wc -l | tr -d ' ' > "$RUNNER_TEMP/open.txt"
               ;;
           esac
       - name: Place the result and record it; if another run wrote first, place it again on the new state
