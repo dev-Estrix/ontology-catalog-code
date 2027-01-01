@@ -118,9 +118,9 @@ class LiveReader(TestCase):
                 self.assertEqual(result["owl"]["documents"][1]["ontology_iri"], LEAF)
 
     def test_relative_names_in_turtle_rest_on_the_address_of_the_file(self):
-        """OWL API's own parser puts each of them behind the last slash of the base.
+        """OWL API's own parser would put each of them behind the last slash of the base.
 
-        Then the two readers disagree about a sound file that names itself by '<>', and it can never be listed.
+        Then the two readers would disagree about a sound file that names itself by '<>', and it could not be listed.
         """
         body = '{0} a owl:Ontology .\n{1} a owl:AnnotationProperty .\n{2} a owl:Class ; {3} "Green" .\n'
         full = [f"<{ROOT}>", f"<{ROOT}#note>", f"<{ROOT}#Tree>", f"<{ROOT}#note>"]

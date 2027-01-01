@@ -38,7 +38,8 @@ class Explanations(TestCase):
             stop = explain("retry-later", imported=imported)
             self.assertIn("asked the catalog to wait", stop["cause"])
             self.assertIn("says nothing about the file or its address", stop["actor"])
-            self.assertIn("seven days", stop["remedy"])
+            # How long the catalog itself waits depends on who met the pause. Only a page can know that.
+            self.assertEqual(stop["remedy"], "Check again when the pause is over.")
             # The pause can follow HTTP 503, and it can lack a named end.
             self.assertNotRegex(" ".join(stop.values()), "429|period")
 
@@ -144,7 +145,7 @@ class Explanations(TestCase):
         self.assertIn("cannot tell why", reason["remedy"])
         self.assertIn("submitter", reason["actor"])
         self.assertIn("correct the import", explain("status-not-200", imported=True, status=404)["actor"])
-        # Only a listing is held back for seven days. An unlisted submission reads this sentence too.
+        # This sentence gives only what the server asked for.
         long = explain("too-many-requests", detail={"retry_after_seconds": 999999999})["remedy"]
         self.assertIn("Allow at least 999999999 seconds", long)
         self.assertNotIn("seven days", long)

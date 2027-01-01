@@ -21,7 +21,7 @@ _STOPS = {
         "Use a stable document address without the question mark and query.", _SUBMITTER),
     "retry-later": (
         "The server of this address, or of one it leads to, asked the catalog to wait.",
-        "Check again when the pause is over, or after seven days if it is longer.",
+        "Check again when the pause is over.",
         "This pause says nothing about the file or its address."),
     "run-limit": (
         "The daily check reached its time limit before it asked for this file.",

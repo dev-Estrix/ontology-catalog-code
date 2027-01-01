@@ -25,7 +25,7 @@ The catalog keeps no copy of a file that it retrieves. It keeps the record of th
 Every result carries one of four labels.
 
 - **Complete as read.** Both readers finished the ontology's file and its imports. The evidence says what limits remain on what they understood.
-- **Incomplete as read.** The axiom reader reported some axioms, and something stayed open: a check stopped, the two readers disagreed, a statement was left unread, or the reader had to guess what an undeclared annotation property is. The result says which.
+- **Incomplete as read.** The axiom reader reported some axioms, and something stayed open: a check stopped, the two readers disagreed, a statement was left unread, or an annotation property had no declaration that the reader could confirm. The result says which.
 - **No request made, no file received, no complete file confirmed, or no axioms read.** The check gave no usable reading of the axioms. Either the catalog made no request, because the address did not meet its rules or a daily check ended before this file's turn; or no file arrived; or the catalog could not confirm that the whole file arrived; or its readers could not read the file or found no axioms in it. The result says why. The catalog's records name this outcome `refused`.
 - **Catalog error.** The catalog could not produce a reliable result. This says nothing about the file.
 
