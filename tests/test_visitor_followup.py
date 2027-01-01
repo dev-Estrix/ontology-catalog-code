@@ -209,6 +209,12 @@ class VisitorFollowup(unittest.TestCase):
         self.assertNotIn("nobody needs to act yet", page)
         self.item["history"][1]["imports"] = [imported]
         self.assertIn("nobody needs to act yet", text(pages.listing(self.item)))
+        del self.item["history"][1]["imports"]
+        self.item["history"][1]["imports_as_in"] = 1
+        html = pages.listing(self.item)
+        self.assertIn("nobody needs to act yet", text(html))
+        self.assertIn("returned a file on 2026-01-03", text(html))
+        self.assertIn('The same as at <a href="#check-1">check 1</a>.', html)
         doc["stop"] = latest["stop"] = stops.explain("retry-later", imported=True)
         self.assertIn("recorded waiting period", text(pages.listing(self.item)))
         pending = register.pending(12, self.address, latest)

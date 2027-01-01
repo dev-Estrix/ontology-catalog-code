@@ -31,6 +31,14 @@ class Documents(TestCase):
         with self.assertRaises(ValueError):
             validate_documents(docs, address, partial=partial)
 
+    def test_no_recorded_name_holds_a_query(self):
+        for field, value in (("ontology_iri", ROOT + "?a"), ("version_iri", ROOT + "?a#v"),
+                             ("other_headers", [ROOT + "?a"]), ("imports", [LEAF, LEAF + "?a"])):
+            with self.subTest(field=field):
+                validate_documents([self.root, self.leaf], ROOT)
+                self.reject([dict(self.root, **{field: value}), self.leaf], partial=True)
+        validate_documents([dict(self.root, version_iri=ROOT + "#v?a"), self.leaf], ROOT)
+
     def test_scope(self):
         validate_documents([self.root, self.leaf], ROOT)
         self.reject([self.root])

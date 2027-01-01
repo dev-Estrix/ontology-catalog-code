@@ -109,6 +109,18 @@ class EvidenceTests(TestCase):
                 with self.assertRaises(ValueError):
                     evidence.validate(result, ROOT)
 
+    def test_no_name_in_the_axiom_report_holds_a_query(self):
+        self.report.update(with_imports=False, closure_axioms=None, code="axiom-scope")
+        for doc in self.report["documents"]:
+            doc.update(undeclared_annotations=None)
+        for field, value in (("ontology_iri", ROOT + "?a"), ("version_iri", ROOT + "?a#v"), ("imports", [LEAF + "?a"])):
+            with self.subTest(field=field):
+                report = evidence.decode(evidence.packed(self.report))
+                evidence.combine(self.headers, report)
+                report["documents"][0][field] = value
+                with self.assertRaises(ValueError):
+                    evidence.combine(self.headers, report)
+
     def test_same_files_and_readings(self):
         result = evidence.combine(self.headers, self.report)
         self.assertEqual(evidence.validate(result, ROOT)["outcome"], "complete")

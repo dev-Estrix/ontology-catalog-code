@@ -7,7 +7,8 @@ from unittest import TestCase
 from unittest.mock import patch
 
 from ontology_catalog import evidence, history
-from ontology_catalog.reading import inspect
+from ontology_catalog.reading import MAX_DOCUMENTS, inspect
+from ontology_catalog.stops import explain
 from tests.practice import LEAF, ROOT, Practice, turtle
 from tests.test_evidence import answer
 
@@ -129,9 +130,53 @@ class HistoryTests(TestCase):
         history.append(self.path, self.listed)
         self.assertTrue(self.path.read_bytes().startswith(prefix))
         events = history.load_history(self.path)
-        self.assertEqual(["imports" in event for event in events], [True, False, True])
+        self.assertEqual(["imports" in event for event in events], [True, False, False])
+        self.assertEqual([event.get("imports_as_in") for event in events], [None, None, 1])
         self.assertTrue(all(history.matches(event, self.listed) for event in events))
         self.assertEqual(events[-1]["previous_sha256"], old["event_sha256"])
+
+    def test_unchanged_imports_name_the_line_that_lists_them(self):
+        other = deepcopy(self.listed)
+        other["documents"][1]["sha256"] = "1" * 64
+        other = evidence.combine(evidence.reading(other["documents"], reader=evidence.HEADER), other["owl"])
+        for check in (self.listed, self.listed, other, evidence.fault(), other, self.listed):
+            history.append(self.path, dict(check, checked_at="2099-02-01T14:10:00Z"))
+        rows = history.load_history(self.path)
+        self.assertEqual([row.get("imports_as_in") for row in rows], [None, 1, None, None, 3, 1])
+        self.assertEqual([len(row["imports"]) if "imports" in row else None for row in rows], [1, None, 1, 0, None, None])
+        self.assertEqual(rows[2]["imports"][0]["sha256"], "1" * 64)
+        self.assertTrue(history.matches(rows[-1], dict(self.listed, checked_at="2099-02-01T14:10:00Z")))
+
+    def test_a_line_can_only_name_an_earlier_line_with_a_list(self):
+        for check in (self.listed, evidence.fault(), self.listed):
+            history.append(self.path, dict(check, checked_at="2099-02-01T14:10:00Z"))
+        lines = self.path.read_bytes().splitlines(keepends=True)
+        row = evidence.decode(lines[-1])
+        self.assertEqual(row["imports_as_in"], 1)
+        imports = evidence.decode(lines[0])["imports"]
+        for bad in (dict(row, imports_as_in=n) for n in (0, -2, 2, 3, 4, True, "1", None, [1])):
+            self.refused(lines[:-1], bad)
+        self.refused(lines[:-1], dict(row, imports=imports))
+        first = evidence.decode(lines[0])
+        del first["imports"]
+        self.refused([], dict(first, imports_as_in=1))
+
+    def refused(self, before, row):
+        with self.subTest(row=row.get("imports_as_in")):
+            row = {k: v for k, v in row.items() if k != "event_sha256"}
+            row["event_sha256"] = evidence.digest(row)
+            self.path.write_bytes(b"".join(before) + evidence.packed(row) + b"\n")
+            with self.assertRaises(ValueError):
+                history.load_history(self.path)
+
+    def test_bound_covers_every_import_that_a_check_can_have(self):
+        self.assertLessEqual(MAX_DOCUMENTS - 1, history.MOST_IMPORTS)
+
+    def test_a_line_does_not_say_on_which_side_a_connection_broke(self):
+        for code in ("connect-failed", "tls-failed", "answer-not-read", "body-cut"):
+            words = history.reason({"code": code, "status": None, "imported": False})
+            self.assertTrue(explain(code)["cause"].startswith(words))
+            self.assertNotIn("side", words)
 
     def test_extensions_are_kept_and_covered_by_the_event_digest(self):
         history.append(self.path, self.listed)

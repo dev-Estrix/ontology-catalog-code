@@ -199,6 +199,8 @@ def _timeline(row):
 
 
 def _import_facts(event, retained):
+    if earlier := event.get("imports_as_in"):
+        return _fact("Imported files", f'The same as at <a href="#check-{earlier}">check {earlier}</a>.')
     imports = event.get("imports")
     if "documents" in event and "reading_sha256" not in event:
         imports = [dict(doc, header_read=bool(doc.get("syntax"))) for doc in event["documents"][1:]]
@@ -225,7 +227,7 @@ def _event_evidence(row):
     if len(events) < 2:
         return ""
     retained = {}
-    if any("imports" not in event for event in events):
+    if any("imports" not in event and "imports_as_in" not in event for event in events):
         for field in ("listed", "last_successful", "latest", "alternate", "submitted"):
             reading = row.get(field)
             if reading and "documents" in reading:
@@ -249,7 +251,7 @@ def _event_evidence(row):
 
 
 def _first_seen(listed, current, events, single):
-    """A compact event identifies the set, not the digest of each import."""
+    """Compare fingerprints, since older events do not hold the digest of each import."""
     fingerprint = current.get("fingerprint")
     if not events or not fingerprint or fingerprint == listed.get("fingerprint"):
         return f"The catalog saw this change at the check on {_date(current)}"
@@ -354,9 +356,12 @@ def _limitation(reading):
             and report.get("root_alone") and report.get("with_imports"))
 
 
-def _import_was_read(event, address):
+def _import_was_read(events, event, address):
+    # A line can name the earlier one that holds the same list.
+    earlier = event.get("imports_as_in")
+    imports = (events[earlier - 1] if earlier else event).get("imports", [])
     return any(d.get("asked") == address and not d.get("query_omitted")
-               and d.get("sha256") and d.get("header_read") for d in event.get("imports", []))
+               and d.get("sha256") and d.get("header_read") for d in imports)
 
 
 def _prior_file(row, reading, doc):
@@ -375,7 +380,8 @@ def _prior_file(row, reading, doc):
                 earlier.append(check)
                 break
     if doc.get("depth"):
-        earlier.extend(e for e in row.get("history", []) if _import_was_read(e, address))
+        events = row.get("history", [])
+        earlier.extend(e for e in events if _import_was_read(events, e, address))
     elif address == target(row.get("listed_address") or ""):
         earlier.extend(e for e in row.get("history", []) if e.get("read") and e.get("root_sha256"))
     return max((r for r in earlier if r["checked_at"] < reading["checked_at"]),
@@ -440,7 +446,7 @@ def _stop_words(stop, row, reading, doc, limitation=False):
     if prior:
         events = row.get("history", [])
         before = events[-2] if len(events) >= 2 else {}
-        once = (_import_was_read(before, doc["asked"]) if imported else before.get("read"))
+        once = (_import_was_read(events, before, doc["asked"]) if imported else before.get("read"))
         if (once and code == "status-not-200" and status == 404
                 and reading is row.get("latest") and row.get("key") and not _withdrawn(row)):
             remedy, actor = "Nobody needs to act yet.", ""

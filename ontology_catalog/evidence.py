@@ -6,7 +6,7 @@ import json
 import re
 
 from .reading import MAX_TOTAL, MAX_BYTES, header_settings, reading, target
-from .checks import _iri, validate_documents
+from .checks import _name, validate_documents
 from .disclosure import counted
 from .stops import explain
 from .fetch import WORDS, RULES
@@ -106,11 +106,11 @@ def _compare(report, docs):
                              "file_names", "undeclared_annotations", "undeclared_examples"})
         require(isinstance(row["imports"], list))
         for iri in row["imports"]:
-            _iri(iri)
+            _name(iri)
         require(len(row["imports"]) == len(set(row["imports"])))
         for name in ("ontology_iri", "version_iri"):
             if row[name] is not None:
-                _iri(row[name])
+                _name(row[name])
         for name in ("axioms", "unparsed", "guessed", "logical_axioms", "guessed_annotations", "file_names", "undeclared_annotations"):
             require(row[name] is None or count(row[name]))
         for field in ("unparsed", "guessed", "undeclared_annotations"):

@@ -64,7 +64,9 @@ class PreviewTests(TestCase):
                 self.assertTrue(detail["practice"] and detail["simulated"])
                 for event in detail["history"]:
                     record = listing.split(f'id="check-{event["ordinal"]}"', 1)[1].split("</details>", 1)[0]
-                    for doc in event["imports"]:
+                    if "imports_as_in" in event:
+                        self.assertIn(f'href="#check-{event["imports_as_in"]}"', record)
+                    for doc in event.get("imports", []):
                         self.assertIn(doc["asked"], record)
                         self.assertIn(doc["version_iri"] or "None declared", record)
                         self.assertIn(doc["sha256"] or "No complete file received", record)

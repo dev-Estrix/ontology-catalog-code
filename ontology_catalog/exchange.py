@@ -201,8 +201,11 @@ def about():
             "null until a curator lists the submission.",
             "Each full reading records the files it checked in documents. For an import, look there for its own "
             "version_iri and sha256.",
-            "In a history event, imports lists attempted imports. An empty list means none were attempted. "
-            "Older events lack this field and cannot establish which imports were checked.",
+            "In a history event, imports lists the recorded imports. An empty list means that no import request was "
+            "recorded. After a catalog error, requests may have been made without a record.",
+            "An event may give imports_as_in in place of imports. It is the ordinal of an earlier event in the same "
+            "history, whose imports list applies to this event too. Older events lack both fields and cannot "
+            "establish which imports were checked.",
             "For each import, asked records the address and query_omitted flags a removed query. "
             "A null sha256 means no complete file arrived. A null version_iri means no version IRI was found "
             "if header_read is true. Otherwise the version is unknown.",

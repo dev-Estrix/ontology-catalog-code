@@ -43,6 +43,12 @@ def _iri(value, limit=2000):
     return parts
 
 
+def _name(value):
+    # No reader records a query, which can hide a token. Refuse one here, where the fault stays with one result.
+    _iri(value)
+    _check("?" not in value.partition("#")[0])
+
+
 def _address(value, limit=2000):
     parts = _iri(value, limit)
     _check(parts.scheme in ("http", "https") and "#" not in value and "?" not in value)
@@ -162,7 +168,7 @@ def validate_documents(documents: list, address: str, *, partial=False):
         others = doc["other_headers"]
         _check(type(others) is list)
         for other in others:
-            _iri(other)
+            _name(other)
         _check(others == sorted(set(others)) and doc["ontology_iri"] not in others)
         title = doc["title"]
         if title is None:
@@ -185,18 +191,18 @@ def validate_documents(documents: list, address: str, *, partial=False):
             continue
         _check(doc["bytes"] > 0 and doc["syntax"] in ("Turtle", "RDF/XML", "OWL/XML"))
         if doc["ontology_iri"] is not None:
-            _iri(doc["ontology_iri"])
+            _name(doc["ontology_iri"])
         elif doc["syntax"] != "OWL/XML":
             _check(not names and doc["version_iri"] is title is None)
         if doc["version_iri"] is not None:
-            _iri(doc["version_iri"])
+            _name(doc["version_iri"])
         if depth and target not in {n.partition("#")[0] for n in (doc["ontology_iri"], doc["version_iri"]) if n}:
             _check((final and "import_note" not in doc) or
                    doc.get("import_note") == ("different-iri" if doc["ontology_iri"] else "no-header"))
         else:
             _check("import_note" not in doc)
         for name in names:
-            _iri(name)
+            _name(name)
         _check(names == sorted(set(names)))
         for name in names:
             name = name.partition("#")[0]

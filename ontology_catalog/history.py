@@ -43,23 +43,31 @@ def project(listed, last_successful, latest):
 
 
 # Lines are never rewritten. A later version may add fields but must not
-# remove a field or require a new one of older lines.
+# remove a field or require a new one of older lines. Programs before
+# 'imports' refuse a line that holds it, and then every run stops. If the
+# program is ever set back that far, this file has to stay.
 _FIELDS = {
     "ordinal", "previous_sha256", "event_sha256", "checked_at", "outcome", "code", "status", "imported",
     "received", "read", "root_sha256", "fingerprint", "answered_sha256", "reading_sha256", "ontology_iri", "version_iri",
 }
 
 _IMPORT_FIELDS = {"asked", "version_iri", "sha256", "header_read", "query_omitted"}
+# As many as one check can have beside its main file. It may rise and never fall.
+MOST_IMPORTS = 99
 
 
 def reason(row):
-    """Say why a check stopped. A line keeps the code and no sentence, so that a sentence can be corrected later."""
+    """Say why a check stopped. A line keeps the code and no sentence, so that a sentence can be corrected later.
+
+    Nor does it keep the detail of a stop, so it cannot say on which side a broken connection broke.
+    """
     try:
         words = explain(row["code"], status=row["status"], imported=row["imported"])
     except KeyError:
         # No stop, or a code that the program has retired since.
         return None
-    return f"{words['where']} {words['cause']}" if row["code"] == "status-not-200" else words["cause"]
+    cause = words["cause"].removesuffix(" The problem could be on either side.")
+    return f"{words['where']} {cause}" if row["code"] == "status-not-200" else cause
 
 
 def progress(reading):
@@ -84,7 +92,7 @@ def _main_facts(reading):
     }
 
 
-def _event(reading, ordinal, previous):
+def _event(reading, earlier):
     docs = reading["documents"]
     root = docs[0] if docs else {}
     received, read = progress(reading)
@@ -92,17 +100,21 @@ def _event(reading, ordinal, previous):
     source = next((d for d in docs if stop and d.get("stop") == stop), root)
     status = source.get("status")
     imported = bool(source.get("depth"))
+    imports = [
+        {"asked": doc["asked"], "version_iri": doc["version_iri"], "sha256": doc["sha256"],
+         "header_read": bool(doc["syntax"]), "query_omitted": doc["query_omitted"]}
+        for doc in docs[1:]
+    ]
+    # Imports seldom change from one day to the next. Name the newest line that
+    # holds the same list, so that the history does not repeat it every day.
+    same = next((e["ordinal"] for e in reversed(earlier) if imports and e.get("imports") == imports), None)
     row = {
-        "ordinal": ordinal,
-        "previous_sha256": previous,
+        "ordinal": len(earlier) + 1,
+        "previous_sha256": earlier[-1]["event_sha256"] if earlier else None,
         **_main_facts(reading),
         "status": status, "imported": imported,
         "received": received, "read": read,
-        "imports": [
-            {"asked": doc["asked"], "version_iri": doc["version_iri"], "sha256": doc["sha256"],
-             "header_read": bool(doc["syntax"]), "query_omitted": doc["query_omitted"]}
-            for doc in docs[1:]
-        ],
+        **({"imports_as_in": same} if same else {"imports": imports}),
         "fingerprint": None if reading["stop"] else reading["fingerprint"],
         "answered_sha256": digest(sorted((d["asked"], d["answered"]) for d in docs)),
     }
@@ -119,7 +131,7 @@ def _verify_imports(row):
     # The bounds on saved imports and identifier lengths may rise but must
     # never fall. Earlier lines must survive tighter rules for new checks.
     imports = row["imports"]
-    require(type(imports) is list and len(imports) <= 99)
+    require(type(imports) is list and len(imports) <= MOST_IMPORTS)
     require(not imports or row["root_sha256"])
     require(not row["imported"] or imports)
     seen = set()
@@ -141,7 +153,11 @@ def _verify_imports(row):
 
 def _verify(row, earlier):
     require(type(row) is dict and row.keys() >= _FIELDS)
-    if "imports" in row:
+    if "imports_as_in" in row:
+        n = row["imports_as_in"]
+        require("imports" not in row and type(n) is int and 0 < n <= len(earlier) and earlier[n - 1].get("imports"))
+        _verify_imports(dict(row, imports=earlier[n - 1]["imports"]))
+    elif "imports" in row:
         _verify_imports(row)
     require(type(row["ordinal"]) is int and row["ordinal"] == len(earlier) + 1)
     require(row["previous_sha256"] == (earlier[-1]["event_sha256"] if earlier else None))
@@ -203,7 +219,7 @@ def append(history_file: Path, reading: dict) -> bool:
     try:
         fcntl.flock(lock, fcntl.LOCK_EX)
         events = _stored(history_file)
-        row = _event(reading, len(events) + 1, events[-1]["event_sha256"] if events else None)
+        row = _event(reading, events)
         _verify(row, events)
         temp = NamedTemporaryFile(dir=folder, delete=False)
         try:
