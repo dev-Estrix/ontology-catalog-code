@@ -43,7 +43,7 @@ def project(listed, last_successful, latest):
 
 
 # Lines are never rewritten. Lines of the first version also hold the sentence of their day, under 'reason'.
-# A field added later needs its own accepted set in the same way.
+# To add a field, keep this set for the lines already written, and accept a second set beside it.
 _FIELDS = {
     "ordinal", "previous_sha256", "event_sha256", "checked_at", "outcome", "code", "status", "imported",
     "received", "read", "root_sha256", "fingerprint", "answered_sha256", "reading_sha256", "ontology_iri", "version_iri",
@@ -96,7 +96,7 @@ def _event(reading, ordinal, previous):
 
 
 def matches(history_row, reading) -> bool:
-    """The newest line must name the exact check and copy its facts. What was concluded then is not judged anew."""
+    """The newest line must name the exact check and copy its main facts. What was concluded then is not judged anew."""
     copied = ("checked_at", "outcome", "code", "root_sha256", "reading_sha256", "ontology_iri", "version_iri")
     expected = _event(reading, history_row["ordinal"], history_row["previous_sha256"])
     return all(history_row[field] == expected[field] for field in copied)

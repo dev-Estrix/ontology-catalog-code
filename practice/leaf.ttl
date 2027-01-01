@@ -6,3 +6,4 @@
 
 dcterms:title a owl:AnnotationProperty .
 <#Leaf> a owl:Class .
+<#Vein> a owl:Class .

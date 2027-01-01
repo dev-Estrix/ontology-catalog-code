@@ -26,9 +26,9 @@ class PracticeSiteTests(unittest.TestCase):
             out = Path(tmp) / "site"
             catalog.build(data, out, records=records, base_url=BASE)
             leaf = URIRef(BASE + "/practice/leaf.ttl")
-            for filename, title, term, imports in (
-                ("grove.ttl", "Grove", "Tree", {leaf}),
-                ("leaf.ttl", "Leaf", "Leaf", set()),
+            for filename, title, terms, imports in (
+                ("grove.ttl", "Grove", {"Tree"}, {leaf}),
+                ("leaf.ttl", "Leaf", {"Leaf", "Vein"}, set()),
             ):
                 with self.subTest(filename=filename):
                     content = (out / "practice" / filename).read_bytes()
@@ -39,7 +39,7 @@ class PracticeSiteTests(unittest.TestCase):
                     self.assertEqual(set(graph.subjects(RDF.type, OWL.Ontology)), {header})
                     self.assertEqual(set(graph.objects(header, DCTERMS.title)), {Literal(title, lang="en")})
                     self.assertEqual(set(graph.objects(header, OWL.imports)), imports)
-                    self.assertEqual(set(graph.subjects(RDF.type, OWL.Class)), {URIRef(address + "#" + term)})
+                    self.assertEqual(set(graph.subjects(RDF.type, OWL.Class)), {URIRef(address + "#" + term) for term in terms})
                     self.assertIn((DCTERMS.title, RDF.type, OWL.AnnotationProperty), graph)
 
     def test_site_links_follow_the_repository_or_custom_base(self):
