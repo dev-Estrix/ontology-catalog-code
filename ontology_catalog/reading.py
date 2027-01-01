@@ -14,7 +14,8 @@ from urllib.parse import urlsplit
 from .stops import explain
 from .fetch import shown, WORDS
 
-ACCEPT = "application/rdf+xml, text/turtle, application/owl+xml, application/xml;q=0.8, */*;q=0.1"
+# The forms of a file that the catalog reads, in the order in which it asks for them.
+FORMS = {"RDF/XML": "application/rdf+xml", "Turtle": "text/turtle", "OWL/XML": "application/owl+xml"}
 MAX_DOCUMENTS = 100
 MAX_DEPTH = 5
 MAX_BYTES = 256 * 1024 * 1024
@@ -35,6 +36,33 @@ def repository():
 def user_agent():
     home = repository()
     return f"OntologyCatalog/1 (+{home}/issues)" if home else "OntologyCatalog/1 (offline tests)"
+
+
+def accept_header(form=None):
+    """Ask for a file in this form first, or else in the fixed order.
+
+    No two weights are equal. A server with two forms of equal weight can send one today and the other tomorrow. Some
+    servers only look for a name in the header, and not at its weight. So every header holds the same names.
+    """
+    names = sorted(FORMS.values(), key=lambda name: name != FORMS.get(form))
+    return "{}, {};q=0.9, {};q=0.8, application/xml;q=0.7, */*;q=0.1".format(*names)
+
+
+# What a stored document can have been asked for with. The last one, with three equal weights, is sent no more.
+ACCEPTS = (*map(accept_header, FORMS),
+           "application/rdf+xml, text/turtle, application/owl+xml, application/xml;q=0.8, */*;q=0.1")
+
+
+def form_first(document):
+    """The form to ask for first, so that a check sends again the header that brought this file of a listed reading.
+
+    After the header with equal weights, the server's own label tells which form it chose, or else the syntax does. The
+    label only selects one of the three headers. No text of a server ever enters a request.
+    """
+    for form in FORMS:
+        if document["accept"] == accept_header(form):
+            return form
+    return next((form for form, name in FORMS.items() if name == document["media_type"]), document["syntax"])
 
 
 def target(address):
@@ -124,12 +152,13 @@ def reading(documents, *, stop=None, fault=False, reader=None):
     }
 
 
-def _receive(address, folder, transport, budget=None):
+def _receive(address, folder, transport, budget=None, form=None):
     budget = budget or Budget()
+    accept = accept_header(form)
     # Files live in a fresh directory per document. Paths never enter a reading.
     folder.mkdir(mode=0o700)
     response = transport.fetch(
-        address, accept=ACCEPT, user_agent=user_agent(), max_redirects=MAX_REDIRECTS,
+        address, accept=accept, user_agent=user_agent(), max_redirects=MAX_REDIRECTS,
         max_bytes=min(MAX_BYTES, budget.remaining),
         timeout_seconds=TIMEOUT, seconds_left=budget.deadline - monotonic(),
         out_dir=folder, blocked_hosts=budget.waiting(),
@@ -150,7 +179,7 @@ def _receive(address, folder, transport, budget=None):
         if value is not None and (len(value) > 2048 or not value.isprintable() or "file:/" in value.lower()
                                   or (field == "etag" and "/" in value)):
             document[field] = None
-    document["accept"] = ACCEPT
+    document["accept"] = accept
     document["plain_http"] = any(
         url and url.lower().startswith("http:") for url in
         [address, document["answered"], *(h["address"] for h in document["hops"])]
@@ -198,8 +227,11 @@ def _receive(address, folder, transport, budget=None):
     return document, path, None
 
 
-def collect(address, folder, transport, budget=None):
-    """Record the root first. Each distinct requested address counts once."""
+def collect(address, folder, transport, budget=None, forms=None):
+    """Record the root first. Each distinct requested address counts once.
+
+    `forms` names by its address the form to ask for first, for each file of a listed reading. See form_first.
+    """
     from .header import HeaderError
     from .first_reader import isolated_header
     from rdflib import __version__
@@ -224,7 +256,8 @@ def collect(address, folder, transport, budget=None):
             return stopped(limit)
         if not depth and transport.check_address(url) is not None:
             return stopped("address-not-accepted")
-        document, path, code = _receive(url, folder / str(len(documents)), transport, budget)
+        document, path, code = _receive(url, folder / str(len(documents)), transport, budget,
+                                        (forms or {}).get(shown(url)))
         if path is not None:
             path = path.rename(path.parent / "document")
         document.update(depth=depth, imported_by=parent)

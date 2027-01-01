@@ -7,7 +7,7 @@ import re
 from urllib.parse import urlsplit
 
 from .disclosure import private_iri
-from .reading import ACCEPT, ENCODINGS, MAX_BYTES, MAX_DEPTH, MAX_DOCUMENTS, MAX_REDIRECTS, MAX_TOTAL, stop_facts
+from .reading import ACCEPTS, ENCODINGS, MAX_BYTES, MAX_DEPTH, MAX_DOCUMENTS, MAX_REDIRECTS, MAX_TOTAL, stop_facts
 
 
 _FIELDS = frozenset((
@@ -73,7 +73,7 @@ def _address(value, limit=2000):
 
 def _transfer(doc, failed):
     stage = doc.get("stage")
-    _check(doc["accept"] == ACCEPT and type(doc["query_omitted"]) is bool)
+    _check(doc["accept"] in ACCEPTS and type(doc["query_omitted"]) is bool)
     _stamp(doc["started"])
     _stamp(doc["finished"])
     _check(doc["started"] <= doc["finished"])

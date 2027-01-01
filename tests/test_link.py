@@ -47,7 +47,7 @@ class TransferEvidence(unittest.TestCase):
         self.assertEqual(doc["answered"], ADDRESS)
         self.assertEqual(doc["ontology_iri"], "https://files.example/tree")
         self.assertEqual(doc["syntax"], "Turtle")
-        self.assertEqual(doc["accept"], reading.ACCEPT)
+        self.assertEqual(doc["accept"], reading.accept_header())
         self.assertEqual(doc["media_type"], "text/turtle")
         self.assertEqual(doc["etag"], '"tree-1"')
         self.assertEqual(doc["last_modified"], STAMP)

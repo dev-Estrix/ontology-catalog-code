@@ -9,7 +9,7 @@ from .checks import _address, _iri
 from .evidence import digest, require, utc
 from . import waits
 from .fetch import check_address
-from .reading import target, utc_now
+from .reading import form_first, target, utc_now
 from .register import active, frees_its_address
 
 
@@ -160,7 +160,8 @@ def check_plan(records, data, only="", *, allow_missing=False):
     return {"execution": execution(), "kind": "check", "only": only, "wait": waiting, "items": [
         {"ref": row["key"], "address": row["listed_address"], "stop": None, "hosts": sorted(hosts[row["key"]]),
          "before": row["history"][-1]["event_sha256"], "latest": row["latest"]["checked_at"],
-         "listed": digest([row["number"], row["listed_address"], row["listed"]])}
+         "listed": digest([row["number"], row["listed_address"], row["listed"]]),
+         "forms": {doc["asked"]: form for doc in row["listed"]["documents"] if (form := form_first(doc))}}
         for row in rows if row.get("status") != "withdrawn" and (not only or row["key"] == only)
     ]}
 

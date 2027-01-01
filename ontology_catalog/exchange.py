@@ -295,6 +295,12 @@ def about():
             "last_successful. Without a header there is no identifier to compare.",
             "If identity_notice is present, the latest ontology IRI conflicts with another listing or an "
             "earlier catalog entry. The listed reading and its identifiers still stand.",
+            "In a document, accept is the Accept header of the request that the catalog made, or had prepared, for "
+            "this file. A server that holds a file in several forms can choose by it. So a client that sends the same "
+            "header can receive the same bytes. A check of a listing sends the header of the listed reading again for "
+            "each of its files. One header is sent no more, ‘application/rdf+xml, text/turtle, application/owl+xml, "
+            "application/xml;q=0.8, */*;q=0.1’. For a file that was asked for with it, a check asks first for the "
+            "form in which the file came, if that is known.",
             "When present, first_checked_at gives the time of the first recorded submission check.",
             "In an unlisted submission, recorded_at is the time at which the catalog recorded the latest check. In a "
             "history event, it is the time at which that check was recorded. It can be hours after checked_at. "

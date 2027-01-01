@@ -28,12 +28,12 @@ def _stopped(code, rule=None):
     return result
 
 
-def _collect(folder, address, transport, budget):
+def _collect(folder, address, transport, budget, forms=None):
     if code := address_stop(address):
         detail = check_address(address) if code == "address-not-accepted" else None
         return _stopped(code, detail["rule"] if detail else None)
     folder.mkdir(mode=0o700)
-    return protect(collect(address, folder, transport, budget))
+    return protect(collect(address, folder, transport, budget, forms))
 
 
 def _transfer(folder, item, intake, transport, blocked):
@@ -45,7 +45,7 @@ def _transfer(folder, item, intake, transport, blocked):
         first = _stopped(item["stop"], item.get("rule"))
     else:
         # Every reading states the limits for a whole check, so each has a budget of its own.
-        first = _collect(folder / "source", address, transport, Budget(blocked))
+        first = _collect(folder / "source", address, transport, Budget(blocked), forms=item.get("forms"))
         if intake and (iri := secondary(address, first)):
             alternate = _collect(folder / "alternate", iri, transport, Budget(blocked))
     return {"submitted": first, "alternate": alternate}
