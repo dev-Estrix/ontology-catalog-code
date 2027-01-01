@@ -4,7 +4,7 @@ import os
 import re
 from urllib.parse import unquote, urlsplit
 
-from . import history, keys
+from . import earlier, history, keys
 from .catalog import number, submissions
 from .disclosure import WITHHELD
 from .evidence import MAX_RESULT, digest, load, packed, require, successful, utc, validate
@@ -53,10 +53,20 @@ def practice(address):
 
 
 def candidate(submitted, alternate):
-    """Choose an address only when its own document establishes the identity."""
-    if alternate and alternate["syntax"] and alternate["ontology_iri"] == submitted["ontology_iri"]:
+    """Choose an address only when its own document establishes the identity.
+
+    A file elsewhere can write the IRI with another ending. That must not hide the file at the IRI itself.
+    """
+    if alternate and alternate["syntax"] and _same_name(alternate["ontology_iri"], submitted["ontology_iri"]):
         return submitted["ontology_iri"], alternate
     return None, submitted
+
+
+def _same_name(one, other):
+    try:
+        return one == other or keys.normalized(one) == keys.normalized(other)
+    except keys.Incomparable:
+        return False
 
 
 def pending(n, address, submitted, alternate=None):
@@ -207,16 +217,13 @@ def _issue(records, active_rows, row):
     for other in active_rows.values():
         if identity == _identity(other["listed"]["ontology_iri"], other["listed_address"]):
             require(other["practice"] == row["practice"])
-            return None, [], other["number"], False
+            return None, [], other["number"], "both"
         require(keys.normalized(target(address)) != keys.normalized(target(other["listed_address"])))
-    from .earlier import prior
-    # The listed address is this one or the IRI itself.
-    known = prior(records, iri, row["address"])
+    known = earlier.match(records, row)
     if known:
-        key, former, by_address = known
-        require(not row["practice"] and keys.valid(key) and key not in active_rows)
-        return key, former, None, by_address
-    return keys.draw(active_rows), [], None, False
+        require(not row["practice"] and keys.valid(known.key) and known.key not in active_rows)
+        return known.key, known.former_ids, None, known.by
+    return keys.draw(active_rows), [], None, "both"
 
 
 def _recorded(row):
@@ -290,14 +297,24 @@ def approve(n, address, records, data, answer, marker, *, decided_at=None):
             return finish(f"The listed reading for {key} is already current.", key)
     else:
         try:
-            key, former_ids, duplicate, by_address = _issue(records, known, row)
+            key, former_ids, duplicate, by = _issue(records, known, row)
+        except keys.Incomparable:
+            return finish("The catalog cannot compare an identifier or an address of this form with its earlier "
+                          "entries yet. No listing changed.")
+        except earlier.Conflict as conflict:
+            names = " and ".join(f"‘{name}’" for name in conflict.former_ids)
+            return finish(f"This file does not agree with an earlier entry of the catalog: {names}. Its address or its "
+                          "ontology IRI is on record there, and the rest differs. A curator must check the identity. "
+                          "No listing changed.")
         except ValueError:
             return finish("The catalog cannot uniquely match the identifier. A curator must check the identity.")
         if duplicate:
             save(data / "submissions" / f"{n}.json", dict(row, duplicate_of=duplicate))
             return finish(f"Review the existing listing at #{duplicate}. No second key was issued.")
-        if by_address:
-            note = (f" This key was issued earlier for ‘{former_ids[0]}’. Only the address matches that entry, "
+        if by != "both":
+            fact = ("Only the address matches that entry" if by == "address" else
+                    "Only the ontology IRI matches that entry, and this address is not on record for it")
+            note = (f" This key was issued earlier for ‘{former_ids[0]}’. {fact}, "
                     "so check that this file is the same ontology.")
         row.update(key=key, former_ids=former_ids, day_added=utc_now()[:10])
         recheck(data, dict(row, listed=result), result, row.pop("recorded_at", None))

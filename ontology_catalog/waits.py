@@ -76,13 +76,13 @@ def _waits(data):
 
 
 def end(data, host, moment):
-    """Return when a host's pause ends, by the answers that had come in at one moment.
+    """Return when the pause ends that held back a submission at one moment. None means that none is on record.
 
     A later answer starts a pause of its own. It does not move a time that was already told.
     """
     folder = _waits(data) / digest(host)
     rows = _records(folder) if folder.exists() else ()
-    return max((until for row, until in rows if row["finished"] <= moment), default=None)
+    return max((until for row, until in rows if row["finished"] <= moment < until), default=None)
 
 
 def current(data):

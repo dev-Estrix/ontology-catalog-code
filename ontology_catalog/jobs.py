@@ -60,9 +60,12 @@ def binding(job):
 
 
 def held_back(row):
-    """Tell whether a server's pause kept the catalog from asking for the submitted address itself."""
+    """Tell whether a pause kept the catalog from asking any server for the submitted address.
+
+    A redirect is an answer. The server that gave it was asked, and only its six hours protect it.
+    """
     docs = row["latest"]["documents"]
-    return bool(docs and docs[0]["asked"] == target(row["address"])
+    return bool(docs and docs[0]["asked"] == target(row["address"]) and not docs[0]["hops"]
                 and (docs[0].get("stop") or {}).get("code") == "retry-later")
 
 
@@ -74,7 +77,11 @@ def next_check(row, data):
     if held_back(row):
         # It can be checked when that pause has ended. If a pause holds back only an import or
         # the ontology's own IRI, other servers were asked as usual, and the six hours stay.
-        return waits.end(data, waits.way(row["latest"]["documents"][0])[-1], checked)
+        # They stay as well if no record of the catalog shows a pause at that time.
+        doc = row["latest"]["documents"][0]
+        until = waits.end(data, waits.way(doc)[0], doc["started"])
+        if until:
+            return until
     return (datetime.fromisoformat(checked) + timedelta(hours=6)).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 

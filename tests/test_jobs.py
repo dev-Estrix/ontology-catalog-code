@@ -493,26 +493,28 @@ class Jobs(TestCase):
         over = datetime.fromisoformat(answered) + timedelta(minutes=10)
         self.source.routes[OTHER] = 200, turtle(OTHER)
         self.source.asked.clear()
-        # The second address leads to the waiting server, and the third is on it.
+        # The second address leads to the waiting server, so its own server was asked. The third is on the waiting one.
         end = over.strftime("%Y-%m-%dT%H:%M:%SZ")
-        for n, address in ((2, moved), (3, OTHER)):
+        for n, address, held in ((2, moved, False), (3, OTHER, True)):
             self.submit(n, address)
-            self.assertEqual(catalog.submissions(self.data)[n]["latest"]["stop"]["code"], "retry-later")
-            self.assertEqual(jobs.next_check(catalog.submissions(self.data)[n], self.data), end)
+            row = catalog.submissions(self.data)[n]
+            self.assertEqual(row["latest"]["stop"]["code"], "retry-later")
+            self.assertEqual(jobs.held_back(row), held)
+            self.assertEqual(jobs.next_check(row, self.data) == end, held)
         self.assertEqual(self.source.asked, [moved])
         for seconds, checked in ((-1, 0), (0, 1)):
             moment = (over + timedelta(seconds=seconds)).strftime("%Y-%m-%dT%H:%M:%SZ")
-            with patch("ontology_catalog.jobs.utc_now", return_value=moment), \
+            with self.subTest(moment=moment), patch("ontology_catalog.jobs.utc_now", return_value=moment), \
                     patch("ontology_catalog.reading.Budget.waiting", lambda budget: set()):
-                for n, address in ((2, moved), (3, OTHER)):
-                    with self.subTest(n=n, moment=moment):
-                        self.assertEqual(self.submit(n, address)["checked"], checked)
-                        if not checked:
-                            self.assertIn(end, self.reply.read_text())
-                            self.assertIn("asked the catalog to wait", self.reply.read_text())
-                            self.assertNotIn("six hours", self.reply.read_text())
-                # The first submission was asked and answered. Its six hours stay.
-                self.assertEqual(self.submit(1, OTHER)["checked"], 0)
+                self.assertEqual(self.submit(3, OTHER)["checked"], checked)
+                if not checked:
+                    self.assertIn(end, self.reply.read_text())
+                    self.assertIn("asked the catalog to wait", self.reply.read_text())
+                    self.assertNotIn("six hours", self.reply.read_text())
+                # A server was asked for each of the others, and it answered. Their six hours stay.
+                for n, address in ((1, OTHER), (2, moved)):
+                    self.assertEqual(self.submit(n, address)["checked"], 0)
+                    self.assertIn("six hours", self.reply.read_text())
 
     def test_pause_at_the_ontology_iri_alone_keeps_the_six_hours(self):
         self.source = Patient()
@@ -529,13 +531,22 @@ class Jobs(TestCase):
         checked = datetime.fromisoformat(row["latest"]["checked_at"])
         self.assertEqual(datetime.fromisoformat(jobs.next_check(row, self.data)), checked + timedelta(hours=6))
 
-    def test_submission_held_back_by_a_pause_that_left_no_record_is_free(self):
+    def test_claim_of_a_pause_that_is_not_on_record_keeps_the_six_hours(self):
+        """A file that took over the reading job could claim one, to be checked again and again."""
         self.source = Patient()
-        with patch("ontology_catalog.waits.current", return_value={"example.org": "2099-01-01T00:00:00Z"}):
-            self.submit()
-        self.assertEqual(catalog.submissions(self.data)[1]["latest"]["stop"]["code"], "retry-later")
-        self.assertEqual(self.submit()["checked"], 1)
-        self.assertEqual(catalog.submissions(self.data)[1]["latest"]["outcome"], "complete")
+        for n, finished in ((1, None), (2, "2026-01-01T00:00:00Z")):
+            with self.subTest(finished=finished):
+                if finished:
+                    # This one was over long before the claim.
+                    waits.record(self.data, [{"documents": [{"status": 429, "answered": ROOT, "finished": finished,
+                                                             "retry_after_seconds": 60}]}])
+                with patch("ontology_catalog.waits.current", return_value={"example.org": "2099-01-01T00:00:00Z"}):
+                    self.submit(n)
+                row = catalog.submissions(self.data)[n]
+                self.assertTrue(jobs.held_back(row))
+                checked = datetime.fromisoformat(row["latest"]["checked_at"])
+                self.assertEqual(datetime.fromisoformat(jobs.next_check(row, self.data)), checked + timedelta(hours=6))
+                self.assertEqual(self.submit(n)["checked"], 0)
 
     def test_pause_named_with_503_holds_back_the_next_file_of_the_same_server(self):
         self.source, second = Patient(), OTHER + "2"
@@ -1030,32 +1041,23 @@ class Jobs(TestCase):
                         self.assertEqual(report, {"checked": 1, "not_checked": 0, "missing": 1})
                         self.assertEqual(row["latest"]["stop"]["code"], "catalog-error")
 
-    def test_skip_needs_a_pause_on_record_and_a_start_after_the_saved_check(self):
+    def test_skip_cannot_have_begun_before_the_saved_check(self):
         self.source = Patient()
-        finished = utc_now()
-        for n, recorded in enumerate((True, False), 1):
-            with self.subTest(recorded=recorded), patch.dict(os.environ, GITHUB_EVENT_NAME="issues"):
-                address = ORIGIN + f"/{n}"
-                with patch("ontology_catalog.waits.current", return_value={"example.org": "2099-01-01T00:00:00Z"}):
-                    self.submit(n, address)
-                checked = datetime.fromisoformat(catalog.submissions(self.data)[n]["latest"]["checked_at"])
-                if recorded:
-                    waits.record(self.data, [{"documents": [{"status": 429, "answered": address, "finished": finished,
-                                                             "retry_after_seconds": 600}]}])
-                with patch.object(jobs, "retry_at", return_value="2099-01-01T00:00:00Z"):
-                    self.prepare(n, address)
-                summary = load(self.out / "summary.json")
-                if recorded:
-                    summary["started"] = (checked - timedelta(seconds=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
-                    save(self.out / "summary.json", summary)
-                now = (checked + timedelta(minutes=11)).strftime("%Y-%m-%dT%H:%M:%SZ")
-                with patch.object(jobs, "utc_now", return_value=now), patch.object(reading, "utc_now", return_value=now), \
-                        patch("ontology_catalog.accept.utc_now", return_value=now):
-                    self.assertEqual(self.command(*self.accept), {"checked": 1, "not_checked": 0, "missing": 1})
-                self.assertEqual(catalog.submissions(self.data)[n]["latest"]["stop"]["code"], "catalog-error")
-                # No pause stays on record for the next case.
-                for path in (self.data / "runs").rglob("*.json"):
-                    path.unlink()
+        waits.record(self.data, [{"documents": [{
+            "status": 429, "answered": ROOT, "finished": utc_now(), "retry_after_seconds": 600}]}])
+        with patch.dict(os.environ, GITHUB_EVENT_NAME="issues"):
+            self.submit()
+            checked = datetime.fromisoformat(catalog.submissions(self.data)[1]["latest"]["checked_at"])
+            self.prepare()
+            summary = load(self.out / "summary.json")
+            self.assertFalse(summary["binding"]["requested"])
+            summary["started"] = (checked - timedelta(seconds=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
+            save(self.out / "summary.json", summary)
+            now = (checked + timedelta(minutes=11)).strftime("%Y-%m-%dT%H:%M:%SZ")
+            with patch.object(jobs, "utc_now", return_value=now), patch.object(reading, "utc_now", return_value=now), \
+                    patch("ontology_catalog.accept.utc_now", return_value=now):
+                self.assertEqual(self.command(*self.accept), {"checked": 1, "not_checked": 0, "missing": 1})
+        self.assertEqual(catalog.submissions(self.data)[1]["latest"]["stop"]["code"], "catalog-error")
 
     def test_wait_in_a_discarded_result_only_counts_in_the_log(self):
         from ontology_catalog import waits

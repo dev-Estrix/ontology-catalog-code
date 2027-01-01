@@ -202,6 +202,8 @@ class Waits(TestCase):
         self.assertEqual(waits.end(self.data, _HOST, _FINISHED), "2026-01-01T00:01:00Z")
         self.assertEqual(waits.end(self.data, _HOST, later), "2026-01-01T00:10:30Z")
         self.assertIsNone(waits.end(self.data, _HOST, "2025-12-31T23:59:59Z"))
+        # Nothing was held back once the last pause was over.
+        self.assertIsNone(waits.end(self.data, _HOST, "2026-01-01T00:10:30Z"))
         self.assertIsNone(waits.end(self.data, "other.example.org", later))
 
     def test_directory_and_record_links_are_refused(self):

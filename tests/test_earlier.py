@@ -4,8 +4,8 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from ontology_catalog.earlier import _load, prior
-from ontology_catalog.keys import BFO, valid
+from ontology_catalog.earlier import Conflict, RegisterFault, _load, match, prior
+from ontology_catalog.keys import BFO, Incomparable, valid
 
 
 RECORDS = Path(__file__).resolve().parents[1] / "catalog"
@@ -13,7 +13,15 @@ ONE = dict(key="one", former_id="a", ontology_iri="https://example.org/A#",
            submit_first="https://example.org/A#", submit_second="https://files.example.org/one")
 TWO = dict(key="two", former_id="b", ontology_iri=None,
            submit_first="http://example.org/B", submit_second="https://files.example.org/two")
+THREE = dict(key="three", former_id="c", ontology_iri="https://example.org/C", submit_first=None,
+             submit_second="https://files.example.org/three")
 OTHER = "https://example.org/unrelated"
+
+
+def submission(iri, entered, listed=None):
+    """What `match` needs of a saved submission. An older one can lack its listed address."""
+    row = {"address": entered, "latest": {"ontology_iri": iri}}
+    return dict(row, listed_address=listed) if listed else row
 
 
 class EarlierTests(unittest.TestCase):
@@ -29,43 +37,74 @@ class EarlierTests(unittest.TestCase):
         self.assertEqual(sum(r["submit_first"] is not None for r in rows), 166)
         self.assertEqual(sum(r["submit_second"] is not None for r in rows), 109)
 
-    def test_absent_changed_or_unreserved_stops(self):
+    def test_damaged_register_is_a_fault_of_the_catalog(self):
         with tempfile.TemporaryDirectory() as folder:
             records = Path(folder)
-            with self.assertRaises(ValueError):
-                prior(records, None, OTHER)
+            with self.assertRaises(RegisterFault):
+                match(records, submission(None, OTHER))
             (records / "november-keys.json").write_text(json.dumps([ONE]))
-            with self.assertRaises(ValueError):
-                prior(records, None, OTHER)
+            with self.assertRaises(RegisterFault):
+                match(records, submission(None, OTHER))
         with patch("ontology_catalog.earlier.reserved", return_value=frozenset()):
-            with self.assertRaises(ValueError):
-                prior(RECORDS, None, OTHER)
+            with self.assertRaises(RegisterFault):
+                match(RECORDS, submission(None, OTHER))
+        # A caller that asks a curator about a ValueError never takes this for a question about the submission.
+        self.assertFalse(issubclass(RegisterFault, ValueError))
+
+    @patch("ontology_catalog.earlier._load", return_value=[ONE, TWO, THREE])
+    def test_what_speaks_for_an_entry(self, _):
+        one, two = ONE["ontology_iri"], "https://example.org/B-as-the-file-has-it"
+        names = {"one": "a", "two": "b", "three": "c"}
+        for iri, entered, listed, key, by in (
+            # November has an IRI, and the file declares it.
+            (one, ONE["submit_second"], None, "one", "both"), (one, OTHER, one, "one", "both"),
+            ("http://EXAMPLE.org/A/", OTHER, ONE["submit_first"], "one", "both"),
+            (one, "https://example.org/A#Tree", None, "one", "both"),
+            # The IRI itself is no recorded address of this entry. Reading the file there is enough.
+            (THREE["ontology_iri"], OTHER, THREE["ontology_iri"], "three", "both"),
+            (THREE["ontology_iri"] + "/", OTHER, None, "three", "iri"),
+            (one, OTHER, None, "one", "iri"), ("http://EXAMPLE.org/A/", OTHER, None, "one", "iri"),
+            # One of the two states no IRI.
+            (None, "http://FILES.example.org/one/", None, "one", "address"),
+            (None, "https://example.org/B#", None, "two", "address"),
+            (None, TWO["submit_second"], None, "two", "address"), (two, TWO["submit_first"], None, "two", "address"),
+            (two, TWO["submit_second"] + "#Tree", two, "two", "address"),
+            (TWO["submit_first"], OTHER, TWO["submit_first"], "two", "address"),
+        ):
+            with self.subTest(iri=iri, entered=entered, listed=listed):
+                found = match(RECORDS, submission(iri, entered, listed))
+                self.assertEqual((found.key, found.former_ids, found.by), (key, [names[key]], by))
+        for iri in (None, "https://example.org/a"):
+            self.assertIsNone(match(RECORDS, submission(iri, OTHER)))
 
     @patch("ontology_catalog.earlier._load", return_value=[ONE, TWO])
-    def test_matches(self, _):
-        self.assertEqual(prior(RECORDS, "http://EXAMPLE.org/A/", OTHER), ("one", ["a"], False))
-        self.assertEqual(prior(RECORDS, ONE["ontology_iri"], ONE["submit_second"]), ("one", ["a"], False))
-        self.assertEqual(prior(RECORDS, None, "http://FILES.example.org/one/"), ("one", ["a"], True))
-        self.assertEqual(prior(RECORDS, None, "https://example.org/B#"), ("two", ["b"], True))
-        self.assertEqual(prior(RECORDS, None, TWO["submit_second"]), ("two", ["b"], True))
-        self.assertIsNone(prior(RECORDS, None, OTHER))
-        self.assertIsNone(prior(RECORDS, "https://example.org/a", OTHER))
-        # November recorded no IRI for this entry. One that the file declares now contradicts nothing.
-        for iri, address in ((OTHER, TWO["submit_first"]), (OTHER, TWO["submit_second"]), (TWO["submit_first"], OTHER)):
-            with self.subTest(iri=iri, address=address):
-                self.assertEqual(prior(RECORDS, iri, address), ("two", ["b"], True))
+    def test_entries_that_do_not_agree_are_named(self, _):
+        for iri, entered, listed, names in (
+            (OTHER, ONE["submit_first"], None, ["a"]), (OTHER, ONE["submit_second"], OTHER, ["a"]),
+            (ONE["submit_second"], OTHER, None, ["a"]), (ONE["ontology_iri"], TWO["submit_first"], None, ["a", "b"]),
+            # A file elsewhere declares an address of an entry as its IRI. It was not read there.
+            (TWO["submit_first"], OTHER, None, ["b"]), (TWO["submit_second"], OTHER, OTHER, ["b"]),
+            (TWO["submit_first"], ONE["submit_second"], None, ["a", "b"]),
+        ):
+            with self.subTest(iri=iri, entered=entered, listed=listed), self.assertRaises(Conflict) as stop:
+                match(RECORDS, submission(iri, entered, listed))
+            self.assertEqual(stop.exception.former_ids, names)
+        with self.assertRaises(Incomparable):
+            match(RECORDS, submission("urn:example:a", OTHER))
 
-    @patch("ontology_catalog.earlier._load", return_value=[ONE, TWO])
-    def test_conflicting_leads(self, _):
-        for iri, address in [(OTHER, ONE["submit_first"]), (OTHER, ONE["submit_second"]), (ONE["submit_second"], OTHER),
-                             (ONE["ontology_iri"], TWO["submit_first"]), (TWO["submit_first"], ONE["submit_second"]),
-                             ("", OTHER)]:
-            with self.subTest(iri=iri, address=address), self.assertRaises(ValueError):
-                prior(RECORDS, iri, address)
-
-    def test_ambiguous(self):
+    def test_two_entries_of_one_name(self):
         duplicate = dict(ONE, key="three", former_id="c")
         with patch("ontology_catalog.earlier._load", return_value=[ONE, duplicate]):
             for iri in (ONE["ontology_iri"], None):
-                with self.assertRaises(ValueError):
-                    prior(RECORDS, iri, ONE["submit_second"])
+                with self.assertRaises(Conflict) as stop:
+                    match(RECORDS, submission(iri, ONE["submit_second"]))
+                self.assertEqual(stop.exception.former_ids, ["a", "c"])
+
+    @patch("ontology_catalog.earlier._load", return_value=[ONE, TWO])
+    def test_prior_answers_the_same_for_one_address(self, _):
+        self.assertEqual(prior(RECORDS, ONE["ontology_iri"], ONE["submit_second"]), ("one", ["a"], False))
+        self.assertEqual(prior(RECORDS, ONE["ontology_iri"], OTHER), ("one", ["a"], True))
+        self.assertEqual(prior(RECORDS, OTHER, TWO["submit_second"]), ("two", ["b"], True))
+        self.assertIsNone(prior(RECORDS, None, OTHER))
+        with self.assertRaises(ValueError):
+            prior(RECORDS, TWO["submit_first"], OTHER)

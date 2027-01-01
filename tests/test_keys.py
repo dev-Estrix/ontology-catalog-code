@@ -2,7 +2,7 @@
 
 from unittest import TestCase
 
-from ontology_catalog.keys import BFO, draw, normalized, valid, reserved
+from ontology_catalog.keys import BFO, Incomparable, draw, normalized, valid, reserved
 
 
 def choices(sequence):
@@ -51,8 +51,14 @@ class KeyTests(TestCase):
                     "https://example.org/Leaf#green", "https://example.org/%4Ceaf"):
             self.assertNotEqual(base, normalized(iri))
 
+    def test_written_default_port_says_nothing_new(self):
+        for iri in ("https://example.org:443/Leaf", "HTTP://example.org:80/Leaf#", "https://example.org:443/Leaf/"):
+            self.assertEqual(normalized(iri), normalized("https://example.org/Leaf"))
+        self.assertEqual(normalized("https://example.org:443"), normalized("https://example.org"))
+
     def test_unsupported_inputs_do_not_bypass_review(self):
-        for iri in ("", None, "urn:leaf", "https://example.org:443/Leaf",
-                    "https://example.org/Leaf?q=1"):
-            with self.assertRaises(ValueError):
+        for iri in ("", None, "urn:leaf", "https://example.org:80/Leaf", "http://example.org:443/Leaf",
+                    "https://example.org:8443/Leaf", "https://example.org:4430/Leaf", "https://example.org:/Leaf",
+                    "https://example.org/Leaf?q=1", "https://a:443@example.org/Leaf", "https://example.org/a#b#c"):
+            with self.subTest(iri=iri), self.assertRaises(Incomparable):
                 normalized(iri)

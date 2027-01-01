@@ -9,6 +9,12 @@ BFO = "oc-bf000088"
 _ALPHABET = "0123456789abcdefghjkmnpqrstvwxyz"
 _SPELLING = re.compile(rf"oc-([{_ALPHABET}]{{6}})[0-9]{{2}}")
 _WEB = re.compile(r"https?://([A-Za-z0-9.-]+)([/#][^?#]*(?:#[^?#]*)?)?", re.ASCII | re.I)
+_DEFAULT_PORT = re.compile(r"(?i)(http(?=://[^/#:]*:80(?:[/#]|$))|https(?=://[^/#:]*:443(?:[/#]|$)))"
+                           r"(://[^/#:]*):[0-9]+")
+
+
+class Incomparable(ValueError):
+    """A name of a form that the catalog cannot compare with others yet, such as 'urn:' or one with a query."""
 
 
 def _key(body):
@@ -52,12 +58,12 @@ def draw(used_keys: Iterable[str], choose=secrets.choice) -> str:
 
 
 def normalized(iri: str) -> str:
-    """Flag potential conflicts for HTTP(S) IRIs with an ASCII host, no port or query.
+    """Flag potential conflicts for HTTP(S) IRIs with an ASCII host and no query.
 
-    Keep the original IRI in the record. Unsupported forms raise ValueError
-    so a curator can review the identity before a key is issued.
+    Keep the original IRI in the record. A written default port says nothing new. Unsupported
+    forms raise an error so a curator can review the identity before a key is issued.
     """
-    match = _WEB.fullmatch(iri) if isinstance(iri, str) else None
+    match = _WEB.fullmatch(_DEFAULT_PORT.sub(r"\1\2", iri, count=1)) if isinstance(iri, str) else None
     if not match or iri.count("#") > 1 or any(c.isspace() for c in iri):
-        raise ValueError("Cannot compare this ontology IRI")
+        raise Incomparable("Cannot compare this ontology IRI")
     return match[1].lower().removesuffix(".") + (match[2] or "").rstrip("/#")

@@ -58,6 +58,46 @@ class EarlierAddress(TestCase):
         self.assertEqual(self.listed()["key"], key)
         self.assertIn("Only the address matches the November entry", self.before_approval)
 
+    def test_declared_address_of_an_entry_is_no_address_of_the_file(self):
+        """The file stands elsewhere, and the entry's own address gives a web page."""
+        self.entries(("trees", None, NAME, None))
+        self.assertIsNone(self.listed(own=False))
+        self.assertIn("does not agree with an earlier entry of the catalog: ‘trees’", self.reply.read_text())
+
+    def test_file_elsewhere_that_declares_the_iri_is_told_to_the_curator(self):
+        key, = self.entries(("trees", NAME, NAME, MIRROR))
+        row = self.listed(own=False)
+        self.assertEqual((row["key"], row["listed_address"]), (key, ROOT))
+        self.assertIn("issued earlier for ‘trees’. Only the ontology IRI matches", self.reply.read_text())
+        self.assertIn("this address is not on record for it", self.reply.read_text())
+
+    def test_other_ending_of_the_iri_does_not_hide_the_file_at_the_iri(self):
+        key, = self.entries(("trees", NAME, NAME, None))
+        self.source.routes = {ROOT: (200, turtle(NAME + "#")), NAME: (200, turtle(NAME, version=NAME + "/real"))}
+        self.submit()
+        self.assertEqual(self.approve(), key)
+        row = register.active(self.records, self.data)[key]
+        self.assertEqual((row["listed_address"], row["listed"]["version_iri"]), (NAME + "#", NAME + "/real"))
+        self.assertNotIn("issued earlier", self.reply.read_text())
+
+    def test_two_names_are_compared_as_written_before_their_forms(self):
+        def chosen(one, other):
+            return register.candidate({"ontology_iri": one}, {"syntax": "Turtle", "ontology_iri": other})[0]
+
+        for name in ("urn:example:a", "https://files.example.org:8443/a", NAME):
+            self.assertEqual(chosen(name, name), name)
+            self.assertIsNone(chosen(name, name + "b"))
+            self.assertIsNone(chosen(name, None))
+        self.assertEqual(chosen(NAME + "#", NAME + "/"), NAME + "#")
+
+    def test_name_that_cannot_be_compared_is_no_fault(self):
+        self.entries(("trees", NAME, NAME, None))
+        for n, name in enumerate(("urn:example:trees", "https://files.example.org:8443/trees", "doi:10.1000/1"), 1):
+            self.source.routes = {ORIGIN + f"/{n}": (200, turtle(name))}
+            self.submit(n, ORIGIN + f"/{n}")
+            self.assertIsNone(self.approve(n, ORIGIN + f"/{n}"))
+            self.assertIn("cannot compare an identifier or an address of this form", self.reply.read_text())
+
     def test_entry_with_the_same_iri_needs_no_remark(self):
         key, = self.entries(("trees", NAME, None, ROOT))
         self.assertEqual(self.listed()["key"], key)
@@ -69,11 +109,12 @@ class EarlierAddress(TestCase):
         self.entries(("trees", ORIGIN + "/earlier", None, ROOT))
         self.assertIsNone(self.listed())
         self.assertIn("A curator must check the identity", self.reply.read_text())
+        self.assertIn("‘trees’", self.reply.read_text())
 
     def test_two_entries_need_a_curator(self):
         self.entries(("trees", None, None, ROOT), ("shrubs", None, NAME, None))
         self.assertIsNone(self.listed())
-        self.assertIn("A curator must check the identity", self.reply.read_text())
+        self.assertIn("‘shrubs’ and ‘trees’", self.reply.read_text())
 
     def test_no_entry_draws_a_new_key(self):
         earlier, = self.entries(("trees", None, None, MIRROR))
@@ -82,3 +123,34 @@ class EarlierAddress(TestCase):
         self.assertNotEqual(row["key"], earlier)
         self.assertEqual(row["former_ids"], [])
         self.assertNotIn("issued earlier", self.reply.read_text())
+
+    def test_iri_alone_warns_before_the_curator_decides(self):
+        key, = self.entries(("trees", NAME, MIRROR, None))
+        self.source.routes = {ROOT: (200, turtle(NAME))}
+        self.submit()
+        page = (self.site("before") / "submissions/1/index.html").read_text()
+        for reply in (self.reply.read_text(), page):
+            self.assertIn("The ontology IRI matches the November entry ‘trees’", reply)
+            self.assertIn(key, reply)
+            self.assertIn("not among the addresses recorded", reply)
+            self.assertIn("Before listing", reply)
+            self.assertNotIn("Only the address matches", reply)
+
+    def test_conflict_names_the_earlier_entry_before_a_decision(self):
+        self.entries(("trees", ORIGIN + "/earlier", None, ROOT))
+        self.source.routes = {ROOT: (200, turtle(NAME))}
+        self.submit()
+        page = (self.site("before") / "submissions/1/index.html").read_text()
+        for reply in (self.reply.read_text(), page):
+            self.assertIn("conflicts with the November catalog", reply)
+            self.assertIn("‘trees’", reply)
+            self.assertNotIn("cannot compare this form", reply)
+
+    def test_incomparable_identifier_is_not_a_conflict(self):
+        self.entries(("trees", NAME, None, ROOT))
+        self.source.routes = {ROOT: (200, turtle("urn:example:trees"))}
+        self.submit()
+        page = (self.site("before") / "submissions/1/index.html").read_text()
+        for reply in (self.reply.read_text(), page):
+            self.assertIn("cannot compare this form", reply)
+            self.assertNotIn("conflicts with the November catalog", reply)

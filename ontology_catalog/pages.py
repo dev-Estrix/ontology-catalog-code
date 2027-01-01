@@ -1153,23 +1153,24 @@ def november_notice(records, row):
     if (records is None or row.get("key") or not row.get("address")
             or not successful(latest, latest["ontology_iri"])):
         return ""
-    iri = latest["ontology_iri"]
     try:
-        if iri is not None:
-            keys.normalized(iri)
-        keys.normalized(row["address"])
-    except ValueError:
+        match = earlier.match(records, row)
+    except keys.Incomparable:
         return ("The catalog cannot compare this form of identifier. "
-                "The curator must check the identity before listing.")
-    try:
-        match = earlier.prior(records, iri, row["address"])
-    except ValueError:
-        return ("The catalog could not establish a single match with the November entries. "
+                "The curator can ask the catalog maintainers to review it. Listing is on hold.")
+    except earlier.Conflict as conflict:
+        names = ", ".join(f"‘{name}’" for name in conflict.former_ids)
+        return (f"The submission conflicts with the November catalog ({names}). "
                 "The curator must check the earlier records before listing.")
-    if not match or not match[2]:
+    if not match or match.by == "both":
         return ""
-    return (f"Only the address matches the November entry ‘{match[1][0]}’ ({match[0]}). "
-            "Before listing, the curator must check that the file describes the same ontology.")
+    entry = f"the November entry ‘{match.former_ids[0]}’ ({match.key})"
+    if match.by == "iri":
+        reason = (f"The ontology IRI matches {entry}. The address where the catalog read this file "
+                  "is not among the addresses recorded for that entry.")
+    else:
+        reason = f"Only the address matches {entry}."
+    return reason + " Before listing, the curator must check that the file describes the same ontology."
 
 
 def _detail(row, is_listing, other=None, records=None):
