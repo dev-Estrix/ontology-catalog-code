@@ -670,10 +670,19 @@ def attempt_outcome(row):
 
 
 def address_change(row):
-    if row.get("key") or not row.get("previous_iri_stop_at"):
+    if row.get("key"):
         return ""
-    return ("After two checks failed at the ontology IRI, the candidate address for listing "
-            "changed to the submitted address.")
+    if row.get("previous_iri_stop_at"):
+        return ("After two checks failed at the ontology IRI, the candidate address for listing "
+                "changed to the submitted address.")
+    iri = row["latest"]["ontology_iri"]
+    listed = row.get("listed_address") or row["address"]
+    if iri and listed != row["address"] and target(listed) != target(iri):
+        # The right file is listed. But each daily check would ask for this spelling, such as 'http' for an 'https'.
+        return ("The file at the ontology IRI writes that IRI another way than the submitted file. "
+                "The daily check would ask for the submitted file’s spelling. "
+                "The IRI as the file there writes it can be submitted instead.")
+    return ""
 
 
 def _submission_context(row):
@@ -1256,8 +1265,9 @@ def november_notice(records, row, assigned=()):
     else:
         reason = f"Only the address matches {entry}."
     # A label counts only after the catalog has written exactly this on the issue, so it names the check.
-    return (f"{reason} Before listing, the curator must check that the file read at {latest['checked_at']} "
-            "describes the same ontology.")
+    return " ".join((reason, *match.differences(row),
+                     f"Before listing, the curator must check that the file read at {latest['checked_at']} "
+                     "describes the same ontology."))
 
 
 def _detail(row, is_listing, other=None, records=None, assigned=()):

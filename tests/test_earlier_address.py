@@ -97,6 +97,37 @@ class EarlierAddress(TestCase):
             self.assertIsNone(chosen(name, None))
         self.assertEqual(chosen(NAME + "#", NAME + "/"), NAME + "#")
 
+    def test_other_file_at_the_iri_is_named_as_read_elsewhere(self):
+        """The key would go to a file that the catalog never read at the recorded address."""
+        self.entries(("trees", None, None, ROOT))
+        self.source.routes = {ROOT: (200, turtle(NAME)), NAME: (200, turtle(NAME, version=NAME + "/other"))}
+        self.submit()
+        page = (self.site("before") / "submissions/1/index.html").read_text()
+        for reply in (self.reply.read_text(), page):
+            self.assertIn(f"The recorded address is {ROOT}. The file for listing was read elsewhere", reply)
+            self.assertIn("November recorded no ontology IRI for it.", reply)
+
+    def test_other_spelling_of_the_candidate_address_is_told(self):
+        for n, ending, told in ((1, "/", True), (2, "#", False), (3, "", False)):
+            with self.subTest(ending=ending):
+                site, iri = ORIGIN + f"/{n}", ORIGIN + f"/name{n}"
+                self.source.routes = {site: (200, turtle(iri + ending)), iri: (200, turtle(iri)),
+                                      iri + "/": (200, turtle(iri))}
+                self.submit(n, site)
+                row = catalog.submissions(self.data)[n]
+                self.assertEqual((row["listed_address"], row["latest"]["ontology_iri"]), (iri + ending, iri))
+                page = (self.site(f"before-{n}") / f"submissions/{n}/index.html").read_text()
+                for reply in (self.reply.read_text(), page):
+                    self.assertEqual("another way than the submitted file" in reply, told)
+                self.assertTrue(self.approve(n, site))
+                self.assertNotIn("another way than the submitted file",
+                                 (self.site(f"after-{n}") / f"submissions/{n}/index.html").read_text())
+        # Without a file at the IRI, the entered address is the one for listing. It need not look like the IRI.
+        self.source.routes = {ROOT: (200, turtle(NAME))}
+        self.submit(4)
+        self.assertEqual(catalog.submissions(self.data)[4]["listed_address"], ROOT)
+        self.assertNotIn("another way than the submitted file", self.reply.read_text())
+
     def test_name_that_cannot_be_compared_is_no_fault(self):
         self.entries(("trees", NAME, NAME, None))
         for n, name in enumerate(("urn:example:trees", "https://files.example.org:8443/trees", "doi:10.1000/1"), 1):

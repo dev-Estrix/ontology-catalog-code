@@ -34,10 +34,34 @@ class Conflict(ValueError):
 
 
 class Match(NamedTuple):
-    """One November entry and what speaks for it: 'both', or only the 'iri', or only the 'address'."""
+    """One November entry and what speaks for it: 'both', or only the 'iri', or only the 'address'.
+
+    `address` is the recorded address at which the catalog read a file, and `ontology_iri` the IRI on record.
+    """
     key: str
     former_ids: list[str]
     by: str
+    address: str | None
+    ontology_iri: str | None
+
+    def differences(self, row):
+        """Say what else differs from the entry, in sentences that quote nothing from the submitted file."""
+        facts = []
+        if self.by == "address":
+            if normalized(_place(row.get("listed_address") or row["address"])) != normalized(self.address):
+                # The file at the recorded address names an IRI, and somebody else may hold the address of that IRI.
+                facts.append(f"The recorded address is {self.address}. The file for listing was read elsewhere, "
+                             "at its ontology IRI.")
+            facts.append(f"November recorded the ontology IRI {self.ontology_iri}, and this file declares none."
+                         if self.ontology_iri else "November recorded no ontology IRI for it.")
+        elif self.by == "iri" and row["latest"]["ontology_iri"] != self.ontology_iri:
+            facts.append(f"November wrote the ontology IRI as {self.ontology_iri}, "
+                         "and this file writes it another way.")
+        return facts
+
+
+def _place(address):
+    return address.partition("#")[0]
 
 
 def match(records: Path, row: dict) -> Match | None:
@@ -49,21 +73,20 @@ def match(records: Path, row: dict) -> Match | None:
     """
     iri = row["latest"]["ontology_iri"]
     iri = normalized(iri) if iri is not None else None
-    read_at = {row["address"], row.get("listed_address") or row["address"]}
-    places = {normalized(address.partition("#")[0]) for address in read_at}
+    listed, entered = (normalized(_place(a)) for a in (row.get("listed_address") or row["address"], row["address"]))
     found, against = [], []
     for entry in _load(records):
-        recorded = {normalized(a) for a in (entry["submit_first"], entry["submit_second"]) if a}
+        recorded = {normalized(a): a for a in (entry["submit_first"], entry["submit_second"]) if a}
         declared = normalized(entry["ontology_iri"]) if entry["ontology_iri"] is not None else None
-        here = bool(places & recorded)
+        here = recorded.get(listed) or recorded.get(entered)
         if iri is not None and iri == declared:
-            by = "both" if here or iri in places else "iri"
-            found.append(Match(entry["key"], [entry["former_id"]], by))
+            by = "both" if here or iri in (listed, entered) else "iri"
+            found.append(Match(entry["key"], [entry["former_id"]], by, here, entry["ontology_iri"]))
         elif here and (iri is None or declared is None):
             # One of the two states no IRI, so there is nothing that could contradict the address.
-            found.append(Match(entry["key"], [entry["former_id"]], "address"))
+            found.append(Match(entry["key"], [entry["former_id"]], "address", here, entry["ontology_iri"]))
         elif here or iri in recorded:
             against.append(entry["former_id"])
     if against or len(found) > 1:
-        raise Conflict(sorted(against + [name for match in found for name in match.former_ids]))
+        raise Conflict(sorted(against + [name for entry in found for name in entry.former_ids]))
     return found[0] if found else None

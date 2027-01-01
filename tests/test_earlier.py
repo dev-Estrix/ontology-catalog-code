@@ -77,6 +77,29 @@ class EarlierTests(unittest.TestCase):
         for iri in (None, "https://example.org/a"):
             self.assertIsNone(match(RECORDS, submission(iri, OTHER)))
 
+    @patch("ontology_catalog.earlier._load", return_value=[ONE, TWO, THREE])
+    def test_differences_name_what_november_recorded_and_nothing_of_the_file(self, _):
+        first, second, missing = TWO["submit_first"], TWO["submit_second"], "November recorded no ontology IRI for it."
+        elsewhere = f"The recorded address is {second}. The file for listing was read elsewhere, at its ontology IRI."
+        for iri, entered, listed, address, facts in (
+            (None, ONE["submit_second"], None, ONE["submit_second"], [
+                f"November recorded the ontology IRI {ONE['ontology_iri']}, and this file declares none."]),
+            (OTHER, second + "#Tree", None, second, [missing]), (None, second, None, second, [missing]),
+            # Somebody else may hold the address of the IRI that the file at the recorded address declares.
+            (OTHER, second, OTHER, second, [elsewhere, missing]),
+            # The listed address is on record itself.
+            (first, second, first, first, [missing]),
+            ("http://EXAMPLE.org/A/", OTHER, None, None, [
+                f"November wrote the ontology IRI as {ONE['ontology_iri']}, and this file writes it another way."]),
+            (ONE["ontology_iri"], OTHER, None, None, []),
+            (ONE["ontology_iri"], ONE["submit_second"], None, ONE["submit_second"], []),
+        ):
+            with self.subTest(iri=iri, entered=entered, listed=listed):
+                row = submission(iri, entered, listed)
+                found = match(RECORDS, row)
+                self.assertEqual((found.address, found.differences(row)), (address, facts))
+                self.assertNotIn(OTHER, " ".join(facts))
+
     @patch("ontology_catalog.earlier._load", return_value=[ONE, TWO])
     def test_entries_that_do_not_agree_are_named(self, _):
         for iri, entered, listed, names in (
