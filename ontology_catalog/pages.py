@@ -3,10 +3,11 @@
 from datetime import datetime
 from html import escape
 import re
+from urllib.parse import urlsplit
 
 from .checks import _name
 from .disclosure import WITHHELD
-from .evidence import digest, successful
+from .evidence import digest, disagreement_where, headers_disagree, successful
 from .reading import repository, target
 from .stops import explain
 
@@ -15,7 +16,7 @@ NAME = "Ontology Catalog"
 NOTICE = "Inclusion in the catalog does not imply NCOR endorsement or certification."
 COMPLETE = "Every file was retrieved and read. This says nothing about the ontology’s quality or consistency."
 RUN_ENDED = "The daily check ended before it asked for this file."
-ANNOTATION_LIMIT = "The reader could not confirm a declaration for an annotation property."
+ANNOTATION_LIMIT = explain("axiom-guessed")["cause"]
 ANNOTATION_REVIEW = "A curator can now review this submission with that limitation. It has not been listed."
 OUTCOMES = {
     "complete": "Complete as read",
@@ -358,6 +359,8 @@ def _unrequested_iri(reading):
 def _separate_advice(reading, doc):
     """Keep the remedy and role, without promising another check at the IRI."""
     stop = explain("reader-disagreement") if _disagreements(reading) else reading["stop"]
+    if stop["code"] == "axiom-guessed":
+        stop = explain("axiom-guessed")
     code, status = stop["code"], doc.get("status")
     if code == "status-not-200" and type(status) is int and status >= 500:
         return "The server reported a problem. The publisher can check the server."
@@ -517,8 +520,7 @@ def _disagreements(reading):
     reports = (reading.get("owl") or {}).get("documents", [])
     indices = reading.get("document_indices", range(len(reports)))
     return {i for i, report in zip(indices, reports, strict=True)
-            if type(i) is int and 0 <= i < len(docs) and report.get("axioms") is not None
-            and any(report.get(k) != docs[i].get(k) for k in ("ontology_iri", "version_iri", "imports"))}
+            if type(i) is int and 0 <= i < len(docs) and headers_disagree(report, docs[i])}
 
 
 def _import_was_read(events, event, address):
@@ -590,11 +592,14 @@ def _stop_words(stop, row, reading, doc, limitation=False):
                   if code == "too-many-requests" else doc.get("detail"))
         stop = explain(code, status=status, imported=imported, detail=detail,
                        redirected=bool(doc.get("hops") and not doc.get("answered")))
+    if code == "axiom-guessed":
+        stop = dict(explain(code), where=stop["where"])
     where, cause = stop["where"], stop["cause"]
     remedy, actor = stop["remedy"], stop["actor"]
-    if code == "axiom-guessed":
-        cause = ANNOTATION_LIMIT
-    if code == "reader-disagreement" or (code in ("axiom-guessed", "axiom-unparsed") and _disagreements(reading)):
+    conflicts = _disagreements(reading)
+    if code == "reader-disagreement" or conflicts:
+        if conflicts:
+            where = disagreement_where(conflicts, all_read=_all_read(reading))
         disagreement = explain("reader-disagreement")
         cause = (disagreement["cause"] + " The catalog’s readers may have resolved a relative name differently. "
                  "This reading cannot support a listing.")
@@ -692,7 +697,7 @@ def attempt_outcome(row):
     return outcome
 
 
-def address_change(row):
+def address_change(row, *, notice=""):
     if row.get("key"):
         return ""
     if row.get("previous_iri_stop_at"):
@@ -701,9 +706,10 @@ def address_change(row):
     iri = row["latest"]["ontology_iri"]
     listed = row.get("listed_address") or row["address"]
     if iri and listed != row["address"] and target(listed) != target(iri):
-        # The right file is listed. But each daily check would ask for this spelling, such as 'http' for an 'https'.
-        return ("The file at the ontology IRI writes that IRI another way than the submitted file. "
-                "The daily check would ask for the submitted file’s spelling. "
+        difference = "The file at the ontology IRI writes that IRI another way than the submitted file."
+        if notice:
+            return difference
+        return (difference + " The daily check would ask for the submitted file’s spelling. "
                 "The IRI as the file there writes it can be submitted instead.")
     return ""
 
@@ -767,17 +773,25 @@ def _property_names(report):
 def _annotation_file(doc, index, *, issue, listed, page):
     label = f"Imported file {index}" if index else "Main file"
     # Use the actual filename when a title is unavailable. Never infer a title from an IRI.
-    filename = (_without_query(doc.get("answered")) or "").rsplit("/", 1)[-1]
+    answered = _without_query(doc.get("answered"))
+    filename = urlsplit(answered or "").path.rsplit("/", 1)[-1]
     if not re.fullmatch(r"[A-Za-z0-9_-][A-Za-z0-9_.-]{0,119}\.(?:ttl|owl|rdf|xml)", filename, re.I):
         filename = ""
+    title = doc.get("title") if listed and not issue else None
+    if title == WITHHELD:
+        title = None
     if issue:
-        # The verified address is a single line without backticks. Keep it inert in Markdown.
-        address = _plain(_without_query(doc["asked"])).replace("`", "%60")
-        return label + (f" · `{filename}`" if filename else "") + f" · `{address}`"
-    title = doc.get("title") if listed else None
-    name = title if title and title != WITHHELD else filename
-    heading = f'<a href="{page}#evidence-latest-attempt-file-{index}">{label}</a>'
-    return heading + (" · " + _value(name) if name else "") + " · " + _requested(doc)
+        heading = label
+        shown = f"`{filename}`" if filename else ""
+    else:
+        heading = f'<a href="{page}#evidence-latest-attempt-file-{index}">{label}</a>'
+        shown = _value(title or filename) if title or filename else ""
+    address = _requested(doc, issue=issue)
+    if answered and answered != _without_query(doc["asked"]):
+        if filename and not title:
+            return f"{heading} · Requested {address} · File name after redirect {shown}"
+        address = "Requested " + address
+    return " · ".join(filter(None, (heading, shown, address)))
 
 
 def _annotation_opening(row, *, issue=False, page=""):
@@ -886,7 +900,6 @@ def _affected_files(reading, evidence_url="#evidence"):
     """Name documented stops without inferring who caused them."""
     docs = reading.get("documents", [])
     affected = {i for i, doc in enumerate(docs) if doc.get("stop")}
-    affected.update(_disagreements(reading))
     code = reading["stop"]["code"]
     owl = reading.get("owl") or {}
     reports = owl.get("documents", [])
@@ -909,6 +922,8 @@ def _affected_files(reading, evidence_url="#evidence"):
             report.get("guessed_annotations") or report.get("undeclared_annotations")
         ):
             affected.add(i)
+    # Older checks recorded the axiom limitation even when another file caused a disagreement.
+    affected = _disagreements(reading) or affected
     if not affected:
         return ""
     first = min(affected)
@@ -964,7 +979,7 @@ def _latest(row, other=None, *, notice=""):
                 parts.append("<p>This is the first check of this submission.</p>")
             elif not row.get("first_checked_at") and row.get("submitted") == latest:
                 parts.append("<p>Only one check is shown for this submission.</p>")
-        if change := address_change(row):
+        if change := address_change(row, notice=notice):
             parts.append(f"<p>{change}</p>")
         context = _text(_submission_context(row))
         if context:
@@ -1131,9 +1146,11 @@ def _without_query(address):
     return base.partition("?")[0] + separator + fragment
 
 
-def _requested(doc):
-    address = _value(_without_query(doc.get("asked")))
-    if doc.get("query_omitted"):
+def _requested(doc, *, issue=False):
+    asked = _without_query(doc.get("asked"))
+    # Keep a verified single-line address inert in the issue's Markdown.
+    address = "`" + _plain(asked).replace("`", "%60") + "`" if issue else _value(asked)
+    if doc.get("query_omitted") or asked != doc.get("asked"):
         address += " · A query was omitted from the recorded address."
     return address
 
@@ -1369,13 +1386,16 @@ def _listing_notice(row, assigned):
     identity = _identity(iri, address)
     for other in assigned.values():
         place = other["listed_address"]
-        same = identity == _identity(other["listed"]["ontology_iri"], place)
+        other_iri = other["listed"]["ontology_iri"]
+        same = identity == _identity(other_iri, place)
         if not same and keys.normalized(target(address)) != keys.normalized(target(place)):
             continue
         ref = f"submission #{_number(other)} ({_key(other)})"
         if not same:
             state = "withdrawn listing" if _withdrawn(other) else "listing"
-            return (f"This address matches the {state} for {ref}, but the ontology identifiers differ. "
+            difference = ("only one of the two files declares an ontology identifier"
+                          if iri is None or other_iri is None else "the ontology identifiers differ")
+            return (f"This address matches the {state} for {ref}, but {difference}. "
                     "A curator must check which ontology the address serves.")
         if _withdrawn(other):
             return (f"The catalog withdrew the listing for {ref}. Its key stays reserved. "

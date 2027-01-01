@@ -600,6 +600,29 @@ class PageTests(unittest.TestCase):
                       "Request finished " + check["documents"][0]["finished"]):
             self.assertIn(value, text)
 
+    def test_old_stop_locates_the_disagreement_instead_of_the_axiom_limit(self):
+        from ontology_catalog import evidence, reading as reader
+        from tests.practice import Practice, ROOT, LEAF
+        from tests.test_evidence import answer
+        headers = reader.inspect(ROOT, Practice())
+        for index, code, field in ((1, "axiom-guessed", "undeclared_annotations"), (0, "axiom-unparsed", "unparsed")):
+            report = answer(headers["documents"])
+            report["code"] = code
+            report["documents"][1 - index][field] = 1
+            check = evidence.combine(headers, report)
+            # Earlier records kept the limitation as the stop despite the other file's disagreement.
+            check["owl"]["documents"][index]["version_iri"] = ROOT + "/different"
+            item = dict(row(), key=None, listed=None, latest=check, address=ROOT, last_successful=None)
+            opening = Markup(pages.submission(item).split('id="evidence"')[0]).text
+            self.assertIn("Imported file 1 · " + LEAF if index else "Main file · " + ROOT, opening)
+            self.assertNotIn("problem in 2 files", opening)
+            for text in (opening, pages.issue_stop(item)):
+                self.assertIn("found this in " + ("an imported file." if index else "the submitted file."), text)
+                self.assertNotIn(check["stop"]["where"], text)
+                self.assertIn("catalog maintainers", text)
+                self.assertNotIn("publisher", text)
+            self.assertEqual(check["stop"]["code"], code)
+
     def test_annotation_counts_belong_to_each_file_and_distinguish_guesses(self):
         from ontology_catalog import evidence, reading as reader
         from tests.practice import Practice, ROOT, LEAF
@@ -615,8 +638,7 @@ class PageTests(unittest.TestCase):
         check = evidence.combine(headers, report)
         item = dict(row(), address=ROOT, listed=check, latest=check, last_successful=check)
         reply = pages.issue_stop(dict(item, key=None, listed=None))
-        self.assertIn("LeafOntology.ttl", reply)
-        self.assertIn(f"`{LEAF}`", reply)
+        self.assertIn(f"Requested `{LEAF}` · File name after redirect `LeafOntology.ttl`", reply)
         self.assertNotIn("Leaf & Stem", reply)
         self.assertNotIn("urn:test:", reply)
         opening = Markup(pages.listing(item)).text.split("Reading history")[0]
@@ -630,6 +652,26 @@ class PageTests(unittest.TestCase):
         self.assertIn("urn:test:label", opening)
         self.assertIn("urn:test:source", opening)
         self.assertNotIn("urn:test:plant", opening)
+
+    def test_annotation_opening_distinguishes_requested_address_and_final_name(self):
+        from ontology_catalog.stops import explain
+        item = row()
+        check = item["latest"]
+        check.update(outcome="incomplete", stop=explain("axiom-guessed"), owl=matching_report(check))
+        check["owl"]["documents"][0].update(undeclared_annotations=1)
+        doc = check["documents"][0]
+        doc.update(asked="https://example.org/a.owl", query_omitted=True,
+                   answered="https://example.org/b.ttl?private")
+        reply = pages.issue_stop(item)
+        opening = Markup(pages.listing(item).split('id="evidence"')[0]).text
+        for text in (reply.replace("`", ""), opening):
+            self.assertIn("Requested https://example.org/a.owl", text)
+            self.assertIn("A query was omitted from the recorded address.", text)
+            self.assertIn("File name after redirect b.ttl", text)
+            self.assertNotIn("private", text)
+        doc.update(asked="https://host.owl", answered="https://host.owl", query_omitted=False)
+        self.assertNotIn("`host.owl`", pages.issue_stop(item))
+        self.assertNotIn("after redirect", pages.issue_stop(item))
 
     def test_annotation_opening_skips_incomplete_names_and_keeps_the_notice(self):
         from ontology_catalog.stops import explain

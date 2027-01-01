@@ -16,7 +16,7 @@ from urllib.parse import urlsplit
 
 from ontology_catalog.__main__ import main, parse, run
 from ontology_catalog import accept, catalog, history, jobs, process, reading, register, waits
-from ontology_catalog.evidence import HEADER, load
+from ontology_catalog.evidence import HEADER, digest, load
 from ontology_catalog.files import save
 from ontology_catalog.reading import utc_now
 from ontology_catalog.stops import explain
@@ -256,6 +256,35 @@ class Jobs(TestCase):
             self.assertNotIn("A curator can now review", text)
         self.assertIsNone(self.approve(2, second))
         self.assertIn("another identity", self.reply.read_text())
+
+    def test_matching_address_when_only_one_file_declares_an_identifier(self):
+        second = ROOT + "/"
+        self.source.routes[second] = 200, b'<urn:test:Tree> a <http://www.w3.org/2002/07/owl#Class> .'
+        self.submit()
+        key = self.approve()
+        self.submit(2, second)
+        page = (self.site("missing-name") / "submissions/2/index.html").read_text()
+        for text in (self.reply.read_text(), page):
+            self.assertIn(f"address matches the listing for submission #1 ({key})", text)
+            self.assertIn("only one of the two files declares an ontology identifier", text)
+            self.assertNotIn("ontology identifiers differ", text)
+
+    def test_other_spelling_is_not_offered_for_a_listed_or_withdrawn_ontology(self):
+        self.source.routes[ROOT] = 200, turtle(ROOT)
+        self.submit()
+        key = self.approve()
+        self.source.routes[ROOT] = 200, turtle(ROOT + "/")
+        for n, expected in ((2, "already has a listing"), (3, "withdrew the listing")):
+            mirror = LEAF + str(n)
+            self.source.routes[mirror] = 200, turtle(ROOT)
+            self.submit(n, mirror)
+            page = (self.site(f"spelling-{n}") / f"submissions/{n}/index.html").read_text()
+            for text in (self.reply.read_text(), page):
+                self.assertIn(expected, text)
+                self.assertIn("another way than the submitted file", text)
+                self.assertNotIn("can be submitted instead", text)
+            if n == 2:
+                register.withdraw(key, "retired", self.records, self.data)
 
     def test_duplicate_can_be_checked_again_after_withdrawal(self):
         self.source.routes.update({ROOT: (200, turtle(ROOT)), LEAF: (200, turtle(ROOT))})
@@ -1560,6 +1589,28 @@ class Jobs(TestCase):
             self.assertNotIn("The check stopped for 2 files", page)
             self.assertIsNone(self.approve(n))
 
+    def test_disagreement_and_axiom_limit_in_different_files(self):
+        for n, (index, field, code) in enumerate(((1, "undeclared_annotations", "axiom-guessed"),
+                                                  (0, "unparsed", "axiom-unparsed")), 1):
+            def reader(folder, documents):
+                report = simulated_reader(folder, documents)
+                report["documents"][index]["version_iri"] = ORIGIN + "/another-version"
+                report["documents"][1 - index][field] = 1
+                return dict(report, code=code)
+
+            self.submit(n, reader=reader)
+            site = self.site(f"apart-{n}")
+            latest = load(site / f"api/v1/submissions/{n}.json")["latest"]
+            self.assertEqual(latest["owl"]["code"], code)
+            self.assertEqual(latest["stop"]["code"], "reader-disagreement")
+            self.assertIn("maintainers", latest["stop"]["actor"])
+            opening = Markup((site / f"submissions/{n}/index.html").read_text().split('id="evidence"')[0]).text
+            expected = "an imported file" if index else "the submitted file"
+            for text in (opening, self.reply.read_text(), latest["stop"]["where"]):
+                self.assertIn("found this in " + expected + ".", text)
+            self.assertIn("Imported file 1 · " + LEAF if index else "Main file · " + ROOT, opening)
+            self.assertNotIn("problem in 2 files", opening)
+
     def test_separate_check_names_reader_disagreement_even_with_an_axiom_limit(self):
         for n, (code, field) in enumerate((("axiom-guessed", "undeclared_annotations"),
                                            ("axiom-unparsed", "unparsed")), 1):
@@ -1576,6 +1627,10 @@ class Jobs(TestCase):
             reply = self.reply.read_text()
             key = self.approve(n, address)
             site = self.site(f"separate-{n}")
+            for route in (f"submissions/{n}", f"ontologies/{key}"):
+                alternate = load(site / f"api/v1/{route}.json")["alternate"]
+                self.assertEqual(alternate["stop"]["code"], "reader-disagreement")
+                self.assertEqual(alternate["owl"]["code"], code)
             for text in (reply, (site / f"submissions/{n}/index.html").read_text(),
                          (site / f"ontologies/{key}/index.html").read_text()):
                 self.assertIn("The two readers disagree", text)
@@ -1604,7 +1659,41 @@ class Jobs(TestCase):
         self.submit(None, reader=reader)
         row = register.active(self.records, self.data)[key]
         self.assertEqual((row["latest"]["outcome"], row["change"]), ("incomplete", "unchanged"))
-        self.assertIn("Incomplete as read", (self.site("site") / f"ontologies/{key}/index.html").read_text())
+        site = self.site("site")
+        self.assertIn("Incomplete as read", (site / f"ontologies/{key}/index.html").read_text())
+        for route in ("submissions/1", f"ontologies/{key}"):
+            record = load(site / f"api/v1/{route}.json")
+            self.assertNotIn("had to guess", str(record))
+            self.assertIn("If it is correct", record["latest"]["stop"]["remedy"])
+            self.assertEqual(record["history"][-1]["reason"], record["latest"]["stop"]["cause"])
+
+    def test_changed_explanation_preserves_a_listing_but_requires_a_fresh_check_before_approval(self):
+        from ontology_catalog import stops
+
+        def reader(folder, documents):
+            report = simulated_reader(folder, documents)
+            report["documents"][0]["undeclared_annotations"] = 1
+            return dict(report, code="axiom-guessed")
+
+        old = ("The reader had to guess.", "Declare these annotation properties.", "The publisher can do this.")
+        with patch.dict(stops._STOPS, {"axiom-guessed": old}):
+            self.submit(reader=reader)
+            key = self.approve()
+            self.submit(2, LEAF, reader=reader)
+        saved = self.data / "submissions/2.json"
+        before = saved.read_bytes()
+        site = self.site("older")
+        record = load(site / f"api/v1/ontologies/{key}.json")
+        self.assertEqual(record["listed"]["stop"]["cause"], old[0])
+        self.assertEqual(record["history"][0]["reading_sha256"], digest(record["listed"]))
+        self.assertEqual(record["history"][0]["reason"], explain("axiom-guessed")["cause"])
+        self.assertNotIn(old[0], (site / f"ontologies/{key}/index.html").read_text())
+        self.assertIsNone(self.approve(2, LEAF))
+        self.assertIn("Start a new check", self.reply.read_text())
+        self.assertEqual(saved.read_bytes(), before)
+        with patch.dict(os.environ, GITHUB_EVENT_NAME="workflow_dispatch"):
+            self.submit(2, LEAF, reader=reader)
+        self.assertTrue(self.approve(2, LEAF))
 
     def test_one_undeclared_annotation_in_an_import_follows_the_listed_reading(self):
         imports = [f"{ORIGIN}/branch-{i}" for i in range(1, 6)]

@@ -168,9 +168,10 @@ _STOPS = {
         "The axiom reader left some statements unread.",
         "Review the unread statements and check the declarations they depend on.", _PUBLISHER),
     "axiom-guessed": (
-        "The file uses annotation properties that neither it nor its imports declare, "
-        "so the axiom reader had to guess what they are.",
-        "Declare these annotation properties, or import a file that declares them.", _PUBLISHER),
+        "The reader could not confirm a declaration for an annotation property.",
+        "Check the reader’s interpretation. If it is correct, declare the property "
+        "or import a file that declares it.",
+        "The publisher of each affected file can check this."),
     "reader-disagreement": (
         "The two readers disagree on an ontology name, a version or an import.",
         "Compare both headers and the bases used to resolve relative names.", _MAINTAINER),

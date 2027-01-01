@@ -215,8 +215,8 @@ def about():
             "Older records lack it.",
             "Each full reading records the files it checked in documents. For an import, look there for its own "
             "version_iri and sha256.",
-            "If local_names is present on a document, the file makes names from a path on one computer. The catalog then "
-            "keeps the counts of its axiom reading and leaves out the examples.",
+            "If local_names is present on a document, the file has a reference that looks like a path on one computer. "
+            "The catalog keeps the counts of its axiom reading and leaves out the examples.",
             "In a history event, imports lists the recorded imports. An empty list means that no import request was "
             "recorded. After a catalog error, requests may have been made without a record.",
             "An event may give imports_as_in in place of imports. It is the ordinal of an earlier event in the same "

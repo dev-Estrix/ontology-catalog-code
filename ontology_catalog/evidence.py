@@ -86,6 +86,11 @@ def _missing_annotation_type(row, doc):
     return doc["syntax"] != "OWL/XML" and (row["guessed_annotations"] or row["undeclared_annotations"])
 
 
+def headers_disagree(row, doc):
+    return row.get("axioms") is not None and any(
+        row.get(k) != doc.get(k) for k in ("ontology_iri", "version_iri", "imports"))
+
+
 def _compare(report, docs):
     """Return a fixed explanation when the structural reader cannot support a full claim."""
     fields = {"code", "owlapi_version", "documents", "root_alone", "with_imports", "closure_axioms"}
@@ -129,10 +134,12 @@ def _compare(report, docs):
             require(count(row["file_names"]))
             if original["syntax"] != "OWL/XML":
                 require(count(row["unparsed"]) and count(row["guessed"]) and count(row["guessed_annotations"]))
-        if not reason:
-            if any(row[k] != original[k] for k in ("ontology_iri", "version_iri", "imports")):
-                reason = "reader-disagreement"
-            elif row["unparsed"]:
+        # A limitation in one file must not hide a disagreement in another.
+        # Keep the axiom reader's own code in the report.
+        if reason in (None, "axiom-scope", "axiom-guessed", "axiom-unparsed") and headers_disagree(row, original):
+            reason = "reader-disagreement"
+        elif not reason:
+            if row["unparsed"]:
                 reason = "axiom-unparsed"
             elif _missing_annotation_type(row, original):
                 reason = "axiom-guessed"
@@ -156,11 +163,6 @@ def _compare(report, docs):
         require(report["root_alone"] and report["with_imports"])
         if not any(row["axioms"] for row in report["documents"]):
             reason = "empty-ontology"
-    if reason == "axiom-scope" and any(
-        row["axioms"] is not None and any(row[k] != original[k] for k in ("ontology_iri", "version_iri", "imports"))
-        for row, original in zip(report["documents"], docs)
-    ):
-        return "reader-disagreement"
     return reason
 
 
@@ -198,6 +200,18 @@ def combine(headers, report):
     return result
 
 
+def disagreement_where(indices, *, all_read):
+    """Locate a disagreement, including when explaining a reading saved under an earlier stop code."""
+    imports = sum(i != 0 for i in indices)
+    files = ["the submitted file"] if 0 in indices else []
+    if imports:
+        files.append("an imported file" if imports == 1 else f"{imports} imported files")
+    subject = " and ".join(files)
+    if all_read:
+        return f"The check read every file and found this in {subject}."
+    return f"The check stopped while examining {subject}."
+
+
 def _reader_stop(code, report, docs):
     if code in XML_STOPS:
         return explain(code, imported=bool(report["xml_stop_index"]))
@@ -205,16 +219,17 @@ def _reader_stop(code, report, docs):
     for i, (row, doc) in enumerate(zip(report["documents"], docs)):
         if ((code == "axiom-unparsed" and row["unparsed"])
                 or (code == "axiom-guessed" and _missing_annotation_type(row, doc))
-                or (code == "reader-disagreement" and row["axioms"] is not None and any(
-                    row[k] != doc[k] for k in ("ontology_iri", "version_iri", "imports")))
+                or (code == "reader-disagreement" and headers_disagree(row, doc))
                 or (code in ("axiom-parse", "axiom-depth") and row["axioms"] is None)):
             where.append(i)
             if code == "axiom-depth":
                 break
     stop = explain(code, imported=bool(where and where[0]))
     combined = len(docs) > 1 and (not where or (0 in where and len(where) > 1))
-    if (code in ("axiom-unparsed", "axiom-guessed", "reader-disagreement", "empty-ontology")
-            and len(report["documents"]) == len(docs) and all(r["axioms"] is not None for r in report["documents"])):
+    all_read = len(report["documents"]) == len(docs) and all(r["axioms"] is not None for r in report["documents"])
+    if code == "reader-disagreement":
+        stop["where"] = disagreement_where(where, all_read=all_read)
+    elif code in ("axiom-unparsed", "axiom-guessed", "empty-ontology") and all_read:
         subject = "an imported file" if where and where[0] else "the submitted file"
         if combined:
             subject = "the submitted file and its imports"
