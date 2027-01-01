@@ -31,6 +31,21 @@ jobs:
           ref: data
           path: data
           persist-credentials: false
+      - name: Take both branches at tips that belong together
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          # The two checkouts above are two requests, and a listing moves both branches in one push.
+          # A run that caught one branch before that push and the other after it would stop. One fetch of both gives a pair.
+          auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GITHUB_TOKEN" | base64 --wrap=0)"
+          remote="https://github.com/${GITHUB_REPOSITORY}.git"
+          main="$GITHUB_WORKSPACE"
+          data="$GITHUB_WORKSPACE/data"
+          git -C "$main" -c "http.extraheader=$auth" fetch --quiet --depth=1 --update-shallow "$remote" \
+            "+refs/heads/main:refs/remotes/tip/main" "+refs/heads/data:refs/remotes/tip/data"
+          git -C "$main" reset --quiet --hard refs/remotes/tip/main
+          git -C "$data" fetch --quiet --update-shallow "$main" "+refs/remotes/tip/data:refs/remotes/tip/data"
+          git -C "$data" reset --quiet --hard refs/remotes/tip/data
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
@@ -39,6 +54,8 @@ jobs:
       - id: pages
         uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
       - name: Build the pages and the API
+        # A step that runs into its limit fails, and a failed job is told; a job at its own limit only counts as cancelled.
+        timeout-minutes: 20
         env:
           BASE_URL: ${{ steps.pages.outputs.base_url }}
         run: python -m ontology_catalog build --records catalog --data data --out "$RUNNER_TEMP/site" --base-url "$BASE_URL"
@@ -63,6 +80,7 @@ jobs:
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - id: deployment
+        timeout-minutes: 12
         uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
 
   verify:

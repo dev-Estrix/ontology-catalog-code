@@ -103,13 +103,61 @@ class WorkflowCommands(unittest.TestCase):
                       "startsWith(github.event.issue.body, '### Address')\n", read)
         record = text[text.index("\n  record:\n"):text.index("\n  publish:\n")]
         self.assertIn("    if: always() && needs.read.result != 'cancelled' && needs.read.result != 'skipped'\n", record)
-        # The count knows a submission by the form's heading, so that it does not rest on the label.
+        # The count takes every issue that the account opened in the day: a label can be missing and a text can be edited.
         self.assertNotIn("-f labels=", text)
-        self.assertEqual(text.count('((.body // \\"\\") | startswith(\\"### Address\\"))'), 2)
+        self.assertNotIn("startswith(", text)
+        # A run started by hand is a maintainer's and is not held to the submitter's count.
+        self.assertEqual(text.count('if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then level=write; fi'), 2)
         # No text of the page is put into a script: the expression stands in the job's condition alone.
         self.assertEqual(text.count("github.event.issue.body"), 1)
         form = (WORKFLOWS.parent / "ISSUE_TEMPLATE" / "add-an-ontology.yml").read_text(encoding="utf-8")
         self.assertIn('labels: ["submission"]', form)
+
+    def test_the_form_text_is_read_with_the_line_ends_of_a_browser(self):
+        from tempfile import TemporaryDirectory
+        from ontology_catalog import jobs
+        address = "https://example.org/onto.owl"
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "body.txt"
+            for text in ("### Address\n\n" + address, "### Address\r\n\r\n" + address + "\r\n", "### Address \r\n\r\n" + address):
+                path.write_bytes(text.encode())
+                self.assertEqual(jobs.form(path), address)
+            path.write_bytes(("### Address\r\n\r\n" + address + "\r\nand more").encode())
+            self.assertIsNone(jobs.form(path))
+
+    def test_only_what_was_recorded_is_published_and_every_result_is_answered(self):
+        text = workflow("intake")
+        record = text[text.index("\n  record:\n"):text.index("\n  publish:\n")]
+        self.assertIn("      recorded: ${{ steps.place.outputs.recorded }}\n", record)
+        self.assertLess(record.index(' push "$remote" HEAD:refs/heads/data; then'), record.index('echo "recorded=yes" >> "$GITHUB_OUTPUT"'))
+        self.assertEqual(record.count('echo "recorded=yes"'), 1)
+        publish = text[text.index("\n  publish:\n"):text.index("\n  answer:\n")]
+        self.assertIn("    if: always() && needs.record.result == 'success' && needs.record.outputs.recorded == 'yes'\n", publish)
+        answer = text[text.index("\n  answer:\n"):text.index("\n  fault:\n")]
+        for words in ('elif [ ! -e "$RUNNER_TEMP/answer/comment.md" ] && [ "$RECORDED" = "yes" ]; then', "failure)", "cancelled)"):
+            self.assertIn(words, answer)
+
+    def test_reading_jobs_take_both_branches_in_one_fetch(self):
+        # A listing moves both branches in one push. Two separate checkouts can catch one branch before it and one after.
+        pair = '"+refs/heads/main:refs/remotes/tip/main" "+refs/heads/data:refs/remotes/tip/data"'
+        for name, job, command in (("check", "read", "ontology_catalog plan check"), ("publish", "build", "ontology_catalog build")):
+            with self.subTest(name=name):
+                text = workflow(name)
+                part = text[text.index(f"\n  {job}:\n"):]
+                self.assertLess(part.index(pair), part.index(command))
+                self.assertLess(part.index("reset --quiet --hard refs/remotes/tip/data"), part.index(command))
+
+    def test_a_job_at_its_time_limit_is_told(self):
+        listing = workflow("list")
+        self.assertIn("    if: always() && (needs.list.result == 'failure' || needs.list.result == 'cancelled')\n",
+                      listing[listing.index("\n  fault:\n"):])
+        withdrawal = workflow("withdraw")
+        fault = withdrawal[withdrawal.index("\n  fault:\n"):]
+        self.assertIn("needs.withdraw.outputs.curator == 'yes'", fault)
+        self.assertIn("(needs.withdraw.outputs.recorded == 'yes' && needs.publish.result != 'success')", fault)
+        self.assertIn("      issues: write\n", fault)
+        self.assertNotIn("contents:", fault)
+        self.assertIn("  group: check-${{ github.event_name }}\n", workflow("check"))
 
     def test_withdraw(self):
         from ontology_catalog.register import WITHDRAWAL_REASONS

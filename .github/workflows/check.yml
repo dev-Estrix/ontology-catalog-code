@@ -13,7 +13,8 @@ on:
 permissions: {}
 
 concurrency:
-  group: check
+  # The daily check and a check started by hand wait apart, so that neither pushes the other out of its place.
+  group: check-${{ github.event_name }}
   cancel-in-progress: false
 
 env:
@@ -37,6 +38,21 @@ jobs:
           ref: data
           path: data
           persist-credentials: false
+      - name: Take both branches at tips that belong together
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          # The two checkouts above are two requests, and a listing moves both branches in one push.
+          # A run that caught one branch before that push and the other after it would stop. One fetch of both gives a pair.
+          auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GITHUB_TOKEN" | base64 --wrap=0)"
+          remote="https://github.com/${GITHUB_REPOSITORY}.git"
+          main="$GITHUB_WORKSPACE"
+          data="$GITHUB_WORKSPACE/data"
+          git -C "$main" -c "http.extraheader=$auth" fetch --quiet --depth=1 --update-shallow "$remote" \
+            "+refs/heads/main:refs/remotes/tip/main" "+refs/heads/data:refs/remotes/tip/data"
+          git -C "$main" reset --quiet --hard refs/remotes/tip/main
+          git -C "$data" fetch --quiet --update-shallow "$main" "+refs/remotes/tip/data:refs/remotes/tip/data"
+          git -C "$data" reset --quiet --hard refs/remotes/tip/data
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
@@ -96,6 +112,7 @@ jobs:
           name: out
           path: ${{ runner.temp }}/out
       - name: Place the results and record them; if another run wrote first, place them again on the new state
+        timeout-minutes: 12
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: |
@@ -159,7 +176,9 @@ jobs:
       - name: Open one page that says what failed, unless the catalog has one open
         env:
           GH_TOKEN: ${{ github.token }}
+          READ: ${{ needs.read.result }}
           RECORDED: ${{ needs.record.result }}
+          PUBLISHED: ${{ needs.publish.result }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           title="The catalog's check did not finish"
@@ -168,8 +187,10 @@ jobs:
             echo "A page for this fault is already open."
             exit 0
           fi
-          if [ "$RECORDED" = "success" ]; then
+          if [ "$RECORDED" = "success" ] && [ "$PUBLISHED" != "success" ]; then
             body="A check of the listed ontologies recorded its results, and the pages could not be published. The listings' pages show the state of the last publication. The fault is the catalog's, not an ontology's. The run: $RUN_URL"
+          elif [ "$RECORDED" = "success" ]; then
+            body="A check of the listed ontologies stopped early (the reading ended as '$READ'). The results that were finished are recorded and published; a listing that was not reached keeps the date of its last check. The fault is the catalog's, not an ontology's. The run: $RUN_URL"
           else
             body="A check of the listed ontologies stopped before it had recorded all its results. The dates on the listings' pages show the last check that finished. The fault is the catalog's, not an ontology's. The run: $RUN_URL"
           fi
