@@ -86,7 +86,11 @@ class WorkflowCommands(unittest.TestCase):
         text = workflow("intake")
         fault = text[text.index("\n  fault:\n"):]
         self.assertIn("    if: always() && needs.record.result != 'success' && (needs.read.result == 'failure' || "
-                      "needs.read.result == 'cancelled' || needs.record.result == 'failure')\n", fault)
+                      "needs.read.result == 'cancelled' || needs.record.result == 'failure' || "
+                      "needs.record.result == 'cancelled')\n", fault)
+        check = workflow("check")
+        self.assertIn("    if: always() && (contains(needs.*.result, 'failure') || needs.read.result == 'cancelled' || "
+                      "needs.record.result == 'cancelled')\n", check[check.index("\n  fault:\n"):])
         answer = text[text.index("\n  answer:\n"):text.index("\n  fault:\n")]
         self.assertIn("    if: always() && needs.record.result == 'success'\n", answer)
 

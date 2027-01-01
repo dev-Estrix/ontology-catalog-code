@@ -149,7 +149,8 @@ jobs:
 
   fault:
     needs: [read, record, publish]
-    if: always() && contains(needs.*.result, 'failure')
+    # A job that ran into its time limit counts as cancelled and not as failed.
+    if: always() && (contains(needs.*.result, 'failure') || needs.read.result == 'cancelled' || needs.record.result == 'cancelled')
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:

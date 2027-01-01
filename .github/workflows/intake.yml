@@ -257,8 +257,8 @@ jobs:
   fault:
     needs: [read, record]
     # When the reading failed and the record was still written, the answer job has told the submitter already.
-    # A reading that ran into its time limit counts as cancelled, and it is answered here too.
-    if: always() && needs.record.result != 'success' && (needs.read.result == 'failure' || needs.read.result == 'cancelled' || needs.record.result == 'failure')
+    # A job that ran into its time limit counts as cancelled, and it is answered here too.
+    if: always() && needs.record.result != 'success' && (needs.read.result == 'failure' || needs.read.result == 'cancelled' || needs.record.result == 'failure' || needs.record.result == 'cancelled')
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
