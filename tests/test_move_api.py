@@ -59,4 +59,6 @@ class MoveAPI(Forest, TestCase):
         self.assertIn("ontology_iri_check.received", limits)
         self.assertIn("ontology_iri_check.status", limits)
         self.assertIn("does not establish who made the file", limits)
-        self.assertIn("ontology_iri_check.code", limits)
+        self.assertIn("ontology_iri_check.code gives the stop code recorded for the check that requested this "
+                      "address, or null if none was recorded. The stop can be in an imported file.", limits)
+        self.assertIn("see stop.where", limits)

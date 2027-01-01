@@ -327,7 +327,9 @@ def about():
             "ontology_iri_check.received is true when the catalog recorded a digest of the response body, "
             "even for a web page or an empty response. It is false without a digest. The field "
             "ontology_iri_check.status gives the HTTP status number or null if unavailable. "
-            "The field ontology_iri_check.code gives the recorded stop code for this document or null if none is recorded.",
+            "The field ontology_iri_check.code gives the stop code recorded for the check that requested this "
+            "address, or null if none was recorded. The stop can be in an imported file. "
+            "When the reading is available, see stop.where for the location.",
             "In a reading, stop keeps the explanation recorded at the time of the check. An earlier reading with "
             "code axiom-guessed or axiom-unparsed can also contain a disagreement between the readers. "
             "Use document_indices to match each entry in owl.documents to its file in documents, counting from zero. "
