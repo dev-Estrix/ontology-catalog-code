@@ -68,7 +68,8 @@ class HistoryTests(TestCase):
     def test_identity_alert_applies_even_when_check_stops(self):
         changed = dict(evidence.fault(), ontology_iri=LEAF)
         self.assertEqual(history.project(self.listed, self.listed, changed), "identity")
-        unnamed = dict(self.listed, ontology_iri=None)
+        unnamed = dict(deepcopy(self.listed), ontology_iri=None)
+        unnamed["documents"][0]["sha256"] = "1" * 64
         self.assertEqual(history.project(self.listed, self.listed, unnamed), "identity-missing")
         self.assertEqual(history.project(unnamed, unnamed, unnamed), "unchanged")
         self.assertEqual(history.project(unnamed, unnamed, self.listed), "identity")

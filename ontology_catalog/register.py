@@ -388,7 +388,9 @@ def approve(n, address, records, data, answer, marker, *, decided_at=None, said=
         # A key that was given without a name takes one here, and keeps it.
         if bar := identity_notice(records, known, row):
             return finish(f"{bar} No listing changed.")
-        if held and not same_ontology(stated, held):
+        # The same file cannot have changed its name. If a newer reader finds another one in it, a label takes that.
+        if held and not (same_ontology(stated, held)
+                         or history.same_file(history.named(row["listed"], row["last_successful"]), result)):
             return finish("The ontology identifier changed. A curator must review the identity. If this is another "
                           "ontology, the curator can withdraw this listing for the reason ‘identity’ and list a new "
                           "submission of the file. No listing changed.")

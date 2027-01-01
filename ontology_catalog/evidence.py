@@ -17,8 +17,9 @@ READER_SHA256 = "16a73c074f3df359a7338a84b4e0788785fe06117f931bb9796e9619ea77610
 MAX_RESULT = 1024 * 1024
 # The catalog writes the plan itself. It names every host that still waits and can outgrow one result.
 MAX_PLAN = 64 * MAX_RESULT
+# 'reader_version' counts what ReadAxioms.java says of a file, as reading.HEADER_READER does for the header reader.
 READER = {
-    "name": "OWL API", "distribution": "ROBOT", "release": "1.9.10",
+    "name": "OWL API", "reader_version": 1, "distribution": "ROBOT", "release": "1.9.10",
     "sha256": READER_SHA256, "network": "disabled", "imports": "supplied files only",
     "base": "final response address", "timeout_seconds": 90,
 }

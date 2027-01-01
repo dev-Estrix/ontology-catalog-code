@@ -61,8 +61,13 @@ class Budget:
         return None
 
 
+# Each reader of the catalog has a version, and every reading names it. A change that makes a reader say something else
+# of the same bytes gives it the next number. tests/test_reader_versions.py pins what each version says of a few files.
+HEADER_READER = 1
+
+
 def header_settings(version):
-    return {"name": "RDFLib and XML header reader", "rdflib": version,
+    return {"name": "RDFLib and XML header reader", "reader_version": HEADER_READER, "rdflib": version,
             "base": "final response address", "max_depth": MAX_DEPTH,
             "max_documents": MAX_DOCUMENTS, "max_bytes": MAX_BYTES,
             "max_redirects": MAX_REDIRECTS, "timeout_seconds": TIMEOUT,

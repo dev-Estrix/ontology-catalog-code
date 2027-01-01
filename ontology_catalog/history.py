@@ -15,6 +15,44 @@ def named(listed, last_successful):
     return next((r for r in (listed, last_successful) if r and r.get("syntax")), None)
 
 
+def same_file(one, other):
+    """The same bytes came from the same final address. What two readings say of them can differ only by the reader."""
+    first, second = ((reading["documents"] or [{}])[0] for reading in (one, other))
+    return bool(first.get("sha256")) and all(first[key] == second.get(key) for key in ("sha256", "answered"))
+
+
+_HEADER_FACTS = ("syntax", "ontology_iri", "version_iri", "imports", "other_headers", "title", "title_property")
+_AXIOM_FACTS = ("axioms", "logical_axioms", "unparsed", "guessed")
+
+
+def _facts(reading):
+    """What a reading says of each file that arrived, by the file's address, final address, and digest."""
+    docs, reports = reading["documents"], (reading.get("owl") or {}).get("documents", [])
+    counts = dict(zip(reading.get("document_indices", range(len(reports))), reports))
+    return {(doc["asked"], doc["answered"], doc["sha256"]): (
+                [doc.get(key) for key in _HEADER_FACTS], (doc.get("stop") or {}).get("code"),
+                [counts.get(i, {}).get(key) for key in _AXIOM_FACTS])
+            for i, doc in enumerate(docs) if doc["sha256"]}
+
+
+def read_otherwise(row):
+    """Say that other readers made the latest reading, and that they say something else of the same bytes.
+
+    A page must then tell of the catalog's readers and not of a change in the file. The answer is 'changed' if both
+    readings name the versions of their readers, 'unnamed' if one of them names none, and otherwise ''.
+    """
+    listed, latest = row["listed"], row["latest"]
+    if not listed or not latest:
+        return ""
+    before, after = ({reader["name"]: reader for reader in reading["readers"]} for reading in (listed, latest))
+    pairs = [(before[name], after[name]) for name in before.keys() & after.keys()]
+    first, second = _facts(listed), _facts(latest)
+    if (all(one == other for one, other in pairs)
+            or all(first[file] == second[file] for file in first.keys() & second.keys())):
+        return ""
+    return "changed" if all("reader_version" in reader for pair in pairs for reader in pair) else "unnamed"
+
+
 def _main_file(latest, events):
     """Give the newest main file that arrived and the time of its check, whether or not it could be read."""
     if latest and has_file(latest):
@@ -41,13 +79,14 @@ def compare(listed, last_successful, latest, events=()):
     known = named(listed, last_successful)
     if latest and known and not same_ontology(latest["ontology_iri"], known["ontology_iri"]) and (
         latest.get("syntax") or latest["ontology_iri"] or latest["outcome"] == "complete"
-    ):
+    ) and not same_file(known, latest):
         return "identity-missing" if latest["ontology_iri"] is None else "identity", latest["checked_at"]
     current = latest if latest and latest["outcome"] == "complete" else last_successful
     if current and current["checked_at"] < listed["checked_at"]:
         # A curator can list a file that no check has read whole, after another that one did read.
         current = None
-    if current and known and not same_ontology(current["ontology_iri"], known["ontology_iri"]):
+    if current and known and not (same_ontology(current["ontology_iri"], known["ontology_iri"])
+                                  or same_file(known, current)):
         return "identity-missing" if current["ontology_iri"] is None else "identity", current["checked_at"]
     checksum, when = _main_file(latest, events)
     if not checksum:

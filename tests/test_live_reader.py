@@ -8,6 +8,7 @@ from unittest import SkipTest, TestCase
 from ontology_catalog import axioms, evidence, header, reading
 from ontology_catalog.fetch import shown
 from tests.practice import LEAF, ORIGIN, ROOT, Practice, turtle
+from tests.test_reader_versions import AXIOM_READER, FILES
 
 
 # The test command sets this explicitly. Never search the host for a reader.
@@ -71,6 +72,18 @@ class LiveReader(TestCase):
         result["checked_at"] = reading.utc_now()
         self.assertEqual(evidence.validate(result, ROOT), result)
         return result
+
+    def test_the_axiom_reader_says_what_its_version_says(self):
+        said = {}
+        for name, text in FILES.items():
+            transport = Discreet()
+            transport.routes = {ROOT: (200, text.encode())}
+            with TemporaryDirectory() as temporary:
+                docs = reading.collect(ROOT, Path(temporary), transport)["documents"]
+                if docs[0]["syntax"]:
+                    said[name] = evidence.digest(type(self).reader(Path(temporary), docs))[:16]
+        self.assertEqual(said, AXIOM_READER[evidence.READER["reader_version"]],
+                         "The axiom reader has changed. Give it the next version and a new line in test_reader_versions.py.")
 
     def complete(self, files, expected, total):
         result = self.inspect(files)
