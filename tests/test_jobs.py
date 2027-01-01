@@ -16,9 +16,10 @@ from urllib.parse import urlsplit
 
 from ontology_catalog.__main__ import main, parse, run
 from ontology_catalog import accept, catalog, history, jobs, process, reading, register, waits
-from ontology_catalog.evidence import load
+from ontology_catalog.evidence import HEADER, load
 from ontology_catalog.files import save
 from ontology_catalog.reading import utc_now
+from ontology_catalog.stops import explain
 from tests.practice import Practice, ROOT, LEAF, ORIGIN, turtle
 from tests.test_evidence import simulated_reader
 
@@ -551,6 +552,87 @@ class Jobs(TestCase):
                 self.assertEqual(datetime.fromisoformat(jobs.next_check(row, self.data)), checked + timedelta(hours=6))
                 self.assertEqual(self.submit(n)["checked"], 0)
 
+    def test_reading_job_that_was_taken_over_cannot_hold_back_a_listing(self):
+        """The result fits every check of the writer, but its pauses are made up."""
+        self.source, mine, hosts = Patient(), OTHER + "s", ("example.org", "third.example.net")
+        self.submit(1, ROOT)
+        self.approve()
+        imports = [f"http://{host}/made-up" for host in hosts]
+        self.source.routes[mine] = 200, turtle(mine, imports)
+        with patch.object(Patient, "check_address", staticmethod(lambda address, submitted=True: None)):
+            self.prepare(2, mine)
+        path = self.out / "result-0.json"
+        result = load(path)
+        docs = result["submitted"]["documents"]
+        for doc in docs[1:]:
+            doc.update(status=429, stage="status", retry_after_seconds=604800, answered=doc["asked"], media_type=None,
+                       hops=[{"address": doc["asked"], "scheme": "http", "status": 429, "location": None}],
+                       plain_http=True, sha256=None, bytes=None)
+            doc.pop("detail", None)
+            doc["stop"] = explain("too-many-requests", imported=True, status=429,
+                                  detail={"retry_after_seconds": 604800})
+        made_up = reading.reading(docs, stop=docs[1]["stop"], reader=HEADER)
+        result["submitted"] = dict(made_up, checked_at=result["submitted"]["checked_at"])
+        save(path, result)
+        self.command(*self.accept)
+        self.assertEqual(catalog.submissions(self.data)[2]["latest"]["stop"]["code"], "too-many-requests")
+        self.assertEqual(waits.current(self.data, submissions=True), {})
+        self.source.asked.clear()
+        self.submit(None)
+        self.assertEqual(self.source.asked, [ROOT, LEAF])
+
+    def test_pause_told_by_a_submission_binds_no_listing(self):
+        self.source = Patient()
+        self.submit(1, ROOT)
+        self.approve()
+        waits.record(self.data, [{"documents": [{
+            "status": 429, "answered": ROOT, "finished": utc_now(), "retry_after_seconds": 604800}]}], submitted=ROOT)
+        self.assertEqual(jobs.check_plan(self.records, self.data)["wait"], {})
+        self.assertEqual(list(jobs.intake_plan(self.data, 2, LEAF)["wait"]), ["example.org"])
+        self.source.asked.clear()
+        self.submit(2, LEAF)
+        self.assertEqual(catalog.submissions(self.data)[2]["latest"]["stop"]["code"], "retry-later")
+        self.submit(None)
+        self.assertEqual(self.source.asked, [ROOT, LEAF])
+
+    def test_own_iri_that_no_server_was_asked_for_did_not_fail(self):
+        self.source = Patient()
+        waits.record(self.data, [{"documents": [{
+            "status": 429, "answered": OTHER, "finished": utc_now(), "retry_after_seconds": 600}]}])
+        self.source.routes[ROOT] = 200, turtle(OTHER)
+        self.submit(1, ROOT)
+        row = catalog.submissions(self.data)[1]
+        self.assertEqual(row["alternate"]["stop"]["code"], "retry-later")
+        self.assertTrue(jobs.unasked(row["alternate"]))
+        self.assertFalse(jobs.unasked(row["submitted"]))
+        # The server of the submitted address was asked. Its six hours stay.
+        self.assertFalse(jobs.held_back(dict(row, latest=row["alternate"])))
+        # A connection that broke was a request, although no answer came.
+        for docs in ([], [{"hops": [], "stop": {"code": "connect-failed"}}]):
+            self.assertFalse(jobs.unasked({"documents": docs}))
+
+    def test_pause_that_an_import_of_a_listing_met_binds_listings_and_submissions(self):
+        self.source = Patient()
+        self.source.routes.update({ROOT: (200, turtle(ROOT, [OTHER])), OTHER: (200, turtle(OTHER))})
+        self.submit(1, ROOT)
+        self.approve()
+        self.source.routes[OTHER] = 429, 600
+        self.submit(None)
+        for submissions in (False, True):
+            self.assertEqual(list(waits.current(self.data, submissions=submissions)), ["other.example.net"])
+
+    def test_pause_at_the_files_own_iri_counts_if_it_is_on_the_submitted_host(self):
+        self.source = Patient()
+        for n, iri, hosts in ((1, OTHER, []), (2, LEAF, ["example.org"])):
+            with self.subTest(iri=iri):
+                address = ORIGIN + f"/{n}"
+                self.source.routes.update({address: (200, turtle(iri)), iri: (429, 600)})
+                self.submit(n, address)
+                row = catalog.submissions(self.data)[n]
+                self.assertEqual(row["alternate"]["stop"]["code"], "too-many-requests")
+                self.assertEqual(list(waits.current(self.data, submissions=True)), hosts)
+                self.assertEqual(waits.current(self.data), {})
+
     def test_pause_named_with_503_holds_back_the_next_file_of_the_same_server(self):
         self.source, second = Patient(), OTHER + "2"
         self.source.routes.update({ROOT: (200, turtle(ROOT, [OTHER, second])), OTHER: (503, 600),
@@ -560,7 +642,8 @@ class Jobs(TestCase):
         docs = catalog.submissions(self.data)[1]["latest"]["documents"]
         self.assertEqual([doc.get("stop", {}).get("code") for doc in docs], [None, "status-not-200", "retry-later"])
         self.assertEqual(docs[1]["retry_after_seconds"], 600)
-        self.assertEqual(list(waits.current(self.data)), ["other.example.net"])
+        # It held back the next file of this run alone. The plan does not name the import's host.
+        self.assertEqual(waits.current(self.data, submissions=True), {})
         self.source.routes[OTHER] = 503, None
         self.source.asked.clear()
         with patch("ontology_catalog.waits.current", return_value={}):
@@ -1077,9 +1160,9 @@ class Jobs(TestCase):
             self.prepare()
             self.body.write_text("### Address\n\n" + LEAF)
             self.assertEqual(self.command(*self.accept)["results_excluded_from_waits"], 1)
-            self.assertFalse(waits.current(self.data))
+            self.assertFalse(waits.current(self.data, submissions=True))
             self.assertNotIn("results_excluded_from_waits", self.submit(2))
-            self.assertIn("example.org", waits.current(self.data))
+            self.assertIn("example.org", waits.current(self.data, submissions=True))
 
     def test_reopening_after_a_success_keeps_the_entered_address_in_context(self):
         self.source.routes[ROOT] = 200, turtle(LEAF)

@@ -13,10 +13,11 @@ from .evidence import digest, load, packed, require, utc
 from .fetch import check_address
 from .reading import MAX_WAIT_SECONDS, utc_now
 
-# One reading can name a hundred hosts. Keep the waits of the first few, so that no submission fills the later plans.
-MOST_HOSTS = 4
 # A plan names every host that waits. This many take less than a quarter of the largest plan.
 MOST_WAITS = 50_000
+# A stranger's file could take over the job that reads it and make up a pause. So a pause that an unlisted
+# submission tells holds back other submissions for an hour at most, and never a listing's daily check.
+MAX_SUBMISSION_SECONDS = 60 * 60
 
 
 def _host(name):
@@ -41,14 +42,14 @@ def way(document):
     return [urlsplit(address).hostname for address in steps]
 
 
-def _until(row):
+def _until(row, most=MAX_WAIT_SECONDS):
     require(type(row) is dict and row.keys() == {"host", "finished", "seconds"})
     require(type(row["host"]) is str and type(row["finished"]) is str)
     end = datetime.fromisoformat(utc(row["finished"]))
     delay = row["seconds"]
     require(type(delay) is int and 1 <= delay <= 999999999)
     try:
-        return (end + timedelta(seconds=min(delay, MAX_WAIT_SECONDS))).strftime("%Y-%m-%dT%H:%M:%SZ")
+        return (end + timedelta(seconds=min(delay, most))).strftime("%Y-%m-%dT%H:%M:%SZ")
     except OverflowError:
         raise ValueError("Invalid waiting period") from None
 
@@ -61,18 +62,23 @@ def _folder(path, create=False):
     return path
 
 
-def _records(folder):
+def _records(folder, most):
     """Read one host's pauses. The names of the folder and its files bind what they hold."""
     require(re.fullmatch("[0-9a-f]{64}", folder.name))
     for path in _folder(folder).iterdir():
         row = load(path, 1024)
-        until = _until(row)
+        until = _until(row, most)
         require(folder.name == digest(row["host"]) and path.name == digest(row) + ".json")
         yield row, until
 
 
-def _waits(data):
-    return _folder(_folder(_folder(Path(data)) / "runs") / "waits")
+def _stores(data, submissions):
+    """Name the folders of pauses, each with the longest pause that it can tell."""
+    runs = _folder(_folder(Path(data)) / "runs")
+    stores = [(runs / "waits", MAX_WAIT_SECONDS)]
+    if submissions:
+        stores.append((runs / "submission-waits", MAX_SUBMISSION_SECONDS))
+    return [(_folder(root), most) for root, most in stores]
 
 
 def end(data, host, moment):
@@ -80,13 +86,16 @@ def end(data, host, moment):
 
     A later answer starts a pause of its own. It does not move a time that was already told.
     """
-    folder = _waits(data) / digest(host)
-    rows = _records(folder) if folder.exists() else ()
+    folders = ((root / digest(host), most) for root, most in _stores(data, True))
+    rows = (row for folder, most in folders if folder.exists() for row in _records(folder, most))
     return max((until for row, until in rows if row["finished"] <= moment < until), default=None)
 
 
-def current(data):
-    """Return each host's latest unexpired deadline, without changing any file."""
+def current(data, *, submissions=False):
+    """Return each host's latest unexpired deadline, without changing any file.
+
+    Only the plan of a submission also counts the pauses that other submissions told.
+    """
     now = utc_now()
     result = {}
 
@@ -110,19 +119,18 @@ def current(data):
             if datetime.fromisoformat(utc(until)) <= ceiling:
                 include(host, until)
 
-    root = _waits(data)
-    if root.exists():
-        for folder in root.iterdir():
-            for row, until in _records(folder):
+    for root, most in _stores(data, submissions):
+        for folder in root.iterdir() if root.exists() else ():
+            for row, until in _records(folder, most):
                 include(row["host"], until)
     if len(result) > MOST_WAITS:
         result = dict(nlargest(MOST_WAITS, result.items(), key=lambda wait: (wait[1], wait[0])))
     return result
 
 
-def _append(data, row):
+def _append(data, row, store):
     runs = _folder(_folder(Path(data), True) / "runs", True)
-    root = _folder(runs / "waits", True)
+    root = _folder(runs / store, True)
     folder = _folder(root / digest(row["host"]), True)
     path = folder / (digest(row) + ".json")
     # A temporary file outside the scanned tree keeps incomplete records
@@ -137,13 +145,15 @@ def _append(data, row):
             require(packed(load(path, 1024)) == packed(row))
 
 
-def record(data, readings):
-    """Append the pauses that servers named with HTTP 429 or 503, including those of imports."""
+def record(data, readings, *, submitted=None):
+    """Append the pauses that servers named with HTTP 429 or 503, including those of imports.
+
+    For an unlisted submission, `submitted` is its address in the catalog's own plan. Only the host of
+    that address can tell a pause then. Any other host in the reading is the word of a stranger's file.
+    """
+    store = "waits" if submitted is None else "submission-waits"
     for reading in readings:
-        docs, hosts = reading["documents"], set()
-        # Every later check asks the submission's own host first. Always keep its wait, and never count it.
-        own = {urlsplit(docs[0].get(field) or "").hostname for field in ("asked", "answered")} if docs else set()
-        for doc in docs:
+        for doc in reading["documents"]:
             seconds = doc.get("retry_after_seconds")
             if doc["status"] not in (429, 503) or seconds is None:
                 continue
@@ -152,10 +162,8 @@ def record(data, readings):
                 continue
             _address(doc["answered"], 8000)
             host = _host(urlsplit(doc["answered"]).hostname)
-            if host not in (own | hosts) and len(hosts) == MOST_HOSTS:
+            if submitted is not None and host != urlsplit(submitted).hostname:
                 continue
-            hosts |= {host} - own
-            row = {"host": host,
-                   "finished": doc["finished"], "seconds": seconds}
+            row = {"host": host, "finished": doc["finished"], "seconds": seconds}
             _until(row)
-            _append(data, row)
+            _append(data, row, store)

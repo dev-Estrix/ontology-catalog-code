@@ -59,14 +59,19 @@ def binding(job):
                 before=job["before"], requested=bool(job["items"]))
 
 
-def held_back(row):
-    """Tell whether a pause kept the catalog from asking any server for the submitted address.
+def unasked(reading):
+    """Tell whether a pause kept the catalog from asking any server for the main file of this reading.
 
     A redirect is an answer. The server that gave it was asked, and only its six hours protect it.
     """
-    docs = row["latest"]["documents"]
-    return bool(docs and docs[0]["asked"] == target(row["address"]) and not docs[0]["hops"]
-                and (docs[0].get("stop") or {}).get("code") == "retry-later")
+    docs = reading["documents"]
+    return bool(docs and not docs[0]["hops"] and (docs[0].get("stop") or {}).get("code") == "retry-later")
+
+
+def held_back(row):
+    """Tell whether a pause kept the catalog from asking any server for the submitted address."""
+    latest = row["latest"]
+    return unasked(latest) and latest["documents"][0]["asked"] == target(row["address"])
 
 
 def next_check(row, data):
@@ -128,7 +133,7 @@ def intake_plan(data, n, address, over=False):
     return {
         "execution": execution(), "kind": "intake", "number": n, "skip": reason,
         "retry_at": retry, "held_back": bool(retry) and held_back(row),
-        "before": digest(row), "wait": waits.current(data),
+        "before": digest(row), "wait": waits.current(data, submissions=True),
         "form": digest([address, code, detail, over]),
         "items": [] if reason else [{"ref": n, "address": None if over else address,
                                      "stop": code or ("open-limit" if over else None),

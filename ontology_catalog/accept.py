@@ -352,7 +352,10 @@ def accept(args):
             note["skipped"] = changed
         if not (changed and not checked):
             save(args.data / "runs" / "latest.json", note)
-    waits.record(args.data, (r for _, first, second in results for r in (first, second) if r))
+    for item, first, second in results:
+        # Only the writer's own plan can say whose pause an unlisted submission may tell.
+        submitted = (item["address"] or "") if args.kind == "intake" else None
+        waits.record(args.data, filter(None, (first, second)), submitted=submitted)
     report.update(checked=len(results), not_checked=len(expected["items"]) - len(results))
     if changed:
         report["skipped"] = changed

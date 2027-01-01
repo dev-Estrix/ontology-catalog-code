@@ -108,19 +108,14 @@ class Waits(TestCase):
             self.now.return_value = f"2026-01-{day}T00:00:00Z"
             self.assertEqual(waits.current(self.data), {})
 
-    def test_one_reading_adds_the_waits_of_only_a_few_hosts(self):
+    def test_every_pause_that_a_listing_met_is_kept(self):
+        """Its page promises that the next daily check respects it, also at the last of a hundred files."""
         root = {"status": 200, "asked": "https://source.example.org/x", "answered": "https://store.example.org/x"}
         many = [_response(60, f"h{i}.example.org") for i in range(99)]
         waits.record(self.data, _readings(root, *many, _response(90, "h0.example.org")))
         current = waits.current(self.data)
-        few = [f"h{i}.example.org" for i in range(waits.MOST_HOSTS)]
-        self.assertEqual(sorted(current), few)
+        self.assertEqual(len(current), 99)
         self.assertEqual(current["h0.example.org"], "2026-01-01T00:01:30Z")
-        # The hosts of the submission itself are asked at every check. Their waits never fall away.
-        other = self.home / "other"
-        first, last = _response(70, "source.example.org"), _response(80, "store.example.org")
-        waits.record(other, _readings(root, first, *many, last))
-        self.assertEqual(sorted(waits.current(other)), [*few, "source.example.org", "store.example.org"])
 
     def test_plan_names_only_the_hosts_whose_waits_end_last(self):
         for i in range(7):
@@ -195,6 +190,20 @@ class Waits(TestCase):
         busy, broken = dict(_response(60), status=503), dict(_response(60, "b.example.org"), status=500)
         waits.record(self.data, _readings(busy, broken))
         self.assertEqual(waits.current(self.data), {_HOST: "2026-01-01T00:01:00Z"})
+
+    def test_submission_tells_only_the_pause_of_its_own_address_and_for_an_hour(self):
+        made_up = [_response(604800, host) for host in ("victim.example.org", _HOST, "other.example.org")]
+        waits.record(self.data, _readings({"status": 200}, *made_up), submitted="https://" + _HOST + "/mine")
+        # No listing is held back by it, and no other host is named at all.
+        self.assertEqual(waits.current(self.data), {})
+        self.assertEqual(waits.current(self.data, submissions=True), {_HOST: "2026-01-01T01:00:00Z"})
+        self.assertEqual(waits.end(self.data, _HOST, _FINISHED), "2026-01-01T01:00:00Z")
+        # A daily check has the host from a listing. What it learns binds both.
+        waits.record(self.data, _readings(_response(7200)))
+        for submissions in (False, True):
+            self.assertEqual(waits.current(self.data, submissions=submissions), {_HOST: "2026-01-01T02:00:00Z"})
+        waits.record(self.data, _readings({"status": 200}), submitted=None)
+        waits.record(self.data, _readings(), submitted="")
 
     def test_end_of_a_pause_as_it_was_known_at_one_moment(self):
         later = "2026-01-01T00:00:30Z"
