@@ -1123,7 +1123,8 @@ class Jobs(TestCase):
             self.assertNotIn("refused", self.submit())
         after = catalog.submissions(self.data)[1]
         self.assertEqual(after["latest"]["stop"]["code"], "retry-later")
-        self.assertEqual(after, dict(before, latest=after["latest"]))
+        # Each save writes its own time of recording, and the two saves can fall in different seconds.
+        self.assertEqual(after, dict(before, latest=after["latest"], recorded_at=after["recorded_at"]))
         self.assertIsNone(self.approve())
         self.assertEqual(self.submit()["checked"], 0)
 
