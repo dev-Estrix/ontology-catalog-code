@@ -146,6 +146,12 @@ jobs:
             case "$n" in ''|*[!0-9]*) n=0 ;; esac
             if [ "$n" -gt 0 ]; then echo "faults=$n" >> "$GITHUB_OUTPUT"; fi
           }
+          took() {
+            # A push whose answer was lost may have been taken all the same. Then this commit stands in GitHub's branch,
+            # and placing the result again would tell of a change that was this run's own.
+            git -C "$data" -c "http.extraheader=$auth" fetch --quiet "$remote" refs/heads/data 2>/dev/null || return 1
+            git -C "$data" merge-base --is-ancestor HEAD FETCH_HEAD
+          }
           # Runs that start together take turns, each with one push. A batch of labels can start twenty at once.
           for attempt in $(seq 40); do
             fresh
@@ -162,7 +168,7 @@ jobs:
               exit 0
             fi
             git -C "$data" commit --quiet --message "Record the check of $day"
-            if git -C "$data" -c "http.extraheader=$auth" push "$remote" HEAD:refs/heads/data; then
+            if git -C "$data" -c "http.extraheader=$auth" push "$remote" HEAD:refs/heads/data || took; then
               tell
               exit 0
             fi
@@ -191,7 +197,7 @@ jobs:
     permissions:
       issues: write
     steps:
-      - name: Open one page that says what failed, unless the catalog has one open
+      - name: Open one page that says what failed, or add to the page that is open
         env:
           GH_TOKEN: ${{ github.token }}
           READ: ${{ needs.read.result }}
@@ -200,24 +206,35 @@ jobs:
           FAULTS: ${{ needs.record.outputs.faults }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
+          page() {
+            # One open page for each kind of fault. A later fault is added to the open page as a comment, so that the page hides none.
+            # Only a page that the catalog itself opened counts: anybody can open an issue with the same title.
+            number="$( { gh api --method GET "repos/$GITHUB_REPOSITORY/issues" -f state=open -f creator='github-actions[bot]' -f per_page=100 \
+              | jq --raw-output --arg title "$1" '[.[] | select((.pull_request | not) and .title == $title) | .number] | first // empty'; } || true)"
+            if [ -n "$number" ]; then
+              gh issue comment "$number" --repo "$GITHUB_REPOSITORY" --body "$2"
+            else
+              gh issue create --repo "$GITHUB_REPOSITORY" --title "$1" --body "$2"
+            fi
+          }
           title="The catalog's check needs a maintainer"
-          open="$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --author "app/github-actions" --search "in:title \"$title\"" --json number --jq length)"
-          if [ "$open" != "0" ]; then
-            echo "A page for this fault is already open."
-            exit 0
-          fi
           case "$FAULTS" in ''|*[!0-9]*) FAULTS=0 ;; esac
+          # A run that stopped early or was not published can hold catalog errors too. The page names them beside the other fault.
+          more=""
+          if [ "$FAULTS" -gt 0 ]; then
+            more=" Of the results that were recorded, $FAULTS are catalog errors: the catalog's own program failed on those listings, and their pages say so for this check."
+          fi
           if [ "$RECORDED" != "success" ]; then
-            body="A check of the listed ontologies stopped before it had recorded all its results. The dates on the listings' pages show the last check that finished. The fault is the catalog's, not an ontology's. The run: $RUN_URL"
+            text="A check of the listed ontologies stopped before it had recorded all its results. The dates on the listings' pages show the last check that finished."
           elif [ "$READ" != "success" ]; then
             pages="The pages follow with the next publication."
             if [ "$PUBLISHED" = "success" ]; then pages="The pages show them."; fi
-            body="A check of the listed ontologies stopped early (the reading ended as '$READ'). The results that were finished are recorded. $pages A listing that was not reached keeps the date of its last check. The fault is the catalog's, not an ontology's. The run: $RUN_URL"
+            text="A check of the listed ontologies stopped early (the reading ended as '$READ'). The results that were finished are recorded. $pages A listing that was not reached keeps the date of its last check.$more"
           elif [ "$PUBLISHED" = "failure" ]; then
-            body="A check of the listed ontologies recorded its results, and the pages could not be published. The listings' pages show the state of the last publication. The fault is the catalog's, not an ontology's. The run: $RUN_URL"
+            text="A check of the listed ontologies recorded its results, and the pages could not be published. The listings' pages show the state of the last publication.$more"
           elif [ "$FAULTS" -gt 0 ]; then
-            body="A check of the listed ontologies ended, and $FAULTS of its results are catalog errors: the catalog's own program failed on those listings, and their pages say so for this check. The fault is the catalog's, not an ontology's. The run: $RUN_URL"
+            text="A check of the listed ontologies ended, and $FAULTS of its results are catalog errors: the catalog's own program failed on those listings, and their pages say so for this check."
           else
-            body="A check of the listed ontologies did not end as it should. The run's own record says why. The run: $RUN_URL"
+            text="A check of the listed ontologies did not end as it should. The run's own record says why."
           fi
-          gh issue create --repo "$GITHUB_REPOSITORY" --title "$title" --body "$body"
+          page "$title" "$text The fault is the catalog's, not an ontology's. The run: $RUN_URL"

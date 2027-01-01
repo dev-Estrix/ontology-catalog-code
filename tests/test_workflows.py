@@ -88,9 +88,9 @@ class WorkflowCommands(unittest.TestCase):
     def test_a_failed_reading_that_was_still_recorded_is_answered_once(self):
         text = workflow("intake")
         fault = text[text.index("\n  fault:\n"):]
-        self.assertIn("    if: always() && needs.record.result != 'success' && (needs.read.result == 'failure' || "
+        self.assertIn("    if: always() && ((needs.record.result != 'success' && (needs.read.result == 'failure' || "
                       "needs.read.result == 'cancelled' || needs.record.result == 'failure' || "
-                      "needs.record.result == 'cancelled')\n", fault)
+                      "needs.record.result == 'cancelled')) || ", fault)
         check = workflow("check")
         self.assertIn("    if: always() && (contains(needs.*.result, 'failure') || needs.read.result == 'cancelled' || "
                       "needs.record.result == 'cancelled' || ", check[check.index("\n  fault:\n"):])
@@ -131,7 +131,7 @@ class WorkflowCommands(unittest.TestCase):
         text = workflow("intake")
         record = text[text.index("\n  record:\n"):text.index("\n  publish:\n")]
         self.assertIn("      recorded: ${{ steps.place.outputs.recorded }}\n", record)
-        push = record.index(' push "$remote" HEAD:refs/heads/data; then')
+        push = record.index(' push "$remote" HEAD:refs/heads/data || took; then')
         self.assertIn('echo "recorded=yes" >> "$GITHUB_OUTPUT"', record[push:record.index("exit 0", push)])
         self.assertEqual(record.count('echo "recorded=yes"'), 2)
         publish = text[text.index("\n  publish:\n"):text.index("\n  answer:\n")]
@@ -155,7 +155,7 @@ class WorkflowCommands(unittest.TestCase):
 
     def test_a_job_at_its_time_limit_is_told(self):
         listing = workflow("list")
-        self.assertIn("    if: always() && (needs.list.result == 'failure' || needs.list.result == 'cancelled')\n",
+        self.assertIn("    if: always() && (needs.list.result == 'failure' || needs.list.result == 'cancelled' || ",
                       listing[listing.index("\n  fault:\n"):])
         withdrawal = workflow("withdraw")
         fault = withdrawal[withdrawal.index("\n  fault:\n"):]
@@ -189,6 +189,54 @@ class WorkflowCommands(unittest.TestCase):
         from ontology_catalog import accept
         import inspect
         self.assertIn('report["catalog_errors"]', inspect.getsource(accept))
+
+    def test_an_open_fault_page_hides_no_later_fault(self):
+        # One page for each kind of fault. A later fault is added to the open page, and only the catalog's own page counts.
+        for name in ("check", "intake", "list", "withdraw"):
+            with self.subTest(name=name):
+                text = workflow(name)
+                fault = text[text.index("\n  fault:\n"):]
+                self.assertIn("-f state=open -f creator='github-actions[bot]'", fault)
+                self.assertIn("select((.pull_request | not) and .title == $title)", fault)
+                self.assertLess(fault.index('gh issue comment "$number"'), fault.index("gh issue create"))
+                self.assertNotIn("already open", text)
+                self.assertNotIn("--search", text)
+        check = workflow("check")
+        fault = check[check.index("\n  fault:\n"):]
+        # A run that stopped early or was not published names its catalog errors beside the other fault.
+        self.assertEqual(fault.count('.$more"\n'), 2)
+        self.assertIn('page "$title" "$text The fault is the catalog\'s, not an ontology\'s. The run: $RUN_URL"', fault)
+
+    def test_an_answer_that_could_not_be_written_is_tried_again_and_then_told(self):
+        for name, needs in (("intake", "read, record, publish, answer"), ("list", "list, publish, answer")):
+            with self.subTest(name=name):
+                text = workflow(name)
+                answer = text[text.index("\n  answer:\n"):text.index("\n  fault:\n")]
+                self.assertIn("for try in 1 2 3; do", answer)
+                # Every comment of the answer goes through the helper that tries again.
+                self.assertEqual(answer.count("gh issue comment"), 1)
+                fault = text[text.index("\n  fault:\n"):]
+                self.assertIn(f"    needs: [{needs}]\n", fault)
+                self.assertIn("needs.answer.result == 'failure' || needs.answer.result == 'cancelled' || "
+                              "needs.publish.result == 'failure')\n", fault)
+                # A publication that failed is told to the maintainers on a page of the catalog's own.
+                self.assertIn('page "The catalog\'s pages could not be published"', fault)
+                self.assertIn('exit "$told"', fault)
+        # A decision that listed nothing can have recorded something, and its failed publication is told as well.
+        listing = workflow("list")
+        answer = listing[listing.index("\n  answer:\n"):listing.index("\n  fault:\n")]
+        self.assertLess(answer.index("          esac\n"), answer.index('if [ "$PUBLISHED" = "failure" ]; then'))
+        self.assertLess(answer.index('if [ "$PUBLISHED" = "failure" ]; then'), answer.index("again gh issue close"))
+
+    def test_a_push_whose_answer_was_lost_is_not_made_again(self):
+        one, two = 'push "$remote" HEAD:refs/heads/data || took; then', "HEAD:refs/heads/main || took; then"
+        for name, push in (("check", one), ("intake", one), ("list", two), ("withdraw", two)):
+            with self.subTest(name=name):
+                text = workflow(name)
+                self.assertEqual(text.count(push), 1)
+                took = text[text.index("          took() {\n"):text.index("for attempt in")]
+                self.assertIn("merge-base --is-ancestor", took)
+                self.assertIn("|| return 1", took)
 
     def test_withdraw(self):
         from ontology_catalog.register import WITHDRAWAL_REASONS

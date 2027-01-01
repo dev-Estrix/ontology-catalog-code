@@ -110,6 +110,14 @@ jobs:
             git -C "$data" reset --quiet --hard refs/remotes/tip/data
             git -C "$data" clean --quiet -fd
           }
+          took() {
+            # A push whose answer was lost may have been taken all the same. Then both commits stand in GitHub's branches,
+            # and deciding again would answer as if this run had recorded nothing.
+            git -C "$main" -c "http.extraheader=$auth" fetch --quiet "$remote" \
+              "+refs/heads/main:refs/remotes/took/main" "+refs/heads/data:refs/remotes/took/data" 2>/dev/null || return 1
+            git -C "$main" merge-base --is-ancestor HEAD refs/remotes/took/main || return 1
+            git -C "$main" merge-base --is-ancestor "$(git -C "$data" rev-parse HEAD)" refs/remotes/took/data
+          }
           # Runs that start together take turns, each with one push. A batch of labels can start twenty at once.
           for attempt in $(seq 40); do
             fresh
@@ -148,7 +156,7 @@ jobs:
             fi
             # One push for both branches: either both move or neither does.
             git -C "$main" fetch --quiet "$data" HEAD
-            if git -C "$main" -c "http.extraheader=$auth" push --atomic "$remote" FETCH_HEAD:refs/heads/data HEAD:refs/heads/main; then
+            if git -C "$main" -c "http.extraheader=$auth" push --atomic "$remote" FETCH_HEAD:refs/heads/data HEAD:refs/heads/main || took; then
               echo "recorded=yes" >> "$GITHUB_OUTPUT"
               exit 0
             fi
@@ -178,22 +186,28 @@ jobs:
     permissions:
       issues: write
     steps:
-      - name: Open one page that says what failed, unless the catalog has one open
+      - name: Open one page that says what failed, or add to the page that is open
         env:
           GH_TOKEN: ${{ github.token }}
           RECORDED: ${{ needs.withdraw.outputs.recorded }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
+          page() {
+            # One open page for each kind of fault. A later fault is added to the open page as a comment, so that the page hides none.
+            # Only a page that the catalog itself opened counts: anybody can open an issue with the same title.
+            number="$( { gh api --method GET "repos/$GITHUB_REPOSITORY/issues" -f state=open -f creator='github-actions[bot]' -f per_page=100 \
+              | jq --raw-output --arg title "$1" '[.[] | select((.pull_request | not) and .title == $title) | .number] | first // empty'; } || true)"
+            if [ -n "$number" ]; then
+              gh issue comment "$number" --repo "$GITHUB_REPOSITORY" --body "$2"
+            else
+              gh issue create --repo "$GITHUB_REPOSITORY" --title "$1" --body "$2"
+            fi
+          }
           # The key has a key's form whenever this job runs, and each listing gets a page of its own.
           title="A withdrawal did not finish: $KEY"
-          open="$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --author "app/github-actions" --search "in:title \"$title\"" --json number --jq length)"
-          if [ "$open" != "0" ]; then
-            echo "A page for this fault is already open."
-            exit 0
-          fi
           if [ "$RECORDED" = "yes" ]; then
             body="A withdrawal is recorded, and the pages could not be published. Until the next publication the listing's page shows the listing as it stood before. The fault is the catalog's. The run: $RUN_URL"
           else
             body="A curator's run to withdraw a listing did not finish, and the run's own record says why. If the listing's page does not show the withdrawal after the next publication, nothing was withdrawn. The run: $RUN_URL"
           fi
-          gh issue create --repo "$GITHUB_REPOSITORY" --title "$title" --body "$body"
+          page "$title" "$body"

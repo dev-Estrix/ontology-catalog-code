@@ -93,6 +93,14 @@ jobs:
           # A run that a label started is decided at the label's time; a run started by hand, at the time the run was made,
           # which stays the same when the run is started again.
           decided="${LABEL_TIME:-$(GH_TOKEN="$GITHUB_TOKEN" gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" --jq .created_at)}"
+          took() {
+            # A push whose answer was lost may have been taken all the same. Then both commits stand in GitHub's branches,
+            # and deciding again would answer as if this run had recorded nothing.
+            git -C "$main" -c "http.extraheader=$auth" fetch --quiet "$remote" \
+              "+refs/heads/main:refs/remotes/took/main" "+refs/heads/data:refs/remotes/took/data" 2>/dev/null || return 1
+            git -C "$main" merge-base --is-ancestor HEAD refs/remotes/took/main || return 1
+            git -C "$main" merge-base --is-ancestor "$(git -C "$data" rev-parse HEAD)" refs/remotes/took/data
+          }
           # Runs that start together take turns, each with one push. A batch of labels can start twenty at once.
           for attempt in $(seq 40); do
             fresh
@@ -146,7 +154,7 @@ jobs:
             fi
             # One push for both branches: either both move or neither does.
             git -C "$main" fetch --quiet "$data" HEAD
-            if git -C "$main" -c "http.extraheader=$auth" push --atomic "$remote" FETCH_HEAD:refs/heads/data HEAD:refs/heads/main; then
+            if git -C "$main" -c "http.extraheader=$auth" push --atomic "$remote" FETCH_HEAD:refs/heads/data HEAD:refs/heads/main || took; then
               echo "outcome=$outcome" >> "$GITHUB_OUTPUT"
               echo "recorded=yes" >> "$GITHUB_OUTPUT"
               exit 0
@@ -194,47 +202,86 @@ jobs:
           OUTCOME: ${{ needs.list.outputs.outcome }}
           PUBLISHED: ${{ needs.publish.result }}
         run: |
+          again() {
+            # A request that GitHub did not take is tried again. Without the answer nobody would be told what was decided.
+            for try in 1 2 3; do
+              if "$@"; then return 0; fi
+              sleep $(( try * 5 ))
+            done
+            return 1
+          }
+          say() {
+            again gh issue comment "$NUMBER" --repo "$GITHUB_REPOSITORY" "$@"
+          }
           case "$OUTCOME" in
             listed)
               if [ -s "$RUNNER_TEMP/answer/comment.md" ]; then
-                gh issue comment "$NUMBER" --repo "$GITHUB_REPOSITORY" --body-file "$RUNNER_TEMP/answer/comment.md"
+                say --body-file "$RUNNER_TEMP/answer/comment.md"
               else
-                gh issue comment "$NUMBER" --repo "$GITHUB_REPOSITORY" --body "The listing is recorded."
+                say --body "The listing is recorded."
               fi
-              if [ "$PUBLISHED" = "failure" ]; then
-                gh issue comment "$NUMBER" --repo "$GITHUB_REPOSITORY" --body "The pages could not be published just now. They follow with the next publication. The fault is the catalog's."
-              fi
-              gh issue close "$NUMBER" --repo "$GITHUB_REPOSITORY" --reason completed
               ;;
             declined)
               if [ -s "$RUNNER_TEMP/answer/comment.md" ]; then
-                gh issue comment "$NUMBER" --repo "$GITHUB_REPOSITORY" --body-file "$RUNNER_TEMP/answer/comment.md"
+                say --body-file "$RUNNER_TEMP/answer/comment.md"
               else
-                gh issue comment "$NUMBER" --repo "$GITHUB_REPOSITORY" --body "Nothing was listed. The submission's page on the catalog says what the latest check found."
+                say --body "Nothing was listed. The submission's page on the catalog says what the latest check found."
               fi
               gh issue edit "$NUMBER" --repo "$GITHUB_REPOSITORY" --remove-label listed || true
               ;;
             not-curator)
               gh issue edit "$NUMBER" --repo "$GITHUB_REPOSITORY" --remove-label listed || true
-              gh issue comment "$NUMBER" --repo "$GITHUB_REPOSITORY" --body "Only the catalog's curator can list a submission. The label was taken off."
+              say --body "Only the catalog's curator can list a submission. The label was taken off."
               ;;
             *)
               echo "Nothing to answer."
               ;;
           esac
+          # A decision that listed nothing can still have recorded something, and its publication can fail as well.
+          if [ "$PUBLISHED" = "failure" ]; then
+            say --body "The pages could not be published just now. They follow with the next publication. The fault is the catalog's."
+          fi
+          if [ "$OUTCOME" = "listed" ]; then
+            again gh issue close "$NUMBER" --repo "$GITHUB_REPOSITORY" --reason completed
+          fi
 
   fault:
-    needs: [list]
+    needs: [list, publish, answer]
     # A job that ran into its time limit counts as cancelled and not as failed.
-    if: always() && (needs.list.result == 'failure' || needs.list.result == 'cancelled')
+    # An answer that could not be written is told here, and a publication that failed is told to the maintainers.
+    if: always() && (needs.list.result == 'failure' || needs.list.result == 'cancelled' || needs.answer.result == 'failure' || needs.answer.result == 'cancelled' || needs.publish.result == 'failure')
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
       issues: write
     steps:
-      - name: Say that the catalog failed, and leave the label as it is
+      - name: Say that the catalog failed, leave the label as it is, and tell the maintainers of a publication that failed
         env:
           GH_TOKEN: ${{ github.token }}
+          LISTED: ${{ needs.list.result }}
+          ANSWERED: ${{ needs.answer.result }}
+          PUBLISHED: ${{ needs.publish.result }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           case "$NUMBER" in ''|*[!0-9]*) exit 0 ;; esac
-          gh issue comment "$NUMBER" --repo "$GITHUB_REPOSITORY" --body "The catalog failed while it worked on this listing. The fault is the catalog's. The label stays as it is. Whether the listing was recorded shows on the catalog's pages; a maintainer reads the record before the listing is started again."
+          page() {
+            # One open page for each kind of fault. A later fault is added to the open page as a comment, so that the page hides none.
+            # Only a page that the catalog itself opened counts: anybody can open an issue with the same title.
+            number="$( { gh api --method GET "repos/$GITHUB_REPOSITORY/issues" -f state=open -f creator='github-actions[bot]' -f per_page=100 \
+              | jq --raw-output --arg title "$1" '[.[] | select((.pull_request | not) and .title == $title) | .number] | first // empty'; } || true)"
+            if [ -n "$number" ]; then
+              gh issue comment "$number" --repo "$GITHUB_REPOSITORY" --body "$2"
+            else
+              gh issue create --repo "$GITHUB_REPOSITORY" --title "$1" --body "$2"
+            fi
+          }
+          told=0
+          if [ "$LISTED" != "success" ]; then
+            gh issue comment "$NUMBER" --repo "$GITHUB_REPOSITORY" --body "The catalog failed while it worked on this listing. The fault is the catalog's. The label stays as it is. Whether the listing was recorded shows on the catalog's pages; a maintainer reads the record before the listing is started again." || told=1
+          elif [ "$ANSWERED" = "failure" ] || [ "$ANSWERED" = "cancelled" ]; then
+            gh issue comment "$NUMBER" --repo "$GITHUB_REPOSITORY" --body "The catalog decided on this listing, and its answer on this page could not be written in full. Whether the submission is listed shows on the catalog's pages. The fault is the catalog's." || told=1
+          fi
+          if [ "$PUBLISHED" = "failure" ]; then
+            page "The catalog's pages could not be published" "A decision on a listing was recorded, and the pages could not be published. They follow with the next publication. The fault is the catalog's. The run: $RUN_URL"
+          fi
+          exit "$told"

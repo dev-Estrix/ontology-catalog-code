@@ -203,6 +203,12 @@ jobs:
             git -C "$data" reset --quiet --hard refs/remotes/tip/data
             git -C "$data" clean --quiet -fd
           }
+          took() {
+            # A push whose answer was lost may have been taken all the same. Then this commit stands in GitHub's branch,
+            # and placing the result again would tell of a change that was this run's own.
+            git -C "$data" -c "http.extraheader=$auth" fetch --quiet "$remote" refs/heads/data 2>/dev/null || return 1
+            git -C "$data" merge-base --is-ancestor HEAD FETCH_HEAD
+          }
           # Runs that start together take turns, each with one push. A batch of labels can start twenty at once.
           for attempt in $(seq 40); do
             fresh
@@ -220,7 +226,7 @@ jobs:
               exit 0
             fi
             git -C "$data" commit --quiet --message "Record submission $NUMBER"
-            if git -C "$data" -c "http.extraheader=$auth" push "$remote" HEAD:refs/heads/data; then
+            if git -C "$data" -c "http.extraheader=$auth" push "$remote" HEAD:refs/heads/data || took; then
               echo "recorded=yes" >> "$GITHUB_OUTPUT"
               exit 0
             fi
@@ -267,40 +273,73 @@ jobs:
           RECORDED: ${{ needs.record.outputs.recorded }}
           PUBLISHED: ${{ needs.publish.result }}
         run: |
+          say() {
+            # A comment that GitHub did not take is tried again. Without it the submitter would be told nothing.
+            for try in 1 2 3; do
+              if gh issue comment "$NUMBER" --repo "$GITHUB_REPOSITORY" "$@"; then return 0; fi
+              sleep $(( try * 5 ))
+            done
+            return 1
+          }
           if [ -s "$RUNNER_TEMP/answer/comment.md" ]; then
-            gh issue comment "$NUMBER" --repo "$GITHUB_REPOSITORY" --body-file "$RUNNER_TEMP/answer/comment.md"
+            say --body-file "$RUNNER_TEMP/answer/comment.md"
           elif [ ! -e "$RUNNER_TEMP/answer/comment.md" ]; then
             # The answer's text did not arrive.
             if [ "$RECORDED" = "yes" ]; then
-              gh issue comment "$NUMBER" --repo "$GITHUB_REPOSITORY" --body "The catalog recorded the check of this submission. The submission's page on the catalog shows the result after the next publication."
+              say --body "The catalog recorded the check of this submission. The submission's page on the catalog shows the result after the next publication."
             else
-              gh issue comment "$NUMBER" --repo "$GITHUB_REPOSITORY" --body "The catalog's answer for this run was lost, and the run recorded nothing new. The submission's page on the catalog shows the last recorded check. The fault is the catalog's."
+              say --body "The catalog's answer for this run was lost, and the run recorded nothing new. The submission's page on the catalog shows the last recorded check. The fault is the catalog's."
             fi
           fi
           if [ "$RECORDED" = "yes" ]; then
             case "$PUBLISHED" in
               failure)
-                gh issue comment "$NUMBER" --repo "$GITHUB_REPOSITORY" --body "The result is recorded, and the pages could not be published just now. They follow with the next publication. The fault is the catalog's."
+                say --body "The result is recorded, and the pages could not be published just now. They follow with the next publication. The fault is the catalog's."
                 ;;
               cancelled)
-                gh issue comment "$NUMBER" --repo "$GITHUB_REPOSITORY" --body "The result is recorded. The pages follow with the next publication."
+                say --body "The result is recorded. The pages follow with the next publication."
                 ;;
             esac
           fi
 
   fault:
-    needs: [read, record]
+    needs: [read, record, publish, answer]
     # When the reading failed and the record was still written, the answer job has told the submitter already.
     # A job that ran into its time limit counts as cancelled, and it is answered here too.
-    if: always() && needs.record.result != 'success' && (needs.read.result == 'failure' || needs.read.result == 'cancelled' || needs.record.result == 'failure' || needs.record.result == 'cancelled')
+    # An answer that could not be written is told here, and a publication that failed is told to the maintainers.
+    if: always() && ((needs.record.result != 'success' && (needs.read.result == 'failure' || needs.read.result == 'cancelled' || needs.record.result == 'failure' || needs.record.result == 'cancelled')) || needs.answer.result == 'failure' || needs.answer.result == 'cancelled' || needs.publish.result == 'failure')
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
       issues: write
     steps:
-      - name: Say on the submission's page that the catalog failed
+      - name: Say on the submission's page that the catalog failed, and tell the maintainers of a publication that failed
         env:
           GH_TOKEN: ${{ github.token }}
+          RECORDED: ${{ needs.record.result }}
+          ANSWERED: ${{ needs.answer.result }}
+          PUBLISHED: ${{ needs.publish.result }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           case "$NUMBER" in ''|*[!0-9]*) exit 0 ;; esac
-          gh issue comment "$NUMBER" --repo "$GITHUB_REPOSITORY" --body "The catalog could not finish the check of this submission. The fault is the catalog's, not the submission's. The catalog's maintainers can start the check again; nothing needs to be entered a second time."
+          page() {
+            # One open page for each kind of fault. A later fault is added to the open page as a comment, so that the page hides none.
+            # Only a page that the catalog itself opened counts: anybody can open an issue with the same title.
+            number="$( { gh api --method GET "repos/$GITHUB_REPOSITORY/issues" -f state=open -f creator='github-actions[bot]' -f per_page=100 \
+              | jq --raw-output --arg title "$1" '[.[] | select((.pull_request | not) and .title == $title) | .number] | first // empty'; } || true)"
+            if [ -n "$number" ]; then
+              gh issue comment "$number" --repo "$GITHUB_REPOSITORY" --body "$2"
+            else
+              gh issue create --repo "$GITHUB_REPOSITORY" --title "$1" --body "$2"
+            fi
+          }
+          told=0
+          if [ "$RECORDED" != "success" ]; then
+            gh issue comment "$NUMBER" --repo "$GITHUB_REPOSITORY" --body "The catalog could not finish the check of this submission. The fault is the catalog's, not the submission's. The catalog's maintainers can start the check again; nothing needs to be entered a second time." || told=1
+          elif [ "$ANSWERED" = "failure" ] || [ "$ANSWERED" = "cancelled" ]; then
+            gh issue comment "$NUMBER" --repo "$GITHUB_REPOSITORY" --body "The catalog checked this submission, and its answer on this page could not be written in full. The submission's page on the catalog shows what was recorded, after the next publication at the latest. The fault is the catalog's, not the submission's." || told=1
+          fi
+          if [ "$PUBLISHED" = "failure" ]; then
+            page "The catalog's pages could not be published" "The check of a submission was recorded, and the pages could not be published. They follow with the next publication. The fault is the catalog's. The run: $RUN_URL"
+          fi
+          exit "$told"
