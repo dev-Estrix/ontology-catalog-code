@@ -8,7 +8,7 @@ A listing is not an endorsement. The catalog does not score, rank, or recommend 
 
 Open the form [Add an ontology](../../issues/new?template=add-an-ontology.yml) and enter one thing: the web address at which the ontology can be retrieved. Most often this is the ontology's own IRI.
 
-The number of the page that the form opens is your reference; keep it. The catalog answers on that page, usually within minutes, though no time is promised. The answer says what it found and gives a link to the result, and the same link shows every later check. If the address is listed already, the answer gives the link to that listing. If the catalog could read the ontology, its curator can list it from what is already there: nobody enters the address a second time. What the catalog reads is public as soon as a check ends: the record of each check, with the file's identifiers, its title, and its counts, is written to the branch `data` of this repository, also for a submission that is never listed.
+The number of the page that the form opens is your reference; keep it. The catalog answers on that page, usually within minutes, though no time is promised. The answer says what it found and gives a link to the result, and the same link shows every later check. If the address is listed already, the answer gives the link to that listing. If the catalog could read the ontology, its curator can list it from what is already there: nobody enters the address a second time. One limit stands for now: if the file declares an ontology IRI, the catalog can list the ontology only if that IRI is an HTTP or HTTPS address with an ASCII host name, no query, at most one # sign, and no port other than the default. What the catalog reads is public as soon as a check ends: the record of each check, with the file's identifiers, its title, and its counts, is written to the branch `data` of this repository, also for a submission that is never listed.
 
 ## What the catalog does with an address
 
@@ -26,7 +26,7 @@ Every result carries one of four labels.
 
 - **Complete as read.** Both readers finished the ontology's file and its imports. The evidence says what limits remain on what they understood.
 - **Incomplete as read.** The axiom reader reported some axioms, and something stayed open: a check stopped, the two readers disagreed, a statement was left unread, or the reader had to guess what an undeclared annotation property is. The result says which.
-- **No file received, no complete file confirmed, or no axioms read.** The check gave no usable reading of the axioms. Either no file arrived, or the catalog could not confirm that the whole file arrived, or its readers could not read the file or found no axioms in it. The result says why. The catalog's records name this outcome `refused`.
+- **No request made, no file received, no complete file confirmed, or no axioms read.** The check gave no usable reading of the axioms. Either the catalog made no request, because the address did not meet its rules or a daily check ended before this file's turn; or no file arrived; or the catalog could not confirm that the whole file arrived; or its readers could not read the file or found no axioms in it. The result says why. The catalog's records name this outcome `refused`.
 - **Catalog error.** The catalog could not produce a reliable result. This says nothing about the file.
 
 A listing's page keeps three readings apart, each with its date.
