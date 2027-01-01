@@ -8,11 +8,11 @@ import re
 from .catalog import number, submissions
 from . import history, keys, waits
 from .disclosure import check_runner, protect
-from .evidence import MAX_RESULT, fault, load, packed, require, successful, utc, validate
+from .evidence import MAX_RESULT, fault, load, packed, require, utc, validate
 from .files import comment, save
-from .jobs import address_stop, binding, check_plan, next_check, plan, secondary, unasked
+from .jobs import address_stop, binding, check_plan, next_check, plan, secondary
 from .reading import target, utc_now
-from .register import active, pending, recheck, site_url
+from .register import active, candidate, pending, recheck, site_url
 from .pages import address_change, attempt_outcome, issue_stop, november_notice, separate_result
 from .process import _stopped
 from .stops import place
@@ -224,6 +224,13 @@ def _missing_main(check):
     return check["outcome"] == "error" or not docs or not docs[0].get("syntax")
 
 
+def _main_paused(check):
+    """A pause at a redirect destination still prevents a check of the file."""
+    docs = check["documents"]
+    main = docs[0] if docs else check
+    return (main.get("stop") or {}).get("code") == "retry-later"
+
+
 def _pending_attempt(number, address, first, alternate, previous):
     row = pending(number, address, first, alternate)
     if not previous:
@@ -232,23 +239,26 @@ def _pending_attempt(number, address, first, alternate, previous):
     if not address or previous["address"] != address:
         return row
     require(not previous["key"] and not previous.get("duplicate_of"))
+    # Only retry_submitted identifies latest as a stop at the chosen IRI.
+    failed_at = previous.get("pending_iri_stop_at")
+    if previous.get("retry_submitted") and not _main_paused(previous["latest"]):
+        failed_at = previous["latest"]["checked_at"]
     if _missing_main(first):
         # A failed retry must not authorize listing either older reading.
         kept = dict(previous, latest=first)
         kept.pop("retry_submitted", None)
-        kept.pop("pending_iri_stop_at", None)
+        if failed_at and (_main_paused(first) or first["outcome"] == "error"):
+            kept["pending_iri_stop_at"] = failed_at
+        else:
+            kept.pop("pending_iri_stop_at", None)
         return kept
     iri = first["ontology_iri"]
     chosen = previous.get("alternate")
     if (alternate and _missing_main(alternate) and chosen and iri
-            and iri == previous["listed_address"] == previous["submitted"]["ontology_iri"]
-            and successful(chosen, iri)):
-        failed_at = previous.get("pending_iri_stop_at")
-        if previous.get("retry_submitted") and not unasked(previous["latest"]):
-            failed_at = previous["latest"]["checked_at"]
-        # Keep the latest stop to block approval. A pause before the request
-        # neither counts as a failure nor erases the date of an earlier one.
-        if unasked(alternate) or not failed_at:
+            and iri == previous["listed_address"] == candidate(previous["submitted"], chosen)[0]):
+        # Keep the latest stop to block approval. A pause neither counts as
+        # a failure nor erases the date of an earlier one.
+        if _main_paused(alternate) or not failed_at:
             kept = dict(previous, retry_submitted=first, latest=alternate)
             if failed_at:
                 kept["pending_iri_stop_at"] = failed_at
@@ -300,7 +310,7 @@ def _intake(args, expected, results):
         save(args.data / "submissions" / f"{n}.json", dict(row, recorded_at=utc_now()))
     latest = row["latest"]
     result = attempt_outcome(row)
-    assigned = {r["key"] for r in saved.values() if r.get("key") and not r.get("duplicate_of")}
+    assigned = {r["key"]: r for r in saved.values() if r.get("key") and not r.get("duplicate_of")}
     notice = november_notice(args.records, row, assigned)
     detail = issue_stop(row, notice=notice) if latest["stop"] else notice or "A curator can now review the reading."
     detail = " ".join(filter(None, (detail, separate_result(row), address_change(row))))
@@ -323,6 +333,7 @@ def accept(args):
                               "Please submit a new form with just one address.")
         return {"checked": 0}
     if args.kind == "intake":
+        count = len(results)
         if changed:
             n = expected["number"]
             other = expected["skip"]
@@ -340,23 +351,27 @@ def accept(args):
         report["catalog_errors"] = sum(first["outcome"] == "error" for _, first, _ in results)
         for item, first, _ in results:
             recheck(args.data, rows[item["ref"]], first, utc_now())
-        checked = [item["ref"] for item, _, _ in results]
-        missing = [item["ref"] for item in expected["items"] if item["ref"] not in checked]
-        note = {"checked_at": utc_now(), "checked": checked, "not_checked": missing}
-        note.update(read=[], not_received=[], other=[])
+        note = dict(checked_at=utc_now(), checked=[], read=[], not_received=[], other=[])
         for item, first, _ in results:
+            # A listing set aside until the run ended has a history entry but no attempt.
+            if first["stop"] and first["stop"]["code"] == "run-limit":
+                continue
+            note["checked"].append(item["ref"])
             received, read = history.progress(first)
             category = "read" if read else "not_received" if received is False else "other"
             note[category].append(item["ref"])
+        checked = set(note["checked"])
+        count = len(checked)
+        note["not_checked"] = [item["ref"] for item in expected["items"] if item["ref"] not in checked]
         if changed:
             note["skipped"] = changed
-        if not (changed and not checked):
+        if not (changed and not results):
             save(args.data / "runs" / "latest.json", note)
     for item, first, second in results:
         # Only the writer's own plan can say whose pause an unlisted submission may tell.
         submitted = (item["address"] or "") if args.kind == "intake" else None
         waits.record(args.data, filter(None, (first, second)), submitted=submitted)
-    report.update(checked=len(results), not_checked=len(expected["items"]) - len(results))
+    report.update(checked=count, not_checked=len(expected["items"]) - count)
     if changed:
         report["skipped"] = changed
     return report

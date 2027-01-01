@@ -202,8 +202,9 @@ def about():
             "If retry_submitted is present, it holds the new reading at the entered address. "
             "The check at the previously chosen ontology IRI stopped. See latest for that stop. "
             "The earlier pair stays in submitted and alternate and cannot authorize listing.",
-            "If a server pause prevented a request at the ontology IRI, it does not count as a failed request. "
-            "During a pause, pending_iri_stop_at, when present, dates an earlier failed check at that IRI.",
+            "A server pause at the ontology IRI or after a redirect does not count as a failed request. "
+            "Earlier records may count a pause as one of the two unsuccessful checks. "
+            "When present, pending_iri_stop_at dates an earlier failed check at the ontology IRI.",
             "If previous_iri_stop_at is present, it dates the earlier of the two unsuccessful checks at the "
             "ontology IRI that led to a change of candidate address. The later check, recorded in alternate, "
             "changed the candidate address to the entered address. Listing still requires a curator’s decision.",

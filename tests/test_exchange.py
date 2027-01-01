@@ -165,6 +165,7 @@ class ExchangeTests(unittest.TestCase):
         self.assertIn("latest for the result", limits)
         self.assertIn("listed_address is a candidate address", limits)
         self.assertIn("previous_iri_stop_at is present, it dates the earlier of the two", limits)
+        self.assertIn("Earlier records may count a pause", limits)
         self.assertNotIn("the first unsuccessful retry", limits)
         self.assertIn("pending_iri_stop_at", limits)
         self.assertIn("unchanged when the listed reading is the only one", limits)

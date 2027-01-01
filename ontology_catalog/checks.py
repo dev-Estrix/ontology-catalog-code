@@ -157,7 +157,9 @@ def validate_documents(documents: list, address: str, *, partial=False):
             _check((stopped or final) and doc.keys() - {"detail", "stop"} in (
                 _FIELDS | {"stage"}, _FIELDS | {"stage", "retry_after_seconds"}))
         else:
-            _check(doc.keys() - {"stop", "import_note", "imports_query_omitted"} == _FIELDS)
+            _check(doc.keys() - {"stop", "import_note", "imports_query_omitted", "local_names"} == _FIELDS)
+            if "local_names" in doc:
+                _check(doc["local_names"] is True and doc["syntax"] is not None)
         _check(type(doc["depth"]) is int and doc["depth"] == depth)
         _check(doc["asked"] == target and doc["imported_by"] == parent)
         _transfer(doc, failed)

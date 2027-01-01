@@ -234,9 +234,58 @@ class Jobs(TestCase):
         key = self.approve()
         self.assertEqual(register.active(self.records, self.data)[key]["listed_address"], ROOT)
         self.submit(2, LEAF)
+        page = (self.site("already") / "submissions/2/index.html").read_text()
+        for text in (self.reply.read_text(), page):
+            self.assertIn(f"already has a listing under submission #1 ({key})", text)
+            self.assertNotIn("A curator can now review", text)
         self.assertIsNone(self.approve(2, LEAF))
         self.assertEqual(catalog.submissions(self.data)[2]["duplicate_of"], 1)
         self.assertEqual(len(register.active(self.records, self.data)), 1)
+
+    def test_normalized_listing_address_with_another_identity_blocks_review(self):
+        second = ROOT + "/"
+        self.source.routes[second] = 200, turtle(ORIGIN + "/different")
+        self.submit()
+        key = self.approve()
+        self.submit(2, second)
+        page = (self.site("conflict") / "submissions/2/index.html").read_text()
+        for text in (self.reply.read_text(), page):
+            self.assertIn(f"address matches the listing for submission #1 ({key})", text)
+            self.assertIn("ontology identifiers differ", text)
+            self.assertNotIn("A curator can now review", text)
+        self.assertIsNone(self.approve(2, second))
+        self.assertIn("another identity", self.reply.read_text())
+
+    def test_duplicate_can_be_checked_again_after_withdrawal(self):
+        self.source.routes.update({ROOT: (200, turtle(ROOT)), LEAF: (200, turtle(ROOT))})
+        self.submit()
+        key = self.approve()
+        self.submit(2, LEAF)
+        self.assertIsNone(self.approve(2, LEAF))
+        original = self.data / "submissions/2.json"
+        before = original.read_bytes()
+        self.assertEqual(jobs.intake_plan(self.data, 2, LEAF)["skip"], 1)
+        self.assertIn("Open the first submission", (self.site("duplicate") / "submissions/2/index.html").read_text())
+        register.withdraw(key, "retired", self.records, self.data)
+        site = self.site("withdrawn")
+        page = (site / "submissions/2/index.html").read_text()
+        self.assertNotIn("Open the first submission", page)
+        self.assertNotIn("A curator can now review", page)
+        self.assertIn(f"withdrew the listing for submission #1 ({key})", page)
+        self.assertIsNone(load(site / "api/v1/submissions/2.json")["duplicate_of"])
+        self.assertEqual(original.read_bytes(), before)
+        self.assertEqual(jobs.intake_plan(self.data, 2, LEAF)["skip"], "cooldown")
+        with patch.dict(os.environ, GITHUB_EVENT_NAME="workflow_dispatch"):
+            self.submit(2, LEAF)
+            self.assertIn("cannot list this ontology again", self.reply.read_text())
+            self.assertIsNone(self.approve(2, LEAF))
+            self.source.routes[LEAF] = 200, turtle(LEAF)
+            self.submit(2, LEAF)
+        self.assertIn("A curator can now review", self.reply.read_text())
+        new_key = self.approve(2, LEAF)
+        self.assertTrue(new_key)
+        self.assertNotEqual(new_key, key)
+        self.assertEqual(register.active(self.records, self.data)[key]["status"], "withdrawn")
 
     def test_a_web_page_at_the_identifier_is_visible_on_all_three_surfaces(self):
         self.source.routes[ROOT] = 200, turtle(LEAF)
@@ -382,6 +431,8 @@ class Jobs(TestCase):
         self.assertEqual(latest["listed_address"], ROOT)
         for text in (self.reply.read_text(), (self.site("second-stop") / "submissions/1/index.html").read_text()):
             self.assertIn("changed to the submitted address", text)
+            self.assertIn("two checks at the ontology IRI gave no usable header", text)
+            self.assertNotIn("two checks failed", text)
         key = self.approve()
         listed = register.active(self.records, self.data)[key]
         self.assertEqual(listed["listed_address"], ROOT)
@@ -1491,6 +1542,28 @@ class Jobs(TestCase):
             self.assertNotIn("The check stopped for 2 files", page)
             self.assertIsNone(self.approve(n))
 
+    def test_separate_check_names_reader_disagreement_even_with_an_axiom_limit(self):
+        for n, (code, field) in enumerate((("axiom-guessed", "undeclared_annotations"),
+                                           ("axiom-unparsed", "unparsed")), 1):
+            def reader(folder, documents):
+                report = simulated_reader(folder, documents)
+                if documents[0]["asked"] == iri:
+                    report["documents"][0].update(version_iri=iri + "/v", **{field: 1})
+                    report["code"] = code
+                return report
+
+            address, iri = ROOT + str(n), LEAF + str(n)
+            self.source.routes.update({address: (200, turtle(iri)), iri: (200, turtle(iri + "/other"))})
+            self.submit(n, address, reader=reader)
+            reply = self.reply.read_text()
+            key = self.approve(n, address)
+            site = self.site(f"separate-{n}")
+            for text in (reply, (site / f"submissions/{n}/index.html").read_text(),
+                         (site / f"ontologies/{key}/index.html").read_text()):
+                self.assertIn("The two readers disagree", text)
+                self.assertIn(explain("reader-disagreement")["remedy"], text)
+                self.assertNotIn(explain(code)["remedy"], text)
+
     def test_a_whole_reading_with_a_caveat_can_be_listed(self):
         """Every file arrived and was read. One annotation property has no declaration."""
         def reader(folder, documents):
@@ -1666,3 +1739,101 @@ class Jobs(TestCase):
         self.assertEqual(row["listed_address"], ROOT)
         self.assertEqual(row["previous_iri_stop_at"], failed_at)
         self.assertEqual(row["latest"], row["submitted"])
+
+    def test_a_chosen_iri_survives_a_pause_and_one_failure_even_for_a_partial_or_normalized_match(self):
+        self.source = Patient()
+        for n, (iri, imports) in enumerate(((OTHER.replace("http:", "https:"), []),
+                                             (OTHER, [ORIGIN + "/missing"])), 1):
+            with self.subTest(iri=iri):
+                address = ROOT + str(n)
+                self.source.routes.update({address: (200, turtle(OTHER)), OTHER: (200, turtle(iri, imports))})
+                self.submit(n, address)
+                original = catalog.submissions(self.data)[n]
+                self.assertEqual(original["listed_address"], OTHER)
+                self.assertEqual(original["alternate"]["ontology_iri"], iri)
+                self.assertEqual(bool(original["alternate"]["stop"]), bool(imports))
+                self.source.routes[OTHER] = 404, b""
+                with patch.dict(os.environ, GITHUB_EVENT_NAME="workflow_dispatch"):
+                    for waiting in ({"other.example.net": "2099-01-01T00:00:00Z"}, {}):
+                        with patch.object(waits, "current", return_value=waiting):
+                            self.submit(n, address)
+                        row = catalog.submissions(self.data)[n]
+                        for field in ("submitted", "alternate", "listed_address"):
+                            self.assertEqual(row[field], original[field])
+                        self.assertEqual(row["latest"]["stop"]["code"],
+                                         "retry-later" if waiting else "status-not-200")
+                        self.assertNotIn("previous_iri_stop_at", row)
+                        self.assertIsNone(self.approve(n, address))
+                    self.submit(n, address)
+                    self.assertEqual(catalog.submissions(self.data)[n]["listed_address"], address)
+
+    def test_redirect_pauses_at_the_chosen_iri_leave_the_failure_count_alone(self):
+        self.source = Patient()
+        self.source.routes.update({ROOT: (200, turtle(LEAF)), LEAF: (302, OTHER), OTHER: (200, turtle(LEAF))})
+        self.submit()
+        self.source.routes[OTHER] = 404, b""
+        waiting = {"other.example.net": "2099-01-01T00:00:00Z"}
+        with patch.dict(os.environ, GITHUB_EVENT_NAME="workflow_dispatch"):
+            failed_at = None
+            for _ in range(2):
+                with patch.object(waits, "current", return_value=waiting):
+                    for _ in range(2):
+                        self.source.asked.clear()
+                        self.submit()
+                        self.assertEqual(self.source.asked, [ROOT, LEAF])
+                        row = catalog.submissions(self.data)[1]
+                        self.assertFalse(jobs.unasked(row["latest"]))
+                        self.assertIn("pause prevented the next request after a redirect", self.reply.read_text())
+                        self.assertNotIn("If the next check also fails", self.reply.read_text())
+                        self.assertEqual(row["latest"]["stop"]["code"], "retry-later")
+                        self.assertEqual(row["listed_address"], LEAF)
+                        self.assertEqual(row.get("pending_iri_stop_at"), failed_at)
+                        self.assertIsNone(self.approve())
+                self.submit()
+                row = catalog.submissions(self.data)[1]
+                if not failed_at:
+                    self.assertEqual(row["listed_address"], LEAF)
+                    self.assertEqual(row["latest"]["documents"][0]["status"], 404)
+                    failed_at = row["latest"]["checked_at"]
+        self.assertEqual(row["listed_address"], ROOT)
+        self.assertEqual(row["previous_iri_stop_at"], failed_at)
+
+    def test_only_a_real_failure_at_the_entered_address_resets_an_earlier_iri_failure(self):
+        self.source = Patient()
+        for n, interruption in enumerate(("pause", "redirect", "error", "failure"), 1):
+            with self.subTest(interruption=interruption), patch.dict(os.environ, GITHUB_EVENT_NAME="workflow_dispatch"):
+                address = ROOT + str(n)
+                self.source.routes.update({address: (200, turtle(LEAF)), LEAF: (200, turtle(LEAF))})
+                self.submit(n, address)
+                self.source.routes[LEAF] = 404, b""
+                self.submit(n, address)
+                row = catalog.submissions(self.data)[n]
+                failed_at = row["latest"]["checked_at"]
+                if interruption == "error":
+                    self.prepare(n, address)
+                    save(self.out / "result-0.json", {})
+                    self.command(*self.accept)
+                elif interruption == "failure":
+                    self.source.routes[address] = 404, b""
+                    self.submit(n, address)
+                else:
+                    host = "example.org"
+                    if interruption == "redirect":
+                        self.source.routes[address] = 302, OTHER
+                        host = "other.example.net"
+                    with patch.object(waits, "current", return_value={host: "2099-01-01T00:00:00Z"}):
+                        self.submit(n, address)
+                row = catalog.submissions(self.data)[n]
+                self.assertNotIn("retry_submitted", row)
+                self.assertEqual(row.get("pending_iri_stop_at"), None if interruption == "failure" else failed_at)
+                self.assertIsNone(self.approve(n, address))
+                self.source.routes[address] = 200, turtle(LEAF)
+                self.submit(n, address)
+                row = catalog.submissions(self.data)[n]
+                self.assertNotIn("pending_iri_stop_at", row)
+                if interruption == "failure":
+                    self.assertEqual(row["listed_address"], LEAF)
+                    self.assertNotIn("previous_iri_stop_at", row)
+                else:
+                    self.assertEqual(row["listed_address"], address)
+                    self.assertEqual(row["previous_iri_stop_at"], failed_at)

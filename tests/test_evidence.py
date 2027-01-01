@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 from ontology_catalog import axioms, evidence
 from ontology_catalog.reading import collect, inspect
-from tests.practice import Practice, ROOT, LEAF
+from tests.practice import Practice, ROOT, LEAF, ORIGIN, turtle
 
 
 def answer(documents):
@@ -151,6 +151,27 @@ class EvidenceTests(TestCase):
             result = evidence.combine(self.headers, report)
             self.assertEqual(result["stop"]["code"], reason)
             self.assertNotEqual(result["outcome"], "complete")
+
+    def test_only_the_file_with_local_names_loses_its_examples(self):
+        source = Practice()
+        path = "/" + "Users/sample/leaf.owl#note"
+        source.routes[LEAF] = 200, turtle(LEAF) + f'<> <{path}> "Note" .'.encode()
+        headers = inspect(ROOT, source)
+        report = answer(headers["documents"])
+        root, leaf = report["documents"]
+        root.update(guessed=1, guessed_examples=["<urn:test:tree>"])
+        name = f"<{ORIGIN}{path}>"
+        leaf.update(guessed=3, guessed_examples=[name], unparsed=2, unparsed_examples=[name],
+                    undeclared_annotations=1, undeclared_examples=[name])
+        result = evidence.combine(headers, report)
+        main, imported = result["owl"]["documents"]
+        self.assertEqual(main, root)
+        self.assertEqual(imported, dict(leaf, guessed_examples=[], unparsed_examples=[], undeclared_examples=[]))
+        self.assertNotIn(b"sample", evidence.packed(result))
+        self.assertEqual(evidence.validate(result, ROOT), result)
+        imported["guessed_examples"] = [name]
+        with self.assertRaises(ValueError):
+            evidence.validate(result, ROOT)
 
     def test_undeclared_annotation_separate_from_metadata(self):
         self.report["documents"][0].update(undeclared_annotations=1, undeclared_examples=["<urn:test:label>"])

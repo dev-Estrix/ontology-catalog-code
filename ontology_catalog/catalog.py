@@ -47,6 +47,13 @@ def submissions(data):
         if path.name != f"{n}.json" or n in rows:
             raise ValueError("Invalid submission reference")
         rows[n] = row
+    # A duplicate points to a listing only while that listing stands. Use
+    # the same current view for planning, recording, approval and display.
+    # Leave the original submission on disk until its own next check.
+    for row in rows.values():
+        original = row.get("duplicate_of")
+        if original and not row["key"] and rows.get(original, {}).get("status") == "withdrawn":
+            row["duplicate_of"] = None
     return rows
 
 
@@ -132,10 +139,10 @@ def _render(rows, site, run, base_url, preview, records=None):
     listed, unavailable = [], []
     # Match the form's duplicate test. Never put a link into the stored reading.
     owners = {}
-    assigned = set()
+    assigned = {}
     for row in rows:
         if row.get("key") and not row.get("duplicate_of"):
-            assigned.add(row["key"])
+            assigned[row["key"]] = row
             for address in (row.get("address"), row.get("listed_address")):
                 if isinstance(address, str) and address:
                     owners.setdefault(target(address), row)

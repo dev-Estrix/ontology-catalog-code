@@ -12,6 +12,7 @@ from .stops import explain
 NAME = "Ontology Catalog"
 NOTICE = "Inclusion in the catalog does not imply NCOR endorsement or certification."
 COMPLETE = "Every file was retrieved and read. This says nothing about the ontology’s quality or consistency."
+RUN_ENDED = "The daily check ended before it asked for this file."
 OUTCOMES = {
     "complete": "Complete as read",
     "incomplete": "Incomplete as read",
@@ -121,12 +122,12 @@ def _outcome(reading):
     if not reading:
         return "No check recorded"
     if reading["outcome"] == "refused":
-        if "reading_sha256" not in reading and _address_not_requested(reading):
+        code = reading.get("code") if "code" in reading else (reading.get("stop") or {}).get("code")
+        if code == "run-limit" or ("reading_sha256" not in reading and _address_not_requested(reading)):
             return "No request made"
         if reading.get("received") is False or (
                 "reading_sha256" not in reading and "documents" in reading and not _main_digest(reading)) or (
                 reading.get("code") == "status-not-200" and not reading.get("root_sha256")):
-            code = reading.get("code") if "code" in reading else (reading.get("stop") or {}).get("code")
             if code in ("body-cut", "too-large", "answer-not-read"):
                 return "No complete file confirmed"
             return "No file received"
@@ -183,6 +184,8 @@ def _withdrawal(row):
 
 
 def _event_reason(event):
+    if event.get("code") == "run-limit":
+        return RUN_ENDED
     # The history code does not distinguish the per-file and total limits.
     if event.get("code") == "too-large":
         return explain("too-large")["cause"]
@@ -342,8 +345,9 @@ def _unrequested_iri(reading):
     return f"The catalog did not request the ontology IRI. {reason} This is not an error in the ontology."
 
 
-def _separate_advice(stop, doc):
+def _separate_advice(reading, doc):
     """Keep the remedy and role, without promising another check at the IRI."""
+    stop = explain("reader-disagreement") if _disagreements(reading) else reading["stop"]
     code, status = stop["code"], doc.get("status")
     if code == "status-not-200" and type(status) is int and status >= 500:
         return "The server reported a problem. The publisher can check the server."
@@ -397,6 +401,8 @@ def separate_result(row):
     else:
         if _limitation(alternate):
             result = "The separate check at the ontology IRI finished with a limitation."
+        elif _disagreements(alternate):
+            result = "The separate check at the ontology IRI found a problem. " + explain("reader-disagreement")["cause"]
         elif _all_read(alternate):
             result = "The separate check at the ontology IRI read every file but found a problem."
         else:
@@ -406,7 +412,7 @@ def separate_result(row):
             result += " The file there declares a different ontology identifier."
     if doc.get("depth"):
         result += " The problem concerns an imported file."
-    return prefix + result + " " + _separate_advice(stop, doc)
+    return prefix + result + " " + _separate_advice(alternate, doc)
 
 
 def _only_listed_reading(row, previous):
@@ -590,6 +596,9 @@ def _stop_words(stop, row, reading, doc, limitation=False):
         where = "Both readers finished, with a limitation."
     if _address_not_requested(reading):
         where = "The catalog made no request."
+    if code == "run-limit":
+        # The saved words are part of the validated reading. An interrupted run has the same code.
+        where, cause = "The catalog made no request.", RUN_ENDED
     if code == "catalog-error":
         where = "This attempt gives no reliable result about the file."
     if code == "web-page":
@@ -633,7 +642,7 @@ def _stop_words(stop, row, reading, doc, limitation=False):
             remedy, actor = f"{when}, the catalog maintainers can check the response with the publisher.", ""
     if (row.get("key") and _separate_stop(row) and reading is row.get("alternate")
             and not _iri_web_page(reading)):
-        remedy, actor = _separate_advice(stop, doc), ""
+        remedy, actor = _separate_advice(reading, doc), ""
     return where, cause, prior, remedy, actor
 
 
@@ -673,7 +682,7 @@ def address_change(row):
     if row.get("key"):
         return ""
     if row.get("previous_iri_stop_at"):
-        return ("After two checks failed at the ontology IRI, the candidate address for listing "
+        return ("After two checks at the ontology IRI gave no usable header, the candidate address for listing "
                 "changed to the submitted address.")
     iri = row["latest"]["ontology_iri"]
     listed = row.get("listed_address") or row["address"]
@@ -699,10 +708,13 @@ def _submission_context(row):
             where, cause, _, remedy, actor = _stop_words(
                 retry["stop"], row, retry, _stopped_document(retry, retry["stop"]), _limitation(retry))
             first = " ".join(filter(None, (first, where, cause, remedy, actor)))
-        from .jobs import unasked
-        if unasked(row["latest"]):
-            return (first + " A server pause prevented a request at the ontology IRI. "
-                    "The catalog kept that address. This pause does not count as a failed request.")
+        latest = row["latest"]
+        if latest["stop"]["code"] == "retry-later":
+            paused = ("A server pause prevented the next request after a redirect."
+                      if latest["documents"] and latest["documents"][0]["hops"]
+                      else "A server pause prevented a request at the ontology IRI.")
+            return (f"{first} {paused} The catalog kept that address. "
+                    "This pause does not count as a failed request.")
         return (first + " The check at the previously chosen ontology IRI stopped. "
                 "The catalog kept that address for now. If the next check also fails there, "
                 "the curator can consider the submitted address if its file reads successfully.")
@@ -1228,7 +1240,31 @@ def _duplicate(row):
     return _frame(f"Submission #{n}", "../../", body, noindex=True)
 
 
-def november_notice(records, row, assigned=()):
+def _listing_notice(row, assigned):
+    """Compare the same identities and candidate addresses as the key decision."""
+    from . import keys
+    from .register import _identity
+    iri = row["latest"]["ontology_iri"]
+    address = row.get("listed_address") or row["address"]
+    identity = _identity(iri, address)
+    for other in assigned.values():
+        place = other["listed_address"]
+        same = identity == _identity(other["listed"]["ontology_iri"], place)
+        if not same and keys.normalized(target(address)) != keys.normalized(target(place)):
+            continue
+        ref = f"submission #{_number(other)} ({_key(other)})"
+        if not same:
+            state = "withdrawn listing" if _withdrawn(other) else "listing"
+            return (f"This address matches the {state} for {ref}, but the ontology identifiers differ. "
+                    "A curator must check which ontology the address serves.")
+        if _withdrawn(other):
+            return (f"The catalog withdrew the listing for {ref}. Its key stays reserved. "
+                    "The catalog cannot list this ontology again yet.")
+        return f"This ontology already has a listing under {ref}. The catalog will not issue a second key."
+    return ""
+
+
+def november_notice(records, row, assigned=None):
     """Give the issue and the waiting submission the same warning before a curator chooses."""
     from . import earlier, keys
     latest = row["latest"]
@@ -1236,6 +1272,8 @@ def november_notice(records, row, assigned=()):
             or not successful(latest, latest["ontology_iri"])):
         return ""
     try:
+        if assigned and (notice := _listing_notice(row, assigned)):
+            return notice
         match = earlier.match(records, row)
     except keys.Incomparable:
         try:
@@ -1254,7 +1292,7 @@ def november_notice(records, row, assigned=()):
     if not match:
         return ""
     entry = f"the November entry ‘{match.former_ids[0]}’ ({match.key})"
-    if match.key in assigned:
+    if assigned and match.key in assigned:
         return (f"The key for {entry} already belongs to a listing. "
                 "The curator can compare the two records. This submission cannot take that key for a separate listing.")
     if match.by == "both":
@@ -1270,7 +1308,7 @@ def november_notice(records, row, assigned=()):
                      "describes the same ontology."))
 
 
-def _detail(row, is_listing, other=None, records=None, assigned=()):
+def _detail(row, is_listing, other=None, records=None, assigned=None):
     number = _number(row)
     key = _key(row) if is_listing or row.get("key") else None
     path = f"ontologies/{key}" if is_listing else f"submissions/{number}"
@@ -1362,7 +1400,7 @@ def _detail(row, is_listing, other=None, records=None, assigned=()):
     return _frame(label, "../../", body + "</section>", noindex=not is_listing)
 
 
-def submission(row, *, other=None, records=None, assigned=()):
+def submission(row, *, other=None, records=None, assigned=None):
     if row.get("duplicate_of") is not None:
         return _duplicate(row)
     return _detail(row, False, other, records, assigned)
@@ -1555,6 +1593,9 @@ def about(*, preview=False):
     <dd>The reader reported some axioms, but at least one of the following applies.
       <ul><li>A check stopped.</li><li>The readers disagreed.</li>
       <li>The reader reported a limitation, such as a statement it could not read.</li></ul></dd>
+    <dt>No request made</dt>
+    <dd>The catalog did not ask for the file. Its address rules prevented the request,
+    or the daily check ended before it reached this file.</dd>
     <dt>No file received, no complete file confirmed or no axioms read</dt>
     <dd>The check returned no usable axiom reading. The record gives the reason and a next step.</dd>
     <dt>Catalog error</dt>

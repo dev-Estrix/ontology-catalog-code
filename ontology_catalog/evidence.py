@@ -181,6 +181,13 @@ def combine(headers, report):
     docs = [d for d in headers["documents"] if d["syntax"]]
     require(docs and headers["documents"][0]["syntax"])
     code = _compare(report, docs)
+    # A path resolved against the web address can look like any other name.
+    # Keep the counts. Copy each affected row so validation can detect restored examples.
+    report = dict(report, documents=[
+        dict(row, guessed_examples=[], unparsed_examples=[], undeclared_examples=[])
+        if doc.get("local_names") else row
+        for doc, row in zip(docs, report["documents"], strict=True)
+    ])
     result = dict(headers, readers=[HEADER, READER], owl=report, axioms_checked=True,
                   outcome="complete", document_indices=[
                       i for i, doc in enumerate(headers["documents"]) if doc["syntax"]])

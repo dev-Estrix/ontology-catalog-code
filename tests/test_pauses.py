@@ -4,7 +4,8 @@ from datetime import datetime, timedelta
 from unittest import TestCase
 from unittest.mock import patch
 
-from ontology_catalog import jobs, process, register
+from ontology_catalog import jobs, pages, process, register
+from ontology_catalog.evidence import load
 from tests import test_jobs
 from tests.practice import ORIGIN, turtle
 from tests.test_evidence import simulated_reader
@@ -71,7 +72,7 @@ class Pauses(TestCase):
         except Interrupted:
             report = None
         process.read(work, None, fixture_reader=self.reader)
-        self.command("accept", "check", "--only", "", *self.common, "--from", work / "out")
+        self.accepted = self.command("accept", "check", "--only", "", *self.common, "--from", work / "out")
         rows = register.active(self.records, self.data)
         return report, {self.number[key]: (row["latest"]["stop"] or {}).get("code") for key, row in rows.items()}
 
@@ -143,6 +144,7 @@ class Pauses(TestCase):
         with patch.object(process, "RUN_SECONDS", 170):
             self.assertEqual(self.run_day()[1][second], "run-limit")
         row = next(row for row in register.active(self.records, self.data).values() if row["listed_address"] == second)
+        # Keep the exact recorded words for validation, even when the page uses a broader explanation.
         self.assertEqual(row["latest"]["stop"]["where"], "The catalog received no ontology file.")
         # The true cause is the time of the run. The pause was over when it ended.
         self.assertIn("reached its time limit before it asked for this file", row["latest"]["stop"]["cause"])
@@ -201,6 +203,25 @@ class Pauses(TestCase):
         with patch.object(process, "sleep", side_effect=Interrupted):
             self.assertEqual(self.run_day()[1], {first: "too-many-requests", second: "run-limit", other: None})
         self.assertEqual(self.source.asked, [first, other])
+        self.assertEqual(self.accepted, {"checked": 2, "not_checked": 1, "catalog_errors": 0})
+        run = load(self.data / "runs/latest.json")
+        self.assertEqual([self.number[k] for k in run["checked"]], [first, other])
+        self.assertEqual([self.number[k] for k in run["not_received"]], [first])
+        self.assertEqual([self.number[k] for k in run["not_checked"]], [second])
+        rows = register.active(self.records, self.data)
+        row = rows[run["not_checked"][0]]
+        self.assertFalse(jobs.unasked(row["latest"]))
+        home = pages.home(list(rows.values()), run)
+        self.assertIn("2 attempted · 1 read · 1 not received · 1 not attempted", home)
+        for page in (home, pages.listing(row), pages.submission(row)):
+            self.assertIn("Latest attempt · No request made", page)
+            self.assertIn("The daily check ended before it asked for this file.", page)
+            self.assertNotIn("reached its time limit before it asked", page)
+        listing = pages.listing(row)
+        self.assertNotIn("The catalog schedules this address", listing)
+        self.assertNotIn("No file received", listing)
+        self.assertNotIn("The catalog received no ontology file.", listing)
+        self.assertIn("<dt>No request made</dt>", pages.about())
 
     def test_run_that_ends_during_the_second_turn_loses_no_other_result(self):
         first, second, other = NEAR + "/a", NEAR + "/b", FAR + "/c"

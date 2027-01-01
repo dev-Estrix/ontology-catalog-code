@@ -114,7 +114,7 @@ class Limits(TestCase):
                         with self.assertRaises(header.HeaderError) as stop:
                             read(*sound[:place], path, *sound[place + 1:])
                         self.assertEqual(stop.exception.code, "local-reference")
-                # No record names a class, so the same path does no harm there.
+                # A class need not stop the header. Suppress this file's axiom examples instead.
                 self.assertEqual(read(*sound[:3], path), ["https://example.org/leaf"])
             # A full web address stays. So does a short one on a site that has this folder itself.
             full, own = "https://example.org" + USERS + "x", "https://example.org" + HOME + "onto"
@@ -131,6 +131,22 @@ class Limits(TestCase):
             self.assertEqual(read(*sound[:2], "./home/x", "#Tree"), ["https://example.org" + HOME + "x"])
             self.assertEqual(read(*sound[:2], "//files.example.org" + HOME + "x", "#Tree"),
                              ["https://files.example.org" + HOME + "x"])
+
+    def test_header_flags_local_names_outside_the_header_without_recording_them(self):
+        for template in (
+            '@prefix o: <{0}> . <{2}> a o:Ontology . <{3}> a o:Class .',
+            '@prefix o: <{0}> . @base <{3}> . <#Tree> a o:Class .',
+            '<r:RDF xmlns:r="{1}" xmlns:o="{0}"><o:Ontology r:about="{2}"/><o:Class r:about="{3}"/></r:RDF>',
+            '<Ontology xmlns="{0}" ontologyIRI="{2}"><Annotation><AnnotationProperty IRI="{3}"/>'
+            '<Literal>Tree</Literal></Annotation></Ontology>',
+        ):
+            for prefix in ("", ORIGIN):
+                with self.subTest(template=template[:20], prefix=prefix):
+                    path = prefix + USERS + "sample/tree.owl"
+                    body = template.format(OWL, RDF, ROOT, path).encode()
+                    row = header.read_header(first_reader._Source(body), ROOT)
+                    self.assertIs(row.get("local_names", False), not prefix)
+                    self.assertNotIn("sample", catalog.encode(row))
 
     def test_declared_base_that_is_a_local_path_excuses_no_name(self):
         """The names would look like web addresses, with the folder of a person's computer inside."""

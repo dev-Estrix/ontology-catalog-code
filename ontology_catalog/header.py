@@ -131,7 +131,7 @@ class _XmlReader(RDFXMLHandler):
         return self.store.local.note(uri, self.current.base, super().absolutize(uri))
 
 
-def _result(syntax, ontology=None, version=None, imports=(), others=(), titles=()):
+def _result(syntax, ontology=None, version=None, imports=(), others=(), titles=(), *, local=False):
     # Literal order is immaterial in an RDF graph. Break a same-property tie
     # by text so a change in serialization cannot silently rename a listing.
     choices = [(str(prop), str(value)) for prop, value in titles if str(value).strip()]
@@ -146,7 +146,7 @@ def _result(syntax, ontology=None, version=None, imports=(), others=(), titles=(
     imports, others = sorted(set(imports)), sorted(others)
     if len(imports) > 1024 or len(others) > 1024 or sum(map(len, imports + others)) > 65536:
         raise HeaderError("header-limit")
-    return {
+    result = {
         "syntax": syntax,
         "ontology_iri": ontology,
         "version_iri": version,
@@ -155,6 +155,9 @@ def _result(syntax, ontology=None, version=None, imports=(), others=(), titles=(
         "title": title,
         "title_property": source,
     }
+    if local:
+        result["local_names"] = True
+    return result
 
 
 class _HeaderGraph(Graph):
@@ -209,7 +212,7 @@ def _rdf(raw: bytes, base: str, syntax: str, asked: str | None) -> dict:
     graph = _graph(raw, base, syntax)
     headers = set(graph.subjects(RDF.type, OWL.Ontology))
     if not headers:
-        return _result(syntax)
+        return _result(syntax, local=graph.local)
     if any(not isinstance(h, URIRef) for h in headers):
         raise HeaderError("unnamed-ontology")
 
@@ -217,7 +220,7 @@ def _rdf(raw: bytes, base: str, syntax: str, asked: str | None) -> dict:
     imported = set(graph.objects(None, OWL.imports))
     candidates = headers - imported if len(headers) > 1 else headers
     if not candidates:
-        return _result(syntax, others=names.values())
+        return _result(syntax, others=names.values(), local=graph.local)
 
     addresses = {base, asked or base}
     short = {_match_name(a) for a in addresses}
@@ -258,6 +261,7 @@ def _rdf(raw: bytes, base: str, syntax: str, asked: str | None) -> dict:
         (names[h] for h in headers if h != root),
         ((p, v) for p, v in graph.predicate_objects(root)
          if p in _TITLES and isinstance(v, Literal)),
+        local=graph.local,
     )
 
 
@@ -338,6 +342,7 @@ def _xml(raw: bytes, base: str, asked: str | None) -> dict:
     prop = ontology = version = None
     root_base = child_base = base
     local = _Local(base)
+    local_iri = False
     # Some Python builds have no setter for the parser's amplification limit.
     output_left = max(1 << 20, 8 * len(raw))
 
@@ -355,10 +360,13 @@ def _xml(raw: bytes, base: str, asked: str | None) -> dict:
         return local.recorded(local.note(value, inside, _resolve(inside, value)))
 
     def start(name, attrs):
-        nonlocal depth, ontology, version, root_base, parts, child_base, rdf, prop, annotation
+        nonlocal depth, ontology, version, root_base, parts, child_base, rdf, prop, annotation, local_iri
         if definitions:
             account(1 + sum(len(value) for value in attrs.values()))
         depth += 1
+        # A property outside the header can appear in an axiom example.
+        if depth > 1 and not rdf and not local_iri:
+            local_iri = any(local._path(attrs[key]) for key in ("IRI", _BASE) if key in attrs)
         if depth == 1:
             if name.split(" ")[-1].lower() == "html":
                 raise HeaderError("web-page")
@@ -395,8 +403,8 @@ def _xml(raw: bytes, base: str, asked: str | None) -> dict:
                 if "IRI" in attrs:
                     prop = _resolve(_resolve(child_base, attrs.get(_BASE, "")), attrs["IRI"])
                 elif "abbreviatedIRI" in attrs:
-                    prefix, colon, local = attrs["abbreviatedIRI"].partition(":")
-                    prop = prefixes.get(prefix + colon, "") + local
+                    prefix, colon, suffix = attrs["abbreviatedIRI"].partition(":")
+                    prop = prefixes.get(prefix + colon, "") + suffix
             elif name == _OWL + "Literal" and prop in map(str, _TITLES):
                 parts = []
         elif parts is not None:
@@ -444,7 +452,7 @@ def _xml(raw: bytes, base: str, asked: str | None) -> dict:
         return _rdf(raw, base, "Turtle", asked)
     if rdf:
         return _rdf(raw, base, "RDF/XML", asked)
-    return _result("OWL/XML", ontology, version, imports, titles=titles)
+    return _result("OWL/XML", ontology, version, imports, titles=titles, local=local or local_iri)
 
 
 def _check_context(pairs):
