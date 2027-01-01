@@ -27,7 +27,9 @@ def commands(text, only="chosen"):
         match = re.search(r"\bpython\s+-m\s+ontology_catalog\s+(.+)$", line)
         if not match:
             continue
-        args = match[1].replace('"$(cat "$RUNNER_TEMP/open.txt")"', '"9"')
+        # The check keeps the program's one line of report in a file.
+        args = match[1].replace(' > "$RUNNER_TEMP/report.json"', "")
+        args = args.replace('"$(cat "$RUNNER_TEMP/open.txt")"', '"9"')
         args = args.replace("$RUNNER_TEMP", str(TEMP)).replace("$NUMBER", "17")
         args = args.replace("$ONLY", only).replace("$BASE_URL", "site-base")
         args = args.replace("$decided", "2025-04-03T02:01:00Z")
@@ -91,7 +93,7 @@ class WorkflowCommands(unittest.TestCase):
                       "needs.record.result == 'cancelled')\n", fault)
         check = workflow("check")
         self.assertIn("    if: always() && (contains(needs.*.result, 'failure') || needs.read.result == 'cancelled' || "
-                      "needs.record.result == 'cancelled')\n", check[check.index("\n  fault:\n"):])
+                      "needs.record.result == 'cancelled' || ", check[check.index("\n  fault:\n"):])
         answer = text[text.index("\n  answer:\n"):text.index("\n  fault:\n")]
         self.assertIn("    if: always() && needs.record.result == 'success'\n", answer)
 
@@ -168,6 +170,22 @@ class WorkflowCommands(unittest.TestCase):
         self.assertIn("      issues: write\n", fault)
         self.assertNotIn("contents:", fault)
         self.assertIn("  group: check-${{ github.event_name }}\n", workflow("check"))
+
+    def test_a_check_that_ended_well_still_tells_of_its_own_faults(self):
+        text = workflow("check")
+        record = text[text.index("\n  record:\n"):text.index("\n  publish:\n")]
+        self.assertIn("      faults: ${{ steps.place.outputs.faults }}\n", record)
+        self.assertIn("jq --raw-output '.catalog_errors // 0' \"$RUNNER_TEMP/report.json\"", record)
+        self.assertIn('--records catalog --data data > "$RUNNER_TEMP/report.json" || code=$?', record)
+        # The report is shown before the step ends on the program's failure, and the counts are told on both good endings.
+        self.assertLess(record.index('cat "$RUNNER_TEMP/report.json"'), record.index('if [ "$code" -ne 0 ]; then exit "$code"; fi'))
+        self.assertEqual(record.count("              tell\n              exit 0\n"), 2)
+        fault = text[text.index("\n  fault:\n"):]
+        self.assertIn("needs.record.outputs.faults != '' || needs.record.outputs.unreached != '')\n", fault)
+        self.assertIn('elif [ "$FAULTS" -gt 0 ]; then', fault)
+        from ontology_catalog import accept
+        import inspect
+        self.assertIn('report["catalog_errors"]', inspect.getsource(accept))
 
     def test_withdraw(self):
         from ontology_catalog.register import WITHDRAWAL_REASONS
