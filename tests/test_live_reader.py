@@ -128,6 +128,31 @@ class LiveReader(TestCase):
                 self.assertEqual(result["imports"], [LEAF])
                 self.assertEqual(result["owl"]["documents"][1]["ontology_iri"], LEAF)
 
+    def test_turtle_is_read_in_every_spelling(self):
+        """OWL API's own Turtle parser fails on all of these but the first. The header reader and ROBOT read them."""
+        body = (f"@prefix owl: <{_OWL}> .\n@prefix rdfs: <{_RDFS}> .\n@prefix : <{ROOT}#> .\n"
+                f'<{ROOT}> a owl:Ontology .\n:Tree a owl:Class ; rdfs:label "tree" .\n')
+        for label, text in (
+            ("as most files write it", body),
+            ("PREFIX", body.replace("@prefix", "PREFIX").replace("> .\n", ">\n", 3)),
+            ("BASE", f"BASE <{ORIGIN}/>\n" + body.replace(f"<{ORIGIN}/", "<")),
+            ("two semicolons in a row", body.replace(" ; ", " ;; ")),
+        ):
+            with self.subTest(label=label):
+                self.complete({ROOT: text.encode()}, [(2, 0)], 2)
+        for name in ("a%20b", "a:b", "a\U0001F333"):
+            with self.subTest(name=name):
+                row = self.inspect({ROOT: (body + f':Tree :{name} "Green" .').encode()})["owl"]["documents"][0]
+                self.assertEqual((row["axioms"], row["undeclared_examples"]), (3, [f"<{ROOT}#{name}>"]))
+
+    def test_label_of_a_blank_node_holds_in_one_turtle_file_alone(self):
+        oak = "_:b a <{0}#Tree> , <" + _OWL + "NamedIndividual> ; <{0}#note> \"Green\" ."
+        files = {ROOT: turtle(ROOT, [LEAF]) + oak.format(ROOT).encode(), LEAF: turtle(LEAF) + oak.format(ROOT).encode()}
+        result = self.inspect(files)
+        rows = result["owl"]["documents"]
+        self.assertEqual(rows[0]["axioms"], rows[1]["axioms"])
+        self.assertEqual(result["owl"]["closure_axioms"], rows[0]["axioms"] + rows[1]["axioms"])
+
     def test_relative_names_in_turtle_rest_on_the_address_of_the_file(self):
         """OWL API's own parser would put each of them behind the last slash of the base.
 
@@ -233,19 +258,18 @@ class LiveReader(TestCase):
         self.assertEqual(result["stop"]["code"], "axiom-parse")
         self.assertEqual([row["axioms"] for row in result["owl"]["documents"]], [None, 1])
         # Here the main file is sound, and its own axioms stay on record.
-        alone = {LEAF: broken.format(LEAF)}
+        alone = turtle(ROOT, [LEAF]), broken.format(LEAF).encode()
         # Each of these two can be read by itself. Together they make OWL API trip over a label of two blank nodes.
-        together = {LEAF: f"_:b a <{_OWL}TransitiveProperty> ."}
-        for label, leaf, more in (
-            ("the imported file", alone, ""),
-            ("both files together", together,
-             f"_:b <{_OWL}someValuesFrom> <{ROOT}#Leaf> . <{ROOT}#Tree> <{_OWL}complementOf> _:b ."),
-        ):
+        begin = f'<r:RDF xmlns:r="{_RDF}" xmlns:o="{_OWL}"><o:Ontology r:about="{{}}">'
+        together = (begin.format(ROOT) + f"""<o:imports r:resource="{LEAF}"/></o:Ontology>
+<o:Class r:about="{ROOT}#Leaf"/><o:Class r:about="{ROOT}#Tree"><o:complementOf r:nodeID="b"/></o:Class>
+<r:Description r:nodeID="b"><o:someValuesFrom r:resource="{ROOT}#Leaf"/></r:Description></r:RDF>""").encode(), (
+            begin.format(LEAF) + '</o:Ontology><o:TransitiveProperty r:nodeID="b"/></r:RDF>').encode()
+        for label, files in (("the imported file", alone), ("both files together", together)):
             with self.subTest(label=label):
-                text = turtle(ROOT, [LEAF]) + more.encode()
-                result = self.inspect({ROOT: text, LEAF: leaf[LEAF].encode()})
+                result = self.inspect(dict(zip((ROOT, LEAF), files)))
                 self.assertEqual((result["outcome"], result["stop"]["code"]), ("incomplete", "axiom-parse"))
-                self.assertEqual("each file by itself" in result["stop"]["cause"], leaf is together)
+                self.assertEqual("each file by itself" in result["stop"]["cause"], files is together)
                 self.assertTrue(result["owl"]["root_alone"])
                 self.assertFalse(result["owl"]["with_imports"])
                 self.assertGreater(result["owl"]["documents"][0]["axioms"], 0)

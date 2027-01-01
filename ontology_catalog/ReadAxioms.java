@@ -3,20 +3,21 @@ import java.nio.file.*;
 import java.net.URI;
 import java.security.MessageDigest;
 import java.util.*;
-import java.util.regex.*;
 import javax.xml.XMLConstants;
 import javax.xml.parsers.SAXParserFactory;
 import org.xml.sax.SAXException;
 import org.xml.sax.ext.DefaultHandler2;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import org.eclipse.rdf4j.rio.RDFParser;
+import org.eclipse.rdf4j.rio.helpers.BasicParserSettings;
 import org.semanticweb.owlapi.apibinding.OWLManager;
-import org.semanticweb.owlapi.formats.TurtleDocumentFormat;
+import org.semanticweb.owlapi.formats.RioTurtleDocumentFormatFactory;
 import org.semanticweb.owlapi.io.*;
 import org.semanticweb.owlapi.model.*;
 import org.semanticweb.owlapi.model.parameters.Imports;
 import org.semanticweb.owlapi.owlxml.parser.OWLXMLParser;
 import org.semanticweb.owlapi.rdf.rdfxml.parser.RDFXMLParser;
-import org.semanticweb.owlapi.rdf.turtle.parser.*;
+import org.semanticweb.owlapi.rio.RioParserImpl;
 import org.semanticweb.owlapi.util.OWLObjectVisitorAdapter;
 import org.semanticweb.owlapi.util.OWLObjectWalker;
 import org.semanticweb.owlapi.util.VersionInfo;
@@ -95,88 +96,15 @@ public final class ReadAxioms {
         return hash < 0 ? iri : iri.substring(0, hash);
     }
 
-    private static final Pattern SCHEME = Pattern.compile("[A-Za-z][A-Za-z0-9+.-]*:");
-    private static final Pattern BASE =
-        Pattern.compile("(([^:/?#]+:)//[^/?#]*)([^?#]*)(\\?[^#]*)?(?:#.*)?", Pattern.DOTALL);
-    private static final Pattern REFERENCE =
-        Pattern.compile("(//[^/?#]*)?([^?#]*)(\\?[^#]*)?(#.*)?", Pattern.DOTALL);
-
-    /** Complete a relative name by RFC 3986, sections 5.2.2 to 5.2.4, as the header reader does.
-     * Java's own URI.resolve loses the end of the base if the name is empty. */
-    private static String resolve(String base, String name) {
-        if (SCHEME.matcher(name).lookingAt()) return name;
-        Matcher from = BASE.matcher(base), to = REFERENCE.matcher(name);
-        if (!from.matches() || !to.matches())
-            return name.isEmpty() || name.startsWith("#") ? request(base) + name : name;
-        String host = to.group(1), path = to.group(2), folder = from.group(3);
-        String query = Objects.toString(to.group(3), ""), fragment = Objects.toString(to.group(4), "");
-        if (host == null && path.isEmpty())
-            return from.group(1) + folder
-                + (query.isEmpty() ? Objects.toString(from.group(4), "") : query) + fragment;
-        if (host == null && !path.startsWith("/"))
-            path = folder.substring(0, Math.max(0, folder.lastIndexOf('/'))) + "/" + path;
-        List<String> kept = new ArrayList<>();
-        String[] parts = path.split("/", -1);
-        for (int i = 1; i < parts.length; ++i) {
-            if (parts[i].equals("..")) {
-                if (!kept.isEmpty()) kept.remove(kept.size() - 1);
-            } else if (!parts[i].equals(".")) kept.add(parts[i]);
-        }
-        if (parts.length > 1 && Set.of(".", "..").contains(parts[parts.length - 1])) kept.add("");
-        StringBuilder out = new StringBuilder(host == null ? from.group(1) : from.group(2) + host);
-        for (String part : kept) out.append('/').append(part);
-        return out + query + fragment;
-    }
-
-    // No sign has a number above 10FFFF. What looks like an escape for one stays as it is, like any other ill-formed name.
-    private static final Pattern LONG_ESCAPE = Pattern.compile("\\\\U(000[0-9A-Fa-f]{5}|0010[0-9A-Fa-f]{4})");
-    private static final Pattern ESCAPED_SIGN = Pattern.compile("\\\\([-_~.!$&'()*+,;=/?#@%])");
-
-    /** Write out the escapes that OWL API's lexer leaves in a name, and complete a name in angle brackets. */
-    private static String written(String base, String token) {
-        try {
-            return token.startsWith("<")
-                ? resolve(base, LONG_ESCAPE.matcher(token.substring(1, token.length() - 1)).replaceAll(
-                    sign -> Matcher.quoteReplacement(Character.toString(Integer.parseInt(sign.group(1), 16)))))
-                : ESCAPED_SIGN.matcher(token).replaceAll("$1");
-        } catch (RuntimeException e) {
-            // A mistake in this program must not pass for one in the file.
-            throw new AssertionError(e);
-        }
-    }
-
-    /** OWL API's Turtle reader, except for names. It puts a relative one behind the last slash of the base,
-     * so that '<>' at https://example.org/onto names https://example.org/ and '<#a>' loses 'onto' as well.
-     * And it keeps the backslash of ':a\\.b' and the eight digits of a long escape as parts of the name. */
-    private static final class Turtle extends TurtleOntologyParser {
+    /** The parser that ROBOT itself uses for Turtle. It would refuse a whole file for one ill-formed name in it.
+     * Here such a name stays as it is written, and the rest of the file is read. */
+    private static final class Turtle extends RioParserImpl {
         private static final long serialVersionUID = 1L;
 
-        @Override public OWLDocumentFormat parse(OWLOntologyDocumentSource source, OWLOntology ontology,
-                                                 OWLOntologyLoaderConfiguration settings) {
-            IRI address = source.getDocumentIRI();
-            String[] base = {address.toString()};
-            var consumer = new OWLRDFConsumerAdapter(ontology, settings) {
-                @Override public void handleBaseDirective(IRI name) {
-                    base[0] = written(base[0], "<" + name + ">");
-                }
-            };
-            var format = new TurtleDocumentFormat();
-            consumer.setOntologyFormat(format);
-            consumer.startModel(address);
-            try (Reader text = source.getReader()) {
-                new TurtleParser(text, consumer, address) {
-                    @Override public IRI getIRI(String token) {
-                        return token.startsWith("<") ? IRI.create(written(base[0], token)) : super.getIRI(token);
-                    }
+        Turtle() { super(new RioTurtleDocumentFormatFactory()); }
 
-                    @Override protected IRI getIRIFromQName(String token) throws ParseException {
-                        return super.getIRIFromQName(written(base[0], token));
-                    }
-                }.parseDocument();
-            } catch (ParseException | IOException e) {
-                throw new OWLParserException(e);
-            }
-            return format;
+        @Override protected void addParametersIfPresent(OWLOntologyDocumentSource source, RDFParser parser) {
+            parser.getParserConfig().set(BasicParserSettings.VERIFY_URI_SYNTAX, false);
         }
     }
 
