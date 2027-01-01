@@ -5,7 +5,7 @@ import os
 from pathlib import Path
 import re
 
-from .catalog import number, submissions
+from .catalog import number, submissions, version_book
 from . import history, keys, waits
 from .disclosure import check_runner, protect
 from .evidence import MAX_RESULT, fault, has_file, load, packed, require, utc, validate
@@ -14,6 +14,7 @@ from .jobs import address_stop, binding, check_plan, next_check, plan, secondary
 from .reading import target, utc_now
 from .register import active, can_be_listed, candidate, pending, recheck, site_url
 from .pages import REVIEW, address_change, attempt_outcome, header_notice, issue_stop, november_notice, separate_result
+from .pages import version_choice
 from .process import _stopped
 from .stops import place
 
@@ -296,6 +297,9 @@ def _intake(args, expected, results):
     if type(skip) is int:
         saved = submissions(args.data)
         if saved.get(n, {}).get("duplicate_of") == skip:
+            if any(move["submission"] == n for move in saved[skip].get("moves", [])):
+                return (f"The curator used this submission to change the listing address for "
+                        f"[submission #{skip}]({_link(skip)}). Reopening this issue did not check the address again.")
             return (f"This submission was marked as a duplicate of [submission #{skip}]({_link(skip)}). "
                     "Reopening this issue did not check the address again. "
                     "If the file now describes a different ontology, submit its address on a new form.")
@@ -317,19 +321,25 @@ def _intake(args, expected, results):
     result = attempt_outcome(row)
     try:
         # A listing's first readable name can be in a later check, outside its submission file.
-        assigned = active(args.records, args.data) if args.records is not None and can_be_listed(row) else {}
+        assigned = active(args.records, args.data) if args.records is not None and (
+            can_be_listed(row) or row.get("retry_submitted")) else {}
         notice = november_notice(args.records, row, assigned)
         other_header = header_notice(args.records, row, assigned)
+        # A retry can replace a pending reading. Compare only what remains for the page.
+        choice = version_choice(args.records, row, assigned, notice, issue=True,
+                                book=version_book(assigned, saved | {n: row}) if assigned else None)
     except (OSError, keys.RegisterFault, ValueError, KeyError, TypeError, IndexError, OverflowError,
             AttributeError, RecursionError):
         # Only the notices are optional. Approval and the catalog still check the records.
-        notice = other_header = ""
+        notice = other_header = choice = ""
     if latest["stop"]:
         detail = issue_stop(row, notice=notice)
     else:
         detail = notice or (REVIEW if can_be_listed(row) else "")
     detail = " ".join(filter(None, (detail, other_header, separate_result(row),
                                     address_change(row, notice=notice))))
+    if choice:
+        detail += "\n\n" + choice
     message = f"{result}. {detail}\n\n[Open submission #{n}]({_link(n)})."
     if item["address"]:
         for prior in sorted(saved.values(), key=lambda p: p["number"]):

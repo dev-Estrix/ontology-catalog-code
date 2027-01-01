@@ -114,7 +114,57 @@ def _visible(row):
     return public
 
 
-def _render(rows, site, run, base_url, preview, records=None):
+def version_book(assigned, submitted):
+    """A damaged record elsewhere must not take other listings off the site."""
+    from . import versions
+
+    try:
+        return versions.Book(assigned, submitted)
+    except (ValueError, TypeError, KeyError, AttributeError, IndexError, OverflowError, RecursionError):
+        return None
+
+
+def _version_links(records, assigned):
+    """Link only to an unambiguous, active holder in the same catalog."""
+    from .keys import normalized
+    from .register import holder, known_iri
+
+    links = {True: {}, False: {}}
+    for practice, names in links.items():
+        group = {k: v for k, v in assigned.items() if v.get("practice") is practice}
+        for key, listing in group.items():
+            try:
+                iri = known_iri(listing)
+                if not iri or listing.get("status") == "withdrawn":
+                    continue
+                if not listing["listed"]["ontology_iri"] and holder(records, group, iri) is not listing:
+                    continue
+                name = normalized(iri)
+                names[name] = None if name in names else key
+            except (ValueError, TypeError, KeyError, AttributeError, IndexError):
+                continue
+    return links
+
+
+def _with_versions(row, book, links):
+    """Use one snapshot for the page, the listing record and its digest in the index."""
+    from .keys import normalized
+    from .register import known_iri
+
+    if book is None:
+        return dict(row, versions=None, ontology_iri_check=None)
+    if row.get("status") != "withdrawn" and links.get(normalized(known_iri(row))) != row["key"]:
+        return dict(row, versions=[], ontology_iri_check=None)
+    files, pending = [], set()
+    for item in book.seen(row):
+        if item["unreviewed"]:
+            pending.update(n for place in item["places"] for n in place["by"])
+        else:
+            files.append(item)
+    return dict(row, versions=files, unreviewed_submissions=len(pending), ontology_iri_check=book.returned(row))
+
+
+def _render(rows, site, run, base_url, preview, records=None, submitted=None):
     from . import exchange, pages
     from .register import frees_its_address, identity_notice
 
@@ -144,6 +194,8 @@ def _render(rows, site, run, base_url, preview, records=None):
     # Match the form's duplicate test. Never put a link into the stored reading.
     owners = {}
     assigned = {}
+    if submitted is None:
+        submitted = {row["number"]: row for row in rows}
     for row in rows:
         if row.get("key") and not row.get("duplicate_of"):
             assigned[row["key"]] = row
@@ -152,25 +204,32 @@ def _render(rows, site, run, base_url, preview, records=None):
             address = row.get("listed_address") or row.get("address")
             if isinstance(address, str) and address:
                 owners.setdefault(target(address), row)
+    book = version_book(assigned, submitted)
+    links = _version_links(records, assigned)
     for raw in rows:
-        row = _visible(raw)
-        n = number(row["number"])
+        n = number(raw["number"])
         route = f"submissions/{n}"
-        key = row["key"]
+        key = raw["key"]
         try:
+            row = _visible(raw)
             # A conflict depends on the other listings at build time. Never save it in the reading.
             if (key and row.get("status") != "withdrawn" and records is not None
                     and row["latest"].get("ontology_iri")):
                 if notice := identity_notice(records, assigned, row):
                     row = dict(row, identity_notice=notice)
             other = owners.get(target(row["address"])) if not key and row.get("address") else None
-            submission = pages.submission(row, other=other, records=records, assigned=assigned)
+            import_keys = links[row.get("practice", False)]
+            submission = pages.submission(row, other=other, records=records, assigned=assigned,
+                                          book=book, import_keys=import_keys)
             encode(row).encode()
+            submission_record = row
             if key:
+                row = _with_versions(row, book, import_keys)
+                row["import_keys"] = import_keys
                 record, detail = exchange.listing(row), pages.listing(row)
                 exchange.index([row], None, base_url)
                 pages.home([row])
-        except (ValueError, TypeError, KeyError, AttributeError, OverflowError, RecursionError):
+        except (ValueError, TypeError, KeyError, AttributeError, IndexError, OverflowError, RecursionError):
             unavailable.append(n)
             message = "The catalog could not display this record. The maintainers can check the reading."
             fallback = pages._frame("Record unavailable", "../../", f"<p>{message}</p>", noindex=True)
@@ -179,7 +238,7 @@ def _render(rows, site, run, base_url, preview, records=None):
             if key:
                 emit(f"ontologies/{key}", fallback, status)
             continue
-        emit(route, submission, row)
+        emit(route, submission, submission_record)
         if key:
             listed.append(row)
             emit(f"ontologies/{key}", detail, record)
@@ -237,7 +296,8 @@ def build(data, out, *, records=None, base_url="", preview=False):
     if not base_url and not preview:
         from .register import site_url
         base_url = site_url()
-    rows = list(submissions(data).values())
+    submitted = submissions(data)
+    rows = list(submitted.values())
     if records is not None:
         from .register import active
         by_key = active(records, data)
@@ -254,7 +314,7 @@ def build(data, out, *, records=None, base_url="", preview=False):
     with TemporaryDirectory(dir=out.parent) as staging:
         site = Path(staging) / "site"
         site.mkdir()
-        unavailable = _render(rows, site, run, base_url, preview, records)
+        unavailable = _render(rows, site, run, base_url, preview, records, submitted)
         site.rename(out)
     return {"submissions": len(rows), "listings": sum(bool(r["key"]) for r in rows),
             "unavailable_submissions": unavailable}

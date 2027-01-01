@@ -133,10 +133,6 @@ def _record(row):
     }
 
 
-def _identity(iri, address):
-    return ("iri", keys.normalized(iri)) if iri else ("address", keys.place(target(address)))
-
-
 def known_iri(listing):
     """The name that a listing holds. Until its listed reading gives one, a later check that read the file can."""
     known = history.named(listing["listed"], None if listing.get("status") == "withdrawn" else listing["last_successful"])

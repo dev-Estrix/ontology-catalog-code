@@ -69,7 +69,9 @@ def _name(row):
     return _sourced(name, "rule" if row.get("name_source") else "record")
 
 
-def _imports(reading):
+def _imports(reading, import_keys=None):
+    from .keys import normalized
+
     by_address = {d["asked"].partition("#")[0]: d for d in reading.get("documents") or []}
     entries = []
     for iri in reading.get("imports") or []:
@@ -90,6 +92,9 @@ def _imports(reading):
                 item["received"]["declares"] = {
                     "ontology_iri": doc.get("ontology_iri"), "version_iri": doc.get("version_iri"),
                 }
+                if import_keys and doc is not reading["documents"][0] and doc.get("ontology_iri"):
+                    if key := import_keys.get(normalized(doc["ontology_iri"])):
+                        item["catalog_id"] = key
         entries.append(item)
     return entries
 
@@ -150,13 +155,14 @@ def listing(row):
         "address": row["address"], "listed_address": row["listed_address"],
         "practice": row["practice"], "notice": NOTICE, "non_endorsement": NOTICE,
         "inspected_at": latest.get("checked_at"), "change": row["change"], "compared_at": row["compared_at"],
-        "distributions": [_primary(row)], "imports": _imports(listed),
+        "distributions": [_primary(row)], "imports": _imports(listed, row.get("import_keys")),
         "statistics": _statistics(listed), "reading_scope": "listed",
     }
     if row.get("simulated"):
         result["simulated"] = True
         result["simulation_notice"] = "This invented example uses a simulated axiom report."
-    for field in (*_READINGS, "history", "identity_notice"):
+    for field in (*_READINGS, "history", "identity_notice", "moves", "versions", "ontology_iri_check",
+                  "unreviewed_submissions"):
         if field in row:
             result[field] = row[field]
     return deepcopy(result)
@@ -230,11 +236,14 @@ def about():
         "limits": [
             "The API provides a subset of the version 1 fields.",
             "When a submission has no listing, key and listed are null. See latest for the result of the check.",
-            "Before listing, listed_address is a candidate address. Even a complete check leaves last_successful "
+            "Before listing, listed_address is a candidate address for the label ‘listed’. "
+            "Even a complete check leaves last_successful "
             "null until a curator lists the submission.",
             "If retry_submitted is present, it holds the new reading at the entered address. "
             "The check at the previously chosen ontology IRI stopped. See latest for that stop. "
             "The earlier pair stays in submitted and alternate and cannot authorize listing.",
+            "With the label ‘listed as entered’, the curator can select the file received at the submitted "
+            "address, including a file in retry_submitted, even if the ontology IRI returned no file.",
             "A server pause at the ontology IRI or after a redirect does not count as a failed request. "
             "When present, pending_iri_stop_at dates an earlier failed check at the ontology IRI.",
             "If previous_iri_stop_at is present, it dates the earlier of the two unsuccessful checks at the "
@@ -287,6 +296,22 @@ def about():
             "recorded no version IRI. It may have skipped a header that declares one.",
             "In history, reason gives the current explanation of the stop code. The records do not store it. "
             "The digest event_sha256 covers all stored fields except itself.",
+            "A listing that changed address has moves. Each first_check is the first history ordinal at the new "
+            "address (to). Earlier checks belong to the previous address (from), back to the preceding move.",
+            "In imports, catalog_id links the ontology IRI declared by a received file to an active listing. "
+            "The imported version may differ from the listed one.",
+            "The versions array groups observed files by ontology_iri and version_iri, with sha256 to "
+            "distinguish different files under one pair of names. A null version_iri means "
+            "the reader recorded none. The dates are check times. Only listed marks the curator’s choice. "
+            "An empty array means there are no files to group for this listing. When versions is null, the "
+            "catalog could not compare the records and withholds ontology_iri_check too. "
+            "In places, how identifies a listing check, a submission or an import. The by list gives submission "
+            "numbers for submission and submitted-import, listing keys otherwise. The unreviewed_submissions "
+            "count covers submissions whose files the catalog left out because it saw those files only in "
+            "unreviewed submissions away from the ontology IRI.",
+            "The ontology_iri_check field describes the last check at the ontology IRI in the saved readings. "
+            "It is null if none shows a result there. A brief import history alone may not identify the "
+            "response. A response need not contain an ontology or name this one.",
             "In a reading, stop keeps the explanation recorded at the time of the check. An earlier reading with "
             "code axiom-guessed or axiom-unparsed can also contain a disagreement between the readers. "
             "Use document_indices to match each entry in owl.documents to its file in documents, counting from zero. "
@@ -340,7 +365,7 @@ def about():
                 "checks", "indicators", "namespaces", "label_languages", "alignment_signals", "terms_read",
                 "alignment_reason", "extracted_header", "header_error", "import_closure", "imported_by",
                 "imported_by_closure", "byte_streams", "receipt", "record_sha256_inspected", "tools",
-                "withheld", "sources_summary", "curation", "imports.link", "imports.catalog_id",
+                "withheld", "sources_summary", "curation", "imports.link",
                 "domains_source", "ontology_nodes", "stated_on_unread_nodes", "views", "requested_without_bytes",
                 "set_aside", "choices_unmatched", "unsourced", "stale_sources", "out_of_date",
             ],
