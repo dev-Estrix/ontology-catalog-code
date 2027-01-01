@@ -100,6 +100,32 @@ class PageTests(unittest.TestCase):
             self.assertIn(words, about)
         self.assertNotIn("cannot compare", about)
 
+    def test_inclusion_does_not_require_a_readable_format(self):
+        for html in (pages.home([]), pages.about()):
+            self.assertIn("even if the catalog cannot read its format", Markup(html).text)
+
+    def test_reader_change_is_distinct_from_a_file_change(self):
+        item = row()
+        first = item["listed"]
+        first["readers"] = [{"name": "Header reader", "reader_version": 1}]
+        newer = reading(2, first["version_iri"])
+        newer["readers"] = [{"name": "Header reader", "reader_version": 2}]
+        item.update(latest=newer, last_successful=newer)
+        notice = "different results for the same bytes at the same final address"
+        self.assertNotIn(notice, Markup(pages.listing(item)).text)
+        newer["documents"][0]["title"] = "New reading"
+        for html in (pages.listing(item), pages.submission(item), pages.home([item])):
+            text = Markup(html).text
+            self.assertIn(notice, text)
+            self.assertIn("different reader settings or versions", text)
+            self.assertNotIn("Nobody needs to act", text)
+        self.assertIn("Version of the catalog’s reader 2", Markup(pages.listing(item)).text)
+        del first["readers"][0]["reader_version"]
+        self.assertIn("did not record every reader version", Markup(pages.listing(item)).text)
+        newer["documents"][0]["sha256"] = "8" * 64
+        item["change"] = "root"
+        self.assertNotIn(notice, Markup(pages.listing(item)).text)
+
     @patch.dict(os.environ, GITHUB_REPOSITORY="")
     def test_links_resolve_under_a_subdirectory_and_no_external_code(self):
         item = row()

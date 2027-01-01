@@ -17,8 +17,8 @@ _SCOPE = {
     "metadata": "The name and identifiers describe the listed reading. The identifiers come from the header reader.",
     "inspected_at": "Time of the latest attempt, including a check that stopped.",
     "compared_at": "Time of the check behind change. It can differ from the time of the latest attempt.",
-    "status": "Listing status records the curator’s decision. A publicly available RDF file with a valid "
-              "catalog record can be listed whatever the check found. A web page, an empty response or "
+    "status": "Listing status records the curator’s decision. A curator can list a file in any format "
+              "once the catalog receives it, whatever the check found. A web page, an empty response or "
               "an interrupted transfer does not count as a received file.",
     "identity_notice": "When present, explains why the latest ontology IRI cannot replace the listed identifier.",
     "evidence": "The index gives listed_outcome and latest_outcome with their stop codes. "
@@ -240,9 +240,12 @@ def about():
             "If previous_iri_stop_at is present, it dates the earlier of the two unsuccessful checks at the "
             "ontology IRI that led to a change of candidate address. The later check, recorded in alternate, "
             "changed the candidate address to the entered address. Listing still requires a curator’s decision.",
-            "A curator can list a received public RDF file with a valid record even when the check stops. "
+            "A curator can list a file in any format once it arrives, even when the check stops. "
             "The outcome refused means the check read no axioms. The listing still shows the evidence.",
-            "In history, received records whether the main file arrived. The read field tells whether the check "
+            "In history, received is true when the catalog recorded a digest of the main response body, "
+            "even for a web page or an empty response. It is false without a digest and null on a catalog error. "
+            "When imported is false, the codes web-page and empty-body mean no main file arrived. "
+            "When imported is true, the code concerns an import. The read field tells whether the check "
             "can support a comparison of all the files. A false value can accompany a partial reading.",
             "After listing, last_successful stays null until a check supports comparison of all the files "
             "for this identity. It can be older than the listed reading.",

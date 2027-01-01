@@ -294,7 +294,12 @@ def _intake(args, expected, results):
             return f"This listing was withdrawn. [Open the record]({_link(n)})."
         return f"This ontology already has a listing. [Open the record]({_link(n)})."
     if type(skip) is int:
-        prior = submissions(args.data)[skip]
+        saved = submissions(args.data)
+        if saved.get(n, {}).get("duplicate_of") == skip:
+            return (f"This submission was marked as a duplicate of [submission #{skip}]({_link(skip)}). "
+                    "Reopening this issue did not check the address again. "
+                    "If the file now describes a different ontology, submit its address on a new form.")
+        prior = saved[skip]
         state = "The earlier listing was withdrawn" if prior.get("status") == "withdrawn" else "This address is already listed"
         return f"{state}. [Open submission #{skip}]({_link(skip)})."
     require(len(results) == 1)

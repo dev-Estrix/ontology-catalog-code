@@ -138,6 +138,55 @@ class Inclusion(TestCase):
         self.assertIn("ontology_iri", entry["not_read"])
         self.assertIsNone(entry["statistics"]["file"])
 
+    def test_reopening_a_duplicate_does_not_claim_its_address_is_listed(self):
+        self.source.routes.update({ROOT: (200, turtle(ROOT)), LEAF: (200, turtle(ROOT))})
+        self.submit()
+        self.assertTrue(self.approve())
+        self.submit(2, LEAF)
+        self.assertIsNone(self.approve(2, LEAF))
+        self.source.routes[LEAF] = 200, turtle(LEAF)
+        before = list(self.source.asked)
+        self.submit(2, LEAF)
+        self.assertEqual(self.source.asked, before)
+        html = (self.site("duplicate") / "submissions/2/index.html").read_text()
+        for text in (self.reply.read_text(), Markup(html).text):
+            self.assertIn("duplicate of", text)
+            self.assertIn("submission #1", text)
+            self.assertIn("new form", text)
+            self.assertNotIn("address is already listed", text)
+        self.submit(3, LEAF)
+        self.assertTrue(self.approve(3, LEAF))
+
+    def test_earlier_file_counts_even_without_a_readable_header(self):
+        from tests.test_any_outcome import BROKEN, Courses, PAGE
+        self.source.routes[ROOT] = 200, BROKEN
+        Courses.on(self, 1, self.submit)
+        key = Courses.on(self, 1, self.approve)
+        for day, response in ((2, (404, b"")), (3, (200, PAGE))):
+            self.source.routes[ROOT] = response
+            Courses.on(self, day, self.submit, None)
+            site = self.site(f"failed-{day}")
+            for path in ("index.html", "submissions/1/index.html", f"ontologies/{key}/index.html"):
+                text = Markup((site / path).read_text()).text
+                self.assertIn("This address returned a file on 2099-01-01", text)
+                self.assertIn("maintainers can check the response with the publisher", text)
+                self.assertNotIn("Submit the direct address", text)
+                self.assertNotIn("Nobody needs to act yet", text)
+
+    def test_history_distinguishes_responses_from_files(self):
+        from tests.test_any_outcome import PAGE
+        self.submit()
+        key = self.approve()
+        self.source.routes[LEAF] = 200, PAGE
+        self.submit(None)
+        for response in ((200, PAGE), (200, b""), (404, b"")):
+            self.source.routes[ROOT] = response
+            self.submit(None)
+        item = load(self.site("responses") / f"api/v1/ontologies/{key}.json")
+        self.assertEqual([(e["received"], e["imported"], e["code"]) for e in item["history"][1:]], [
+            (True, True, "web-page"), (True, False, "web-page"), (True, False, "empty-body"),
+            (False, False, "status-not-200")])
+
     def test_no_file_at_the_submitted_address(self):
         del self.source.routes[ROOT]
         self.submit()

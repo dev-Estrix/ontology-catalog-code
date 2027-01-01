@@ -21,7 +21,7 @@ RUN_ENDED = "The daily check ended before it asked for this file."
 ANNOTATION_LIMIT = explain("axiom-guessed")["cause"]
 LIMITED_REVIEW = "A curator can now review this submission with that limitation. It has not been listed."
 REVIEW = "A curator can now review this submission for listing."
-INCLUSION = ("A publicly available RDF file with a valid catalog record can be listed whatever the checks find. "
+INCLUSION = ("A curator can list a submission once its file arrives, even if the catalog cannot read its format. "
              "The catalog reports the results without rating the file.")
 OUTCOMES = {
     "complete": "Complete as read",
@@ -534,6 +534,7 @@ def _only_listed_file(row, when):
 
 
 def _change(row):
+    from .history import read_otherwise
     from .register import known_iri
 
     code = row.get("change")
@@ -543,6 +544,7 @@ def _change(row):
     if code is None:
         return ""
     collision = row.get("identity_notice")
+    difference = read_otherwise(row) if row["listed"].get("readers") and (latest or {}).get("readers") else ""
     if code in ("main-unchanged", "read-since-listing", "root") and row.get("compared_at"):
         when = row["compared_at"]
         stamp = _date({"checked_at": when})
@@ -577,6 +579,8 @@ def _change(row):
         text += " No successful reading yet."
     elif previous["checked_at"] < row["listed"]["checked_at"]:
         text += f" The last successful check, on {_date(previous)}, was before the listed reading."
+    elif code == "unchanged" and difference:
+        text = f"Last successful check · {_date(previous)}"
     elif code in ("imports", "address", "unchanged") or (code == "root" and not row.get("compared_at")):
         if latest != previous:
             why = {
@@ -603,6 +607,14 @@ def _change(row):
             if (not separate and not collision and code == "unchanged"
                     and latest["outcome"] == "complete" and not latest.get("stop")):
                 text += " Nobody needs to act."
+    if difference:
+        text += ("<br>For at least one file, the latest check and the listed reading give different results "
+                 "for the same bytes at the same final address.")
+        if difference == "unnamed":
+            text += " At least one reading did not record every reader version."
+        else:
+            text += " The catalog used different reader settings or versions."
+        text += " A curator can compare the reader settings in the evidence."
     if collision:
         text += (f'<br>The latest check found the ontology IRI {_value(latest["ontology_iri"])}. '
                  f'{_text(collision)} The listed reading stays in place.')
@@ -694,7 +706,7 @@ def _prior_file(row, reading, doc):
             continue
         for i, old in enumerate(check.get("documents", [])):
             if (old.get("asked") == address and old.get("sha256") and not old.get("query_omitted")
-                    and (old.get("syntax") or (i == 0 and check.get("syntax")))):
+                    and (has_file(check) if i == 0 else old.get("syntax"))):
                 earlier.append(check)
                 break
     if doc.get("depth"):
@@ -1413,6 +1425,7 @@ def _responses(doc):
 
 def _reader_settings(readers):
     labels = (
+        ("reader_version", "Version of the catalog’s reader"),
         ("rdflib", "RDFLib version"), ("distribution", "Distribution"), ("release", "Release"),
         ("sha256", "Distribution SHA-256"), ("base", "Base for relative identifiers"),
         ("network", "Network access"), ("imports", "Import sources"),
@@ -1610,9 +1623,10 @@ def _duplicate(row):
   {_simulation(row)}
   <p class="eyebrow">{_practice(row)}Already submitted</p>
   <h1>Submission #{n}</h1>
-  <p>This submission has an earlier reference. It creates no additional listing.</p>
+  <p>The catalog marked this submission as a duplicate of submission #{original}. It creates no additional listing.</p>
   <p><a href="../../submissions/{original}/index.html">Open the first submission #{original}</a></p>
-  <p>To check an unlisted submission again, close and reopen the original issue.</p>
+  <p>If you reopen this issue, the catalog does not check the address again.
+  If the file now describes a different ontology, submit its address on a new form.</p>
   <p><a href="../../api/v1/submissions/{n}.json">View this record as JSON</a></p>
 </div>"""
     return _frame(f"Submission #{n}", "../../", body, noindex=True)

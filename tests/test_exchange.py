@@ -66,7 +66,7 @@ class ExchangeTests(unittest.TestCase):
 
     def test_listing_and_main_file_comparison_limits(self):
         info = exchange.about()
-        for phrase in ("valid catalog record", "web page", "empty response", "interrupted transfer"):
+        for phrase in ("file in any format", "web page", "empty response", "interrupted transfer"):
             self.assertIn(phrase, info["scope"]["status"])
         self.assertIn("different version IRI from the same bytes", " ".join(info["limits"]))
 
@@ -330,6 +330,10 @@ class ExchangeTests(unittest.TestCase):
         self.assertIn("unchanged when the listed reading is the only one", limits)
         self.assertIn("last_successful null until a curator lists", limits)
         self.assertIn("even when the check stops", limits)
+        self.assertIn("file in any format", limits)
+        self.assertIn("digest of the main response body, even for a web page or an empty response", limits)
+        self.assertIn("null on a catalog error", limits)
+        self.assertIn("When imported is false", limits)
         self.assertIn("last_successful stays null until a check supports comparison", limits)
         self.assertIn("Only an unlisted submission has a null change", limits)
         self.assertIn("compared_at dates the check behind change", limits)
