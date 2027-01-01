@@ -1,6 +1,7 @@
 """What the records say of the versions of one ontology, and of what its own IRI returned."""
 
 from copy import deepcopy
+from functools import partial
 from unittest import TestCase
 from unittest.mock import patch
 
@@ -90,8 +91,8 @@ class Versions(Forest, TestCase):
         self.submit(1, NEW)
         files, iri = self.told(self.approve(1, NEW))
         self.assertEqual([file["version_iri"] for file in files], [NEW])
-        self.assertEqual((iri["address"], iri["received"], iri["version_iri"], iri["code"]),
-                         (NAME, False, None, "status-not-200"))
+        self.assertEqual((iri["address"], iri["received"], iri["version_iri"], iri["status"], iri["code"]),
+                         (NAME, False, None, 404, "status-not-200"))
 
     def test_a_check_that_asked_nobody_is_no_answer_of_the_iri(self):
         key = self.alone()
@@ -125,7 +126,7 @@ class Versions(Forest, TestCase):
                               for file in self.told(self.approve(n, address))[0]], [(address, address + "#one", True)])
 
     def test_the_same_bytes_from_two_final_addresses_keep_their_own_days(self):
-        """The file names itself by the address where it stands. A line of the history says what was asked and no more."""
+        """The file names itself by the address where it stands, and each line of a history keeps that name."""
         first, second, third = (ORIGIN + "/" + name for name in "abc")
         self.source = Patient()
         self.source.routes = {PARK: (200, turtle(PARK, [LEAF])), **dict.fromkeys((first, second, third), (200, NAMELESS))}
@@ -144,16 +145,18 @@ class Versions(Forest, TestCase):
             self.assertEqual(file["ontology_iri"], address)
             days[address] = [(spot["address"], spot["first_seen"][:10], spot["last_seen"][:10])
                              for spot in file["places"] if spot["how"] == "import"]
-        # No whole reading of the third day is left, so nothing says which name the file had then, and it counts for none.
         self.assertEqual(days, {first: [(LEAF, utc_now()[:10], "2099-01-01")], second: [(LEAF, "2099-01-02", "2099-01-04")]})
 
-    def test_a_line_takes_a_name_only_where_it_is_certain(self):
-        """A line of the history names no import. Only the same file, read whole and from the same places, can name it."""
+    def test_an_older_line_takes_a_name_only_where_it_is_certain(self):
+        """It names no import. Only the same file, read whole and from the same places, can name it."""
         key = self.alone((NEW, (200, version(NEW, "Oak", "Elm"))), (PARK, (200, turtle(PARK, [NEW]))))
         self.submit(2, PARK)
         other = self.approve(2, PARK)
         self.on(1, self.submit, None)
         rows = register.active(self.records, self.data)
+        for row in rows.values():
+            for doc in row["history"][0]["imports"]:
+                del doc["ontology_iri"], doc["status"], doc["code"]
 
         def last(change=lambda row: None, others=()):
             """Let only the line of the last check tell of it, and give the last day on which the import was seen."""
@@ -176,21 +179,41 @@ class Versions(Forest, TestCase):
         self.assertEqual(last(others={9: dict(rows[other], number=9, key=None, latest=twice)}), today)
 
     def test_an_import_that_was_dropped_was_an_answer_of_its_iri(self):
-        """The listing stands elsewhere, and only an import of another one asks its ontology IRI."""
+        """The listing stands elsewhere, and an import of another one asks its ontology IRI."""
         self.source.routes = {NEW: (200, version(NEW, "Oak")), NAME: (200, version(OLD, "Oak")),
                               PARK: (200, turtle(PARK, [NAME]))}
         self.submit(1, NEW)
         key = self.approve(1, NEW, *CHOICE)
         self.submit(2, PARK)
-        self.approve(2, PARK)
+        check = partial(self.submit, None, only=self.approve(2, PARK))
         for day in (1, 2):
-            self.on(day, self.submit, None)
+            self.on(day, check)
         self.source.routes[PARK] = 200, turtle(PARK)
-        self.on(3, self.submit, None)
+        self.on(3, check)
         files, iri = self.told(key)
         old = next(file for file in files if file["version_iri"] == OLD)
-        self.assertEqual((old["last_seen"], iri["checked_at"], iri["version_iri"]),
-                         ("2099-01-02T05:17:00Z", "2099-01-02T05:17:00Z", OLD))
+        self.assertEqual((old["last_seen"], iri["checked_at"], iri["version_iri"], iri["status"]),
+                         ("2099-01-02T05:17:00Z", "2099-01-02T05:17:00Z", OLD, 200))
+
+        # A version that one check alone saw there stays, and the next check of the importer does not take it away.
+        third = ORIGIN + "/forest/3"
+        self.source.routes.update({PARK: (200, turtle(PARK, [NAME])), NAME: (200, version(third, "Yew"))})
+        self.on(4, check)
+        self.source.routes[PARK] = 200, turtle(PARK)
+        self.on(5, check)
+        files, iri = self.told(key)
+        seen = {file["version_iri"]: (file["last_seen"][:10], file["unreviewed"]) for file in files}
+        self.assertEqual((seen[third], seen[OLD][0]), (("2099-01-04", False), "2099-01-02"))
+        self.assertEqual((iri["checked_at"], iri["version_iri"]), ("2099-01-04T05:17:00Z", third))
+
+        # An import that did not come is an answer too.
+        self.source.routes.update({PARK: (200, turtle(PARK, [NAME])), NAME: (404, b"")})
+        self.on(6, check)
+        self.source.routes[PARK] = 200, turtle(PARK)
+        self.on(7, check)
+        _, iri = self.told(key)
+        self.assertEqual((iri["checked_at"], iri["received"], iri["status"], iri["code"]),
+                         ("2099-01-06T05:17:00Z", False, 404, "status-not-200"))
 
     def test_a_listing_without_a_name_has_no_versions(self):
         self.source.routes = {LEAF: (200, b"@prefix owl: <http://www.w3.org/2002/07/owl#> . <#Oak> a owl:Class .")}

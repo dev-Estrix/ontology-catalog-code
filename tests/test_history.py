@@ -97,10 +97,34 @@ class HistoryTests(TestCase):
         self.assertTrue(history.matches(before, self.listed))
         self.assertEqual(after["previous_sha256"], old["event_sha256"])
         self.assertEqual(after["imports"], [{
-            "asked": LEAF, "version_iri": None, "sha256": self.listed["documents"][1]["sha256"],
-            "header_read": True, "query_omitted": False,
+            "asked": LEAF, "ontology_iri": LEAF, "version_iri": None, "sha256": self.listed["documents"][1]["sha256"],
+            "header_read": True, "query_omitted": False, "status": 200, "code": None,
         }])
         self.assertTrue(history.matches(after, self.listed))
+
+    def test_a_line_of_the_first_days_still_counts(self):
+        """Its imports lack their name, status, and stop. No line is ever rewritten."""
+        history.append(self.path, self.listed)
+        old = evidence.decode(self.path.read_bytes())
+        for doc in old["imports"]:
+            del doc["ontology_iri"], doc["status"], doc["code"]
+        del old["event_sha256"]
+        old["event_sha256"] = evidence.digest(old)
+        self.path.write_bytes(evidence.packed(old) + b"\n")
+        for _ in range(2):
+            history.append(self.path, self.listed)
+        first, second, third = history.load_history(self.path)
+        self.assertEqual(first, dict(old, reason=None))
+        # The fuller list stands once, and the next line names it.
+        self.assertEqual([doc["ontology_iri"] for doc in second["imports"]], [LEAF])
+        self.assertEqual(third["imports_as_in"], 2)
+        for field, value in (("ontology_iri", 7), ("ontology_iri", ""), ("status", 99), ("status", "200"), ("status", True),
+                             ("code", "Two words"), ("code", 404)):
+            with self.subTest(field, value=value), self.assertRaises(ValueError):
+                history._verify_imports(dict(second, imports=[dict(second["imports"][0], **{field: value})]))
+        with self.assertRaises(ValueError):
+            unread = dict(second["imports"][0], header_read=False)
+            history._verify_imports(dict(second, outcome="refused", imports=[unread]))
 
     def test_history_keeps_direct_and_indirect_import_evidence_in_order(self):
         fixture = Practice()
@@ -260,8 +284,8 @@ class HistoryTests(TestCase):
         self.assertFalse(event["read"])
         self.assertTrue(event["imported"])
         self.assertEqual(event["imports"], [{
-            "asked": LEAF, "version_iri": None, "sha256": None,
-            "header_read": False, "query_omitted": False,
+            "asked": LEAF, "ontology_iri": None, "version_iri": None, "sha256": None,
+            "header_read": False, "query_omitted": False, "status": 404, "code": "status-not-200",
         }])
         self.assertIn("HTTP 404", event["reason"])
         self.assertIsNone(event["fingerprint"])

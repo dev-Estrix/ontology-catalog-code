@@ -11,6 +11,8 @@ from .register import address_at, known_iri
 
 # After these stops no server was asked for the file, so they say nothing of what an address returns.
 _NOT_ASKED = {"retry-later", "run-limit", "catalog-error", "address-not-accepted", "address-query", "open-limit"}
+# The catalog takes a file only with HTTP 200. Some lines of a history say that one arrived and do not repeat its status.
+_ARRIVED = {"status": 200, "stop": None}
 
 
 def _imports(events):
@@ -36,7 +38,7 @@ class Book:
                 self._add(row["practice"], "listing", row["key"], True, event, {
                     "asked": target(address_at(row, event["ordinal"])), "sha256": event["root_sha256"],
                     "ontology_iri": event["ontology_iri"], "version_iri": event["version_iri"],
-                    "stop": None if event["imported"] else {"code": event["code"]}})
+                    **(_ARRIVED if event["imported"] else {"status": event["status"], "stop": {"code": event["code"]}})})
             for reading in (row["listed"], row["last_successful"], row["latest"]):
                 self._learn(reading)
                 for doc in reading["documents"][1:] if reading else ():
@@ -49,14 +51,11 @@ class Book:
                 self._learn(reading)
                 for i, doc in enumerate(reading["documents"] if reading else ()):
                     self._add(row["practice"], "submitted-import" if i else "submission", row["number"], decided, reading, doc)
-        # A line of a history does not say which name an import stated, and a relative name is another one at another final
-        # address. A full reading says it, if every address led to the same place then. Without one, the line tells nothing.
         for row in listings.values():
             for event, imports in _imports(row["history"]):
                 for doc in imports:
-                    names = self._names.get((event["answered_sha256"], doc["asked"], doc["sha256"], doc["version_iri"]), ())
-                    if doc["header_read"] and not doc["query_omitted"] and len(names) == 1:
-                        self._add(row["practice"], "import", row["key"], True, event, dict(doc, ontology_iri=min(names)))
+                    if doc := self._told(event, doc):
+                        self._add(row["practice"], "import", row["key"], True, event, doc)
 
     def _learn(self, reading):
         """Note which name each import of a full reading stated, and where all the addresses led then."""
@@ -67,13 +66,25 @@ class Book:
                 where = led, doc["asked"], doc["sha256"], doc["version_iri"]
                 self._names.setdefault(where, set()).add(doc["ontology_iri"])
 
+    def _told(self, event, doc):
+        """Give an import of a history line with the name that it stated and its stop, or None if nothing tells them.
+
+        The first lines, of 1 January 2027, keep neither. A relative name is another one at another final address. So only a
+        full reading can name their imports, and only if every address led to the same place then.
+        """
+        if "code" in doc:
+            return dict(doc, stop={"code": doc["code"]})
+        names = self._names.get((event["answered_sha256"], doc["asked"], doc["sha256"], doc["version_iri"]), ())
+        certain = doc["header_read"] and not doc["query_omitted"] and len(names) == 1
+        return dict(doc, ontology_iri=min(names), **_ARRIVED) if certain else None
+
     def _add(self, practice, how, by, decided, check, doc):
         code, when = (doc.get("stop") or {}).get("code"), check["checked_at"]
         if doc["sha256"] and doc["ontology_iri"]:
             self._see(practice, how, by, decided, when, doc)
         if code not in _NOT_ASKED and not doc.get("query_omitted"):
             answer = {"address": doc["asked"], "checked_at": when, "received": bool(doc["sha256"]), "code": code,
-                      **{field: doc[field] for field in ("ontology_iri", "version_iri", "sha256")}}
+                      **{field: doc[field] for field in ("status", "ontology_iri", "version_iri", "sha256")}}
             known = self._answers.setdefault((practice, doc["asked"]), answer)
             if (when, answer["received"]) > (known["checked_at"], known["received"]):
                 self._answers[practice, doc["asked"]] = answer
@@ -116,7 +127,7 @@ class Book:
     def returned(self, row):
         """Say what the ontology IRI of a listing returned at the last check whose answer the records hold, or None.
 
-        A later check can have asked it for an import. The records do not hold every answer to that in full.
+        A check can have asked it for an import. The first lines of a history do not hold every answer to that in full.
         """
         name = known_iri(row)
         return self._answers.get((row["practice"], target(name))) if name else None

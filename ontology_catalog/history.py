@@ -138,6 +138,7 @@ _FIELDS = {
     "received", "read", "root_sha256", "fingerprint", "answered_sha256", "reading_sha256", "ontology_iri", "version_iri",
 }
 
+# Newer lines also keep the name that an import stated (ontology_iri), its HTTP status, and the code of its stop.
 _IMPORT_FIELDS = {"asked", "version_iri", "sha256", "header_read", "query_omitted"}
 # As many as one check can have beside its main file. It may rise and never fall.
 MOST_IMPORTS = 99
@@ -191,8 +192,9 @@ def _event(reading, earlier, recorded_at):
     status = source.get("status")
     imported = bool(source.get("depth"))
     imports = [
-        {"asked": doc["asked"], "version_iri": doc["version_iri"], "sha256": doc["sha256"],
-         "header_read": bool(doc["syntax"]), "query_omitted": doc["query_omitted"]}
+        {"asked": doc["asked"], "ontology_iri": doc["ontology_iri"], "version_iri": doc["version_iri"],
+         "sha256": doc["sha256"], "header_read": bool(doc["syntax"]), "query_omitted": doc["query_omitted"],
+         "status": doc["status"], "code": (doc.get("stop") or {}).get("code")}
         for doc in docs[1:]
     ]
     # Imports seldom change from one day to the next. Name the newest line that
@@ -243,6 +245,10 @@ def _verify_imports(row):
                 and "?" not in version.partition("#")[0] and re.fullmatch(r"[a-zA-Z][a-zA-Z0-9.+-]*:\S*", version))
         require(not item["header_read"] or checksum)
         require(version is None or item["header_read"])
+        name, status, code = item.get("ontology_iri"), item.get("status"), item.get("code")
+        require(name is None or item["header_read"] and type(name) is str and 0 < len(name) <= 2000)
+        require(status is None or type(status) is int and 100 <= status <= 599)
+        require(code is None or type(code) is str and re.fullmatch("[a-z][a-z0-9-]+", code))
         require(row["outcome"] != "complete" or item["header_read"])
 
 
