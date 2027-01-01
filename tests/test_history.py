@@ -73,6 +73,15 @@ class HistoryTests(TestCase):
         self.assertEqual(history.project(unnamed, unnamed, unnamed), "unchanged")
         self.assertEqual(history.project(unnamed, unnamed, self.listed), "identity")
 
+    def test_a_name_written_another_way_is_the_same_name(self):
+        changed = deepcopy(self.listed)
+        changed["ontology_iri"] = ROOT.replace("http:", "https:")
+        changed["documents"][0]["answered"] = changed["ontology_iri"]
+        self.assertEqual(history.project(self.listed, changed, changed), "address")
+        changed["documents"][0]["sha256"] = "1" * 64
+        self.assertEqual(history.project(self.listed, changed, changed), "root")
+        self.assertEqual(history.project(self.listed, changed, evidence.fault()), "root")
+
     def test_earlier_format_keeps_its_bytes_and_has_no_invented_imports(self):
         history.append(self.path, self.listed)
         old = evidence.decode(self.path.read_bytes())

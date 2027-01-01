@@ -7,7 +7,7 @@ from urllib.parse import unquote, urlsplit
 from . import earlier, history, keys
 from .catalog import number, submissions
 from .disclosure import WITHHELD
-from .evidence import MAX_RESULT, digest, load, packed, require, successful, utc, validate
+from .evidence import MAX_RESULT, digest, load, packed, require, same_ontology, successful, utc, validate
 from .files import comment, replace, save
 from .pages import NOTICE, november_notice
 from .reading import target, utc_now, repository
@@ -57,16 +57,9 @@ def candidate(submitted, alternate):
 
     A file elsewhere can write the IRI with another ending. That must not hide the file at the IRI itself.
     """
-    if alternate and alternate["syntax"] and _same_name(alternate["ontology_iri"], submitted["ontology_iri"]):
+    if alternate and alternate["syntax"] and same_ontology(alternate["ontology_iri"], submitted["ontology_iri"]):
         return submitted["ontology_iri"], alternate
     return None, submitted
-
-
-def _same_name(one, other):
-    try:
-        return one == other or keys.normalized(one) == keys.normalized(other)
-    except keys.Incomparable:
-        return False
 
 
 def pending(n, address, submitted, alternate=None):
@@ -128,9 +121,11 @@ def current(row, data):
     require(listed and listed["read"])
     require(packed(observed["listed"]) == packed(row["listed"]))
     require(row["decision"]["reading"] == listed["reading_sha256"])
-    # The last successful reading is the newest that was read and gave the listed identifier.
-    newest = next(e for e in reversed(events) if e["read"] and e["ontology_iri"] == listed["ontology_iri"])
-    require(digest(observed["last_successful"]) == newest["reading_sha256"])
+    # The last successful reading is the newest that was read and named the listed ontology. An earlier program
+    # held a name written another way for another ontology, and what it recorded stays valid.
+    named = [e for e in reversed(events) if e["read"] and same_ontology(e["ontology_iri"], listed["ontology_iri"])]
+    newest = named[0], next(e for e in named if e["ontology_iri"] == listed["ontology_iri"])
+    require(digest(observed["last_successful"]) in [e["reading_sha256"] for e in newest])
     require(observed["listed"]["checked_at"] <= observed["last_successful"]["checked_at"]
             <= observed["latest"]["checked_at"])
     result = dict(row, **observed, history=events)
@@ -316,7 +311,7 @@ def approve(n, address, records, data, answer, marker, *, decided_at=None, said=
                   "hours after the last check. A maintainer can also start the Intake workflow with this issue’s number.")
         return finish("The catalog’s program does not accept the latest recorded reading. No listing changed. " + advice)
     if key:
-        if result["ontology_iri"] != row["listed"]["ontology_iri"]:
+        if not same_ontology(result["ontology_iri"], row["listed"]["ontology_iri"]):
             return finish("The ontology identifier changed. A curator must review the identity. No listing changed.")
         if row["listed"] == result and not event:
             return finish(f"The listed reading for {key} is already current.", key)

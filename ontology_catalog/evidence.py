@@ -5,6 +5,7 @@ import hashlib
 import json
 import re
 
+from . import keys
 from .reading import MAX_TOTAL, MAX_BYTES, header_settings, reading, target
 from .checks import _name, validate_documents
 from .disclosure import counted
@@ -172,13 +173,24 @@ def _compare(report, docs):
     return reason
 
 
+def same_ontology(one, other):
+    """Whether two files name one ontology. A publisher who moves from http to https still names the same one.
+
+    Where the rule for names says nothing, only the same characters are the same name.
+    """
+    try:
+        return one == other or keys.normalized(one) == keys.normalized(other)
+    except keys.Incomparable:
+        return False
+
+
 def successful(value, identity):
     """Both readers read the full scope. Unparsed statements can still limit the result.
 
     A reading that was recorded as a disagreement stays one, even if the present rule would see none in it.
     """
     report = value.get("owl")
-    return bool(value["outcome"] in ("complete", "incomplete") and value["ontology_iri"] == identity
+    return bool(value["outcome"] in ("complete", "incomplete") and same_ontology(value["ontology_iri"], identity)
                 and (value.get("stop") or {}).get("code") != "reader-disagreement"
                 and value["fingerprint"] and report and report["root_alone"] and report["with_imports"]
                 and len(report["documents"]) == len(value["documents"])

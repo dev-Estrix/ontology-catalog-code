@@ -229,6 +229,19 @@ class EvidenceTests(TestCase):
         with self.assertRaises(ValueError):
             evidence.validate(result, ROOT)
 
+    def test_when_two_files_name_one_ontology(self):
+        secure = ROOT.replace("http:", "https:")
+        for name in (ROOT, secure, secure + "/", ROOT + "#", ROOT.replace("example", "EXAMPLE")):
+            self.assertTrue(evidence.same_ontology(ROOT, name), name)
+        for name in (None, LEAF, ROOT.replace("grove", "Grove"), ROOT + "/more", "urn:example:grove"):
+            self.assertFalse(evidence.same_ontology(ROOT, name), name)
+        self.assertTrue(evidence.same_ontology(None, None))
+        result = evidence.combine(self.headers, self.report)
+        self.assertTrue(evidence.successful(result, secure))
+        with patch.object(evidence.keys, "normalized", side_effect=evidence.keys.Incomparable):
+            self.assertTrue(evidence.same_ontology(ROOT, ROOT))
+            self.assertFalse(evidence.same_ontology(ROOT, secure))
+
     def test_undeclared_annotation_separate_from_metadata(self):
         self.report["documents"][0].update(undeclared_annotations=1, undeclared_examples=["<urn:test:label>"])
         result = evidence.combine(self.headers, self.report)

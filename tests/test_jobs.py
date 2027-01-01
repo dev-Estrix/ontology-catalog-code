@@ -193,6 +193,33 @@ class Jobs(TestCase):
         self.assertIsNone(self.approve())
         self.assertEqual(register.active(self.records, self.data)[key]["change"], "identity")
 
+    def test_a_publisher_moves_its_name_to_https(self):
+        self.submit()
+        key = self.approve()
+        secure = ROOT.replace("http:", "https:")
+        self.source.routes[ROOT] = 200, turtle(secure)
+        self.submit(None)
+        row = register.active(self.records, self.data)[key]
+        self.assertEqual((row["change"], row["listed"]["ontology_iri"]), ("root", ROOT))
+        self.assertEqual(row["last_successful"], row["latest"])
+        self.assertEqual(self.approve(), key)
+        row = register.active(self.records, self.data)[key]
+        self.assertEqual((row["change"], row["listed"]["ontology_iri"]), ("unchanged", secure))
+        self.assertEqual(load(self.records / "ontologies" / f"{key}.json")["ontology_iri"], secure)
+
+    def test_a_record_of_the_stricter_comparison_stays_valid(self):
+        self.submit()
+        key = self.approve()
+        self.source.routes[ROOT] = 200, turtle(ROOT + "#")
+        # An earlier program took this for another ontology and left the last successful reading as it was.
+        with patch.object(register, "successful", return_value=False):
+            self.submit(None)
+        row = register.active(self.records, self.data)[key]
+        self.assertEqual((row["last_successful"], row["change"]), (row["listed"], "root"))
+        self.submit(None)
+        row = register.active(self.records, self.data)[key]
+        self.assertEqual(row["last_successful"], row["latest"])
+
     def test_choose_ontology_address_only_on_its_own_reading(self):
         self.source.routes[ROOT] = 200, turtle(LEAF, version=LEAF + "/first")
         self.source.routes[LEAF] = 200, turtle(LEAF, version=LEAF + "/current")

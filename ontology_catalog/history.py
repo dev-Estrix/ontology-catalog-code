@@ -6,7 +6,7 @@ from pathlib import Path
 import re
 from tempfile import NamedTemporaryFile
 
-from .evidence import decode, digest, packed, require, successful, utc, validate
+from .evidence import decode, digest, packed, require, same_ontology, successful, utc, validate
 from .stops import explain
 
 
@@ -15,14 +15,14 @@ def project(listed, last_successful, latest):
     if not listed:
         return None
     identity = listed["ontology_iri"]
-    if latest and latest["ontology_iri"] != identity and (
+    if latest and not same_ontology(latest["ontology_iri"], identity) and (
         latest.get("syntax") or latest["ontology_iri"] or latest["outcome"] == "complete"
     ):
         return "identity-missing" if latest["ontology_iri"] is None else "identity"
     current = latest if latest and latest["outcome"] == "complete" else last_successful
     if not current:
         return None
-    if current["ontology_iri"] != identity:
+    if not same_ontology(current["ontology_iri"], identity):
         return "identity-missing" if current["ontology_iri"] is None else "identity"
 
     def imports(documents):
