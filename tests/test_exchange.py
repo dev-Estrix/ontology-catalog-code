@@ -56,6 +56,14 @@ def stopped_entry():
 
 
 class ExchangeTests(unittest.TestCase):
+    def test_import_closure_note_distinguishes_absence_from_null(self):
+        note = " ".join(exchange.about()["limits"])
+        for text in ("catalog_name is present only when catalog_id is set",
+                     "link.entry_name is present only when link.entry is set",
+                     "received is null only when listed.documents has no record for the target",
+                     "a received object even when the catalog sent no request"):
+            self.assertIn(text, note)
+
     def test_data_license_is_text_on_the_index_alone(self):
         index = exchange.index([entry()], None, "")
         self.assertEqual(index["data_license"],

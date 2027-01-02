@@ -3,7 +3,7 @@
 from unittest import TestCase
 
 from ontology_catalog import pages
-from tests.test_pages import Markup, reading, row
+from tests.test_pages import Markup, matching_report, reading, row
 
 
 def entry(number, iri):
@@ -63,7 +63,7 @@ class HostDisplay(TestCase):
     def test_counts_include_failed_requests_but_count_each_importer_once(self):
         item = entry(1, "https://example.org/elm")
         item["connections"].update(
-            import_closure=[{"received": {"declares": {"ontology_iri": "urn:plant"}}}, {"received": None}],
+            import_closure=[{"iri": "urn:plant"}, {"iri": "urn:missing"}],
             imported_by=[{"id": "oc-00000002"}],
             imported_by_closure=[{"id": "oc-00000002"}, {"id": "oc-00000003"}],
         )
@@ -76,6 +76,9 @@ class HostDisplay(TestCase):
                 self.assertIn(f"ontologies/oc-00000001/index.html#{anchor}", page.links)
         item["connections"]["imported_by_closure"].clear()
         item["connections"]["import_closure"].pop()
+        item["listed"]["imports"] = ["urn:plant"]
+        item["listed"]["documents"].append(dict(asked="urn:plant", ontology_iri="urn:plant", version_iri=None, imports=[]))
+        item["listed"]["owl"] = matching_report(item["listed"])
         page = Markup(pages.home([item]))
         self.assertIn("1 confirmed importer", page.text)
         self.assertIn("1 import recorded", page.text)

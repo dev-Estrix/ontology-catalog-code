@@ -2,13 +2,16 @@
 
 from hashlib import sha256
 from unittest import TestCase
+from unittest.mock import patch
 
-from ontology_catalog import groups, pages, register
+from ontology_catalog import fetch, groups, pages, register
 from ontology_catalog.disclosure import WITHHELD
 from ontology_catalog.evidence import load
 from tests.practice import LEAF, ROOT, turtle
 from tests.test_as_entered import Forest, NAME, NEW, OLD
+from tests.test_evidence import simulated_reader
 from tests.test_group_links import ELM, OAK, entry, file
+from tests.test_jobs import OTHER, Patient
 from tests.test_pages import Markup
 
 
@@ -91,6 +94,153 @@ class ImportDisplay(TestCase):
 
 
 class ClosurePages(Forest, TestCase):
+    def assert_import_line(self, site, key, expected, *, both_cards=False):
+        page = f"ontologies/{key}/index.html"
+        cards = ["index.html", "submission-order.html"] if both_cards else ["index.html"]
+        for path in [*cards, page]:
+            prefix = "" if path == page else page
+            html = (site / path).read_text(encoding="utf-8")
+            link = html.split(f'href="{prefix}#imports"', 1)[1].split("</a>", 1)[0]
+            self.assertEqual(link.split(">", 1)[1], expected, path)
+        return Markup(html.split('id="imports"')[1].split('id="imported-by"')[0]).text
+
+    def test_a_disputed_import_list_in_any_file_keeps_the_count_open(self):
+        # Only the axiom reader reports the second header's import. The
+        # other target may already be present, even with a confirmed load.
+        first, last = ROOT + "/a", LEAF + "/z"
+        for target in (first, last):
+            two = turtle(target) + f"<{target}/other> a owl:Ontology ; owl:imports <{LEAF}> .".encode()
+            self.source.routes[target] = 200, two
+
+        warning = "The readers disagree on the main file’s header"
+        cases = (
+            (first, [], "axiom-scope", warning),
+            (ROOT, [first], "axiom-scope", "1 import recorded"),
+            (ROOT + "/both", [LEAF, last], None, "2 imports recorded"),
+            (ROOT + "/mainver", [first], "axiom-scope", warning),
+            (ROOT + "/selfish", [ROOT + "/selfish", first], "axiom-cycle", "Imports itself · 1 other import"),
+            (ROOT + "/loaded", [first, LEAF], None, "2 imports recorded"),
+        )
+
+        codes = {address: code for address, _, code, _ in cases}
+
+        def second_header(folder, docs):
+            report = simulated_reader(folder, docs)
+            for doc, row in zip(docs, report["documents"], strict=True):
+                if doc["asked"] in (first, last):
+                    row["imports"] = [LEAF]
+            if docs[0]["asked"] == ROOT + "/mainver":
+                report["documents"][0]["version_iri"] = OLD
+            if code := codes[docs[0]["asked"]]:
+                report.update(with_imports=False, closure_axioms=None, code=code)
+                for row in report["documents"]:
+                    row["undeclared_annotations"] = None
+            return report
+
+        # Exercise both public card views with invented inputs.
+        self.enterContext(patch.object(register, "practice", return_value=False))
+        keys = []
+        for n, (address, imports, _, _) in enumerate(cases, 1):
+            if imports:
+                self.source.routes[address] = 200, turtle(address, imports)
+            self.submit(n, address, reader=second_header)
+            keys.append(self.approve(n, address))
+        site = self.site("two-headers")
+        for key, (address, imports, code, line) in zip(keys, cases, strict=True):
+            with self.subTest(address=address):
+                reading = self.row(key)["listed"]
+                self.assertIs(reading["owl"]["with_imports"], code is None)
+                index, = [i for i, doc in enumerate(reading["documents"]) if doc["asked"] in (first, last)]
+                self.assertEqual(reading["documents"][index]["imports"], [])
+                self.assertEqual(reading["owl"]["documents"][index]["imports"], [LEAF])
+                section = self.assert_import_line(site, key, line + " · Further imports unknown", both_cards=True)
+                self.assertIn("There may be more", section)
+                if not imports:
+                    self.assertIn("different imports for the main file", section)
+                else:
+                    rows = section.split("Direct")[1:]
+                    self.assertEqual([i for i, row in enumerate(rows, 1)
+                                      if "The readers disagree on this file’s imports" in row], [index])
+
+    def test_a_query_collision_can_stop_the_check_after_the_header_was_read(self):
+        self.source.routes[ROOT] = 200, turtle(ROOT, [LEAF, LEAF + "?version=2"])
+        self.submit()
+        key = self.approve()
+        self.assertEqual(self.row(key)["listed"]["stop"]["code"], "import-query")
+        section = self.assert_import_line(self.site("collision"), key, "Imports unknown")
+        self.assertIn("The catalog recorded no header for the main file. Its imports are unknown.", section)
+
+    def test_refused_and_postponed_addresses_have_records_without_requests(self):
+        refused, wait, later = "urn:example:leaf", OTHER + "/a", OTHER + "/b"
+
+        class Offline(Patient):
+            def fetch(self, address, **options):
+                if address == refused:
+                    return fetch._fetch(address, net=object(), **options)
+                return super().fetch(address, **options)
+
+        self.source = Offline()
+        self.source.routes = {ROOT: (200, turtle(ROOT, [refused, wait, later])), wait: (429, 600)}
+        self.submit()
+        key = self.approve()
+        self.assertEqual(self.source.asked, [ROOT, wait])
+        site = self.site("refused")
+        record = load(site / f"api/v1/ontologies/{key}.json")
+        docs = {d["asked"]: d for d in record["listed"]["documents"]}
+        received = {r["iri"]: r["received"] for r in record["import_closure"]}
+        for address, code in ((refused, "address-not-accepted"), (later, "retry-later")):
+            self.assertEqual(docs[address]["stop"]["code"], code)
+            self.assertEqual(docs[address]["hops"], [])
+            self.assertIsNone(received[address]["status"])
+            self.assertIsNone(received[address]["sha256"])
+            self.assertIs(received[address]["loaded"], False)
+
+    def test_only_import_lists_affect_the_count_for_an_imported_file(self):
+        def different_version(folder, docs):
+            report = simulated_reader(folder, docs)
+            report["documents"][1]["version_iri"] = OLD
+            return report
+
+        self.submit(reader=different_version)
+        key = self.approve()
+        section = self.assert_import_line(self.site("version"), key, "1 import recorded")
+        self.assertIn("The readers disagree on the header of this import", section)
+        self.assertNotIn("There may be more", section)
+
+    def test_missing_axiom_report_leaves_imports_open(self):
+        def lost(folder, docs):
+            raise MemoryError
+
+        self.submit(reader=lost)
+        key = self.approve()
+        section = self.assert_import_line(self.site("lost"), key, "1 import recorded · Further imports unknown")
+        self.assertIn("There may be more", section)
+
+    def test_file_without_an_ontology_iri_read_as_main_file_and_as_import(self):
+        self.source.routes[LEAF] = (200, b"<http://example.org/leaf#Bud> a <http://www.w3.org/2002/07/owl#Class> .")
+        self.submit(1, LEAF)
+        leaf = self.approve(1, LEAF)
+        self.submit(2, ROOT)
+        tree = self.approve(2, ROOT)
+        site = self.site("no-header")
+        for key, line in ((leaf, "0 imports recorded"), (tree, "1 import recorded")):
+            section = self.assert_import_line(site, key, line)
+            self.assertNotIn("There may be more", section)
+            self.assertNotIn("cannot rule out imports", section)
+        self.assertIn("Importers unknown", (site / f"ontologies/{leaf}/index.html").read_text())
+
+    def test_forward_link_dates_the_listed_reading_even_after_an_update(self):
+        self.on(2, self.submit, 1, LEAF)
+        leaf = self.on(2, self.approve, 1, LEAF)
+        self.on(3, self.submit, 2, ROOT)
+        tree = self.on(3, self.approve, 2, ROOT)
+        self.source.routes[LEAF] = (200, turtle(LEAF, version=NEW))
+        self.on(8, self.submit, None)
+        self.assertEqual(self.row(leaf)["latest"]["version_iri"], NEW)
+        section = self.assert_import_line(self.site("later"), tree, "1 import recorded")
+        self.assertIn("Listed reading · 2099-01-02 05:17:00 UTC", section)
+        self.assertNotIn("2099-01-08", section)
+
     def test_forward_and_reverse_links_follow_the_listed_readings(self):
         self.both()
         self.source.routes.update({ROOT: (200, turtle(ROOT, [LEAF])), LEAF: (200, turtle(LEAF, [NEW]))})

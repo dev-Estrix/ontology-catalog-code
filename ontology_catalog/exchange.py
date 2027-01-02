@@ -376,8 +376,13 @@ def about():
             "listed.documents. depth counts import steps. imported_by is null for direct imports and otherwise "
             "gives the first parent address. loaded is true for a confirmed load, false for a missing or unread "
             "file and null when loading together is unconfirmed.",
-            "In import_closure, link.entry can name a candidate. Only a file comparison sets catalog_id and "
-            "catalog_name. Both files must state exactly the same ontology IRI. Check link.level. "
+            "In import_closure, received is null only when listed.documents has no record for the target, "
+            "as when the check reached its depth or file limit. A refused or postponed request has a record "
+            "and a received object even when the catalog sent no request. "
+            "link.entry can name a candidate. Only a file comparison sets catalog_id. "
+            "catalog_name is present only when catalog_id is set. "
+            "link.entry_name is present only when link.entry is set. "
+            "For a file comparison both files must state exactly the same ontology IRI. Check link.level. "
             "same-bytes means the file digests agree. same-declared-version compares the version IRIs. "
             "same-ontology-other-version means those IRIs differ. Their spelling alone cannot establish "
             "different releases or put releases in order.",

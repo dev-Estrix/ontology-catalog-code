@@ -2251,8 +2251,67 @@ def _arrival(doc, loaded):
     return ""
 
 
+def _import_summary(row):
+    """Use the same evidence for the count links and the import section."""
+    reading = row["listed"]
+    if not reading.get("syntax"):
+        return "Imports unknown", "The catalog recorded no header for the main file. Its imports are unknown.", set()
+
+    members = row["connections"]["import_closure"]
+    n = len(members)
+    itself = _self_import(reading)
+    docs = reading["documents"]
+    owl = reading.get("owl") or {}
+    reports = owl.get("documents", [])
+    indices = reading.get("document_indices", range(len(reports)))
+    # A report row may have no axiom count. Match each read file to the
+    # address asked, even when other requests failed or were never made.
+    agreed, different = set(), set()
+    for i, report in zip(indices, reports, strict=True):
+        if report.get("axioms") is not None:
+            doc = docs[i]
+            addresses = agreed if report["imports"] == doc["imports"] else different
+            addresses.add(doc["asked"])
+    known = docs[0]["asked"] in agreed and all(target(item["iri"]) in agreed for item in members)
+    disputed = reports and headers_disagree(reports[0], docs[0])
+    count = f'{n} {"import" if n == 1 else "imports"} recorded'
+    notes = []
+    if disputed:
+        count = "The readers disagree on the main file’s header"
+        note = count + "."
+        if docs[0]["asked"] in different:
+            note += " They recorded different imports for the main file."
+        notes.append(note + " The list follows the header reader.")
+    if itself:
+        if not disputed:
+            count = f'Imports itself · {n} other {"import" if n == 1 else "imports"}'
+        notes.append("The header reader recorded that the main file imports itself." if disputed else
+                     "The main file imports itself. The count excludes the main file.")
+    if not known:
+        if n or itself or different:
+            count += " · Further imports unknown"
+            if different:
+                notes.append("The check could not confirm the full list of imports. There may be more.")
+            else:
+                notes.append("The check could not confirm the whole set. These are the imports it recorded, "
+                             "directly or through other files. There may be more.")
+        else:
+            count = "Imports unknown"
+            notes.append("The header reader recorded no imports. The axiom reader could not confirm that.")
+    elif n:
+        if owl.get("with_imports"):
+            notes.append("The reader loaded these files together. Direct imports come from the main file. "
+                         "Indirect imports come through other files.")
+        else:
+            notes.append("The check read each file separately. Loading them together is unconfirmed.")
+    elif not itself and not disputed:
+        notes.append("The header reader recorded no imports for the main file.")
+    return count, " ".join(notes), different
+
+
 def _import_list(row, pairs):
     graph, reading = row["connections"], row["listed"]
+    _, scope, different = _import_summary(row)
     main = (reading.get("documents") or [reading])[0]
     root = _member_line("Main file", _file_name(main, row["name"]), _group_host(reading), "",
                         '<details><summary>Identifiers</summary>' + _identifier_lines(reading) + '</details>')
@@ -2270,7 +2329,9 @@ def _import_list(row, pairs):
             note += (" " if note else "") + _MATCH[level]
         if level == "same-ontology-other-version":
             pairs.add((doc["ontology_iri"], doc["version_iri"], peer["version_iri"]))
-        if disputed:
+        if doc.get("asked") in different:
+            note += "<p>The readers disagree on this file’s imports.</p>"
+        elif disputed:
             note += "<p>The readers disagree on the header of this import.</p>"
         if peer_disputed:
             note += "<p>The readers disagree on the main file’s header in the linked listing.</p>"
@@ -2284,25 +2345,10 @@ def _import_list(row, pairs):
         if doc.get("syntax"):
             details += _identifier_lines(doc)
         if peer:
-            details += f'<p>Listing checked · {_date(peer)}</p>'
+            details += f'<p>Listed reading · {_date(peer)}</p>'
         more = f'<details><summary>Identifiers and path</summary>{details}</details>'
         kind = "Direct" if item["depth"] == 1 else "Indirect"
         lines.append(_member_line(kind, name, _group_host(doc), note, more))
-    itself = _self_import(reading)
-    if not reading.get("syntax"):
-        scope = "The catalog could not read the main header. Its imports are unknown."
-    elif not reading.get("ontology_iri") and len(lines) == 1:
-        scope = "The catalog recorded no ontology IRI for the main file. It cannot rule out imports."
-    elif len(lines) == 1:
-        scope = "" if itself else "The header reader recorded no imports for the main file."
-    elif all(item["loaded"] for item in graph["import_closure"]):
-        scope = ("The reader loaded these files together. Direct imports come from the main file. "
-                 "Indirect imports come through other files.")
-    else:
-        scope = ("The check could not confirm the whole set. These are the imports it recorded, "
-                 "directly or through other files. There may be more.")
-    if itself:
-        scope = "The main file imports itself. The count excludes the main file." + (" " + scope if scope else "")
     return f'<p>{scope}</p><ul class="relations">{"".join(lines)}</ul>'
 
 
@@ -2508,17 +2554,10 @@ def _import_counts(row, key, *, here=False):
     if not connections or _withdrawn(row):
         return ""
     listed = row["listed"]
-    imports = connections["import_closure"]
     importers = {item["id"] for field in ("imported_by", "imported_by_closure")
                  for item in connections[field]}
-    n, m = len(imports), len(importers)
-    outgoing = f'{n} {"import" if n == 1 else "imports"} recorded'
-    if _self_import(listed):
-        outgoing = f'Imports itself · {n} other {"import" if n == 1 else "imports"}'
-    elif not n and (not listed.get("syntax") or not listed.get("ontology_iri")):
-        outgoing = "Imports unknown"
-    elif any(not (item.get("received") or {}).get("declares", {}).get("ontology_iri") for item in imports):
-        outgoing += " · Further imports unknown"
+    outgoing, _, _ = _import_summary(row)
+    m = len(importers)
     incoming = f'{m} confirmed {"importer" if m == 1 else "importers"}'
     if not listed.get("ontology_iri") and not m:
         incoming = "Importers unknown"
