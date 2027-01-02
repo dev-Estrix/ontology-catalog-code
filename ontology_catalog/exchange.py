@@ -314,9 +314,9 @@ def about():
             "If axiom_fault is present beside axiom_stop, the failure was the catalog’s own: not-isolated, "
             "not-started, copy-lost, input-refused, report-refused, report-too-large, or record-too-large. Without it, "
             "the cause of an axiom-reader-stop is not established.",
-            "An unlisted submission keeps its earlier readings in submitted and alternate if a later attempt ends with "
-            "the code axiom-reader-stop in axiom_stop. See latest for that attempt. The next check that ends otherwise "
-            "replaces them.",
+            "If an attempt with the code axiom-reader-stop did not replace an earlier reading that has its report, "
+            "submitted and alternate keep that earlier check, and latest holds the attempt. If the step failed at the "
+            "ontology IRI alone, retry_submitted gives the new reading at the submitted address.",
             "In a history event, axiom_code is the code of axiom_stop, if that check had one. The code of the event "
             "can then be that of an import. axiom_reason gives the current explanation, and axiom_fault stands as in "
             "the reading. Older events lack them.",
