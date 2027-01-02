@@ -1,6 +1,8 @@
 """One ontology in two versions: its own IRI still returns the old file, and the new one stands at another address."""
 
 from contextlib import ExitStack
+from datetime import datetime, timedelta
+from functools import partial
 from unittest import TestCase
 from unittest.mock import patch
 
@@ -10,10 +12,14 @@ from ontology_catalog.files import save
 from ontology_catalog.reading import target
 from tests import practice, test_jobs
 from tests.practice import LEAF, ORIGIN, turtle
+from tests.test_pages import Markup
 
 NAME = ORIGIN + "/forest.owl"
 OLD, NEW = ORIGIN + "/forest/2019/forest.owl", ORIGIN + "/forest/2020/core.ttl"
 CHOICE = ("--label", "listed as entered")
+LIMIT = ("That holds until that listing or this submission is read again, by a daily check, a move, or a new check, or until the curator "
+         "decides something else about that listing or the address entered. If that listing was then read later than this submission, "
+         "the address entered needs a new check first.")
 UNREAD = b"@prefix owl: <x> . <"
 
 
@@ -36,6 +42,19 @@ class Forest:
         with ExitStack() as stack:
             for module in (accept, jobs, process, reading, register, practice):
                 stack.enter_context(patch.object(module, "utc_now", return_value=f"2099-01-{day:02}T05:17:00Z"))
+            return act(*args)
+
+    def later(self, hours, act, *args):
+        """Do one act some hours after the last one. The clock goes on by a second whenever it is read, as in a real run."""
+        self.clock = getattr(self, "clock", datetime(2099, 1, 1)) + timedelta(hours=hours)
+
+        def now():
+            self.clock += timedelta(seconds=1)
+            return self.clock.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+        with ExitStack() as stack:
+            for module in (accept, jobs, process, reading, register, practice):
+                stack.enter_context(patch.object(module, "utc_now", side_effect=now))
             return act(*args)
 
     def both(self):
@@ -111,6 +130,139 @@ class AsEntered(Forest, TestCase):
         row = self.row(key)
         self.assertEqual((row["latest"]["version_iri"], row["change"], len(row["history"])), (NEW, "unchanged", 3))
         self.site("site")
+
+    def told_then_done(self, day, n, address, key):
+        """The label says all that it would do, and does nothing. Set again after that answer, it does this."""
+        before = {path: path.read_bytes() for tree in (self.records, self.data) for path in tree.rglob("*.json*")}
+        said = self.folder / f"issue-{n}"
+        said.write_text(self.reply.read_text())
+        self.assertIsNone(self.on(day, partial(self.approve, once=True), n, address, *CHOICE, "--said", said))
+        answer = self.reply.read_text()
+        self.assertTrue(answer.startswith(f"The label ‘listed as entered’ moves the listing {key} to the address entered."), answer)
+        self.assertIn(f"This submission is then marked as a duplicate of submission #1. {LIMIT} Nothing is done yet, since no answer on "
+                      "this issue had said so before. If it should be done, set the label again.", answer)
+        self.assertEqual({path: path.read_bytes() for tree in (self.records, self.data) for path in tree.rglob("*.json*")}, before)
+        said.write_text(said.read_text() + "\n" + answer)
+        self.assertEqual(self.on(day, partial(self.approve, once=True), n, address, *CHOICE, "--said", said), key)
+        self.assertEqual(self.row(key)["listed_address"], address)
+        return answer
+
+    def test_a_label_moves_no_listing_of_which_its_issue_says_nothing(self):
+        """Both are submitted before the first one is listed. So the answer to the second speaks of a listing of its own."""
+        self.both()
+        self.submit(1, NAME)
+        self.submit(2, NEW)
+        self.assertIn("The label ‘listed as entered’ selects the file at the submitted address.", self.reply.read_text())
+        answer = self.reply.read_text()
+        key = self.approve(1, NAME)
+        self.reply.write_text(answer)
+        told = self.told_then_done(2, 2, NEW, key)
+        self.assertIn("It then shows the file read there at ", told)
+        self.assertNotIn("With it, the listing takes", told)
+        self.assertNotIn("loses it", told)
+
+    def test_an_answer_that_names_the_move_is_enough(self):
+        """The listing stands already. The answer to the check and the page hold the sentence that the label asks for."""
+        key = self.listed()
+        said = self.folder / "said"
+        said.write_text(self.reply.read_text())
+        home, entered = self.row(key), register.at_entered(register.submissions(self.data)[2])
+        sentence = register.move_told(home, entered["latest"])
+        self.assertIn(sentence, said.read_text())
+        self.assertIn(sentence, Markup((self.site("offered") / "submissions/2/index.html").read_text()).text)
+        # Another reading at that address makes the answer old.
+        self.on(2, self.submit, 2, NEW)
+        self.assertIsNone(self.on(2, partial(self.approve, once=True), 2, NEW, *CHOICE, "--said", said))
+        self.assertIn("It then shows the file read there at 2099-01-02T05:17:00Z", self.reply.read_text())
+        said.write_text(self.reply.read_text())
+        self.assertEqual(self.on(2, partial(self.approve, once=True), 2, NEW, *CHOICE, "--said", said), key)
+
+    def waiting(self):
+        """Move a listing by a clock that goes on. The ontology IRI is read some seconds after the address entered."""
+        self.both()
+        self.later(0, self.submit, 1, NAME)
+        key = self.later(1, self.approve, 1, NAME)
+        self.later(7, self.submit, 2, NEW)
+        return key, self.reply.read_text()
+
+    def set_once(self, said, n=2, address=NEW):
+        """Set the label once, with these answers on the issue."""
+        words = self.folder / "on-the-issue"
+        words.write_text(said)
+        return self.later(1, partial(self.approve, once=True), n, address, *CHOICE, "--said", words), self.reply.read_text()
+
+    def test_the_sentence_means_the_file_at_the_address_entered_and_names_its_own_end(self):
+        """The answer to the check, the page, and the label hold the same one, whole. The page adds when one label is enough."""
+        key, answer = self.waiting()
+        row = register.submissions(self.data)[2]
+        read, other = row["submitted"]["checked_at"], row["alternate"]["checked_at"]
+        self.assertLess(read, other)
+        words = (f"The label ‘listed as entered’ moves the listing {key} to the address entered. It then shows the file read there at "
+                 f"{read}, and keeps its key and its earlier checks. This submission is then marked as a duplicate of submission #1. {LIMIT}")
+        page = Markup((self.later(0, self.site, "waiting") / "submissions/2/index.html").read_text()).text
+        once = (" Where an answer on the issue holds these sentences, the label acts at once. Otherwise it first writes them there, and "
+                "acts when it is set again.")
+        self.assertIn(words, answer)
+        self.assertNotIn(once, answer)
+        self.assertIn(words + once, page)
+        # The page is no answer on the issue. So the label says it there first.
+        self.assertEqual(self.set_once(""), (None, words + " Nothing is done yet, since no answer on this issue had said so before. If it "
+                                                           "should be done, set the label again.\n"))
+        self.assertEqual(self.set_once(answer)[0], key)
+        self.assertEqual(self.row(key)["listed"]["checked_at"], read)
+
+    def test_the_promise_of_a_move_ends_as_it_says(self):
+        """Nothing else ends it. A move by a submission that was read before this one leaves it as it is."""
+        third, again = ORIGIN + "/forest/2021/core.ttl", "was checked again after the last check of this submission. Start a new check"
+        for end, words in (("nothing", ""), ("an earlier one moves it", ""), ("daily check", again), ("a later one moves it", again),
+                           ("its own check", "The address entered gave no complete ontology file at the latest check."),
+                           ("withdrawal", "The ontology IRI is that of the listing at #1"),
+                           ("another listing there", "The address entered is that of the listing at #3")):
+            with self.subTest(end=end):
+                self.setUp()
+                self.clock = datetime(2099, 1, 1)
+                key, answer = self.waiting()
+                self.source.routes[third] = 200, version(third, "Oak", "Ash")
+                if end == "daily check":
+                    self.later(20, self.submit, None)
+                elif end.endswith("moves it"):
+                    self.later(7, self.submit, 3, third)
+                    other = self.reply.read_text()
+                    if end.startswith("an earlier"):
+                        self.later(7, self.submit, 2, NEW)
+                        answer = self.reply.read_text()
+                    self.assertEqual(self.set_once(other, 3, third)[0], key)
+                elif end == "its own check":
+                    self.source.routes[NEW] = 404, b""
+                    self.later(7, self.submit, 2, NEW)
+                elif end == "withdrawal":
+                    self.later(1, register.withdraw, key, "retired", self.records, self.data)
+                elif end == "another listing there":
+                    self.source.routes[NEW] = 200, turtle(LEAF)
+                    self.later(7, self.submit, 3, NEW)
+                    self.assertTrue(self.later(1, self.approve, 3, NEW, *CHOICE))
+                stood = self.row(key)["listed_address"]
+                found, text = self.set_once(answer)
+                self.assertEqual(found, None if words else key)
+                self.assertIn(words, text)
+                self.assertEqual(self.row(key)["listed_address"], stood if words else NEW)
+                if words == again:
+                    self.later(7, self.submit, 2, NEW)
+                    self.assertEqual(self.set_once(self.reply.read_text())[0], key)
+
+    def test_a_move_says_that_the_listing_takes_a_name(self):
+        """Nobody could read the header of the listed file. A later check read the name, and the move records it for good."""
+        self.source.routes = {OLD: (200, UNREAD), NEW: (200, version(NEW, "Oak"))}
+        self.submit(1, OLD)
+        key = self.approve(1, OLD)
+        self.source.routes[OLD] = 200, version(OLD, "Oak")
+        self.on(2, self.submit, None)
+        self.on(3, self.submit, 2, NEW)
+        words = "With it, the listing takes the ontology IRI that the file states, and keeps it from then on."
+        self.assertIn(words, self.reply.read_text())
+        self.reply.write_text("")
+        self.assertIn(words, self.told_then_done(3, 2, NEW, key))
+        self.assertEqual(self.record(key)["ontology_iri"], NAME)
 
     def test_a_listing_can_move_back(self):
         """One day the ontology IRI returns the new version, and the curator lets the listing stand there again."""

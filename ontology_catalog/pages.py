@@ -2406,7 +2406,7 @@ def _seen_before(book, match, first, issue, number):
 def version_choice(records, row, assigned, notice, *, issue=False, book=None):
     """Describe this attempt. An older pair of readings may survive a failed retry."""
     from .evidence import same_ontology
-    from .register import at_entered, entered_choice, holder
+    from .register import at_entered, entered_choice, holder, move_told
 
     if row.get("key") or not row.get("address") or not row.get("submitted") or _kept_after_fault(row):
         return ""
@@ -2468,9 +2468,11 @@ def version_choice(records, row, assigned, notice, *, issue=False, book=None):
     if match and not _withdrawn(match):
         parts.append(f"Listed reading for {_key(match)} · {version(match['listed'])}.")
     if choice == "move":
-        parts.append("The label ‘listed as entered’ moves this listing to the submitted address. "
-                     "Its key and earlier checks stay with it. The curator must act before the next check "
-                     "of the listing, or this address will need a fresh check.")
+        # The label asks for this very sentence on the issue. The page is no answer there.
+        parts.append(move_told(match, entered["latest"]))
+        if not issue:
+            parts.append("Where an answer on the issue holds these sentences, the label acts at once. Otherwise it first writes "
+                         "them there, and acts when it is set again.")
     elif (match and not _withdrawn(match) and target(match["listed_address"]) != target(row["address"])
           and first["checked_at"] < match["latest"]["checked_at"]
           and not any(target(item["listed_address"]) == target(row["address"]) for item in assigned.values())):

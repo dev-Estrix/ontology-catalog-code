@@ -424,6 +424,27 @@ def _moved(records, listings, home, row, result, decided):
     return dict(home, listed_address=row["address"], moves=[*home.get("moves", ()), move]), ""
 
 
+_FIRST = "Nothing is done yet, since no answer on this issue had said so before."
+
+
+def move_told(home, reading):
+    """Say all that a move does, in the words that have to stand on the issue before the label does it, and how long that holds.
+
+    `home` is the listing that moves, and `reading` is that of the address entered. A move enters that reading as the newest
+    one of the listing. So it ends the promise on each submission that was read before, as a daily check does.
+    """
+    last, told = home["last_successful"], ""
+    if reading["ontology_iri"] and not home["listed"]["ontology_iri"]:
+        told = " With it, the listing takes the ontology IRI that the file states, and keeps it from then on."
+    if last and not history.progress(reading)[1] and not same_ontology(last["ontology_iri"], reading["ontology_iri"]):
+        told += f" The last successful reading, of {last['checked_at']}, is from before that name, and the listing loses it."
+    return (f"The label ‘listed as entered’ moves the listing {home['key']} to the address entered. It then shows the file read there "
+            f"at {reading['checked_at']}, and keeps its key and its earlier checks.{told} This submission is then marked as a duplicate "
+            f"of submission #{home['number']}. That holds until that listing or this submission is read again, by a daily check, a move, "
+            "or a new check, or until the curator decides something else about that listing or the address entered. If that listing was "
+            "then read later than this submission, the address entered needs a new check first.")
+
+
 def _numbered(listings, n):
     return next(row for row in listings.values() if row["number"] == n)
 
@@ -454,7 +475,8 @@ def entered_choice(records, listings, row):
 def approve(n, address, records, data, answer, marker, *, decided_at=None, said="", as_entered=False):
     """A label can select a new reading. It cannot change a listing's identity.
 
-    `said` is the text of the catalog's own comments that stood on the issue when the curator decided.
+    `said` is the text of the catalog's own comments that stood on the issue when the curator decided. Without the sentence
+    of a move there, no listing moves. The label then writes that sentence, and set again it goes through.
     With `as_entered`, the listing stands at the address entered and not at the ontology IRI of the file. If the
     ontology has a listing already, that listing moves there.
     """
@@ -577,6 +599,8 @@ def approve(n, address, records, data, answer, marker, *, decided_at=None, said=
             visitor, (row, refusal) = row, _moved(records, known, home, row, result, decided_at or utc_now())
             if refusal:
                 return finish(f"{refusal} No listing changed.")
+            if (told := move_told(home, result)) not in said:
+                return finish(f"{told} {_FIRST} If it should be done, set the label again.")
             before, key, stated = _record(home), row["key"], result["ontology_iri"]
             recheck(data, row, result, visitor.get("recorded_at"))
             row["history"] = history.load_history(data / "history" / f"{key}.jsonl")

@@ -109,15 +109,23 @@ class Jobs(TestCase):
         self.prepare(n, address, **kwargs)
         return self.command(*self.accept)
 
-    def approve(self, n=1, address=ROOT, *options):
-        self.counter += 1
-        self.marker = self.folder / f"listed-{self.counter}"
-        self.body.write_text("### Address\n\n" + address)
-        result = self.command("approve", *self.common, "--number", n, "--body-file", self.body,
-                              "--comment", self.reply, "--listed", self.marker, *options)
-        key = result["listed"]
-        self.assertEqual(self.marker.exists(), bool(key))
-        return key
+    def approve(self, n=1, address=ROOT, *options, once=False):
+        """Set a label. Where the catalog only says first what the label would do, set it again, unless `once` is true."""
+        said = Path(options[options.index("--said") + 1]).read_text() if "--said" in options else ""
+        while True:
+            self.counter += 1
+            self.marker = self.folder / f"listed-{self.counter}"
+            self.body.write_text("### Address\n\n" + address)
+            result = self.command("approve", *self.common, "--number", n, "--body-file", self.body,
+                                  "--comment", self.reply, "--listed", self.marker, *options)
+            key = result["listed"]
+            self.assertEqual(self.marker.exists(), bool(key))
+            if key or once or register._FIRST not in self.reply.read_text():
+                return key
+            # The next label comes after this answer.
+            comments, once = self.folder / f"comments-{self.counter}", True
+            comments.write_text(said + "\n" + self.reply.read_text())
+            options = (*options, "--said", comments)
 
     def site(self, label):
         site = self.folder / label

@@ -78,7 +78,7 @@ class VersionPages(Forest, TestCase):
         for text in self.messages(2, "offered"):
             self.assertIn(f"Listed reading for {key}", text)
             self.assertIn("The saved readings do not confirm an earlier sighting of this version IRI", text)
-            self.assertIn("‘listed as entered’ moves this listing", text)
+            self.assertIn(f"‘listed as entered’ moves the listing {key} to the address entered.", text)
             self.assertIn(OLD, text)
             self.assertIn(NEW, text)
         previous = self.row(key)["history"]
@@ -207,12 +207,12 @@ class VersionPages(Forest, TestCase):
         key = self.listed()
         self.on(2, self.submit, None)
         stale = self.site("stale") / "submissions/2/index.html"
-        self.assertNotIn("moves this listing", stale.read_text())
+        self.assertNotIn("moves the listing", stale.read_text())
         register.withdraw(key, "retired", self.records, self.data)
         self.on(3, self.submit, 3, NEW)
         for text in self.messages(3, "withdrawn"):
             self.assertIn("withdrew the listing", text)
-            self.assertNotIn("moves this listing", text)
+            self.assertNotIn("moves the listing", text)
 
     def test_imports_are_traced_to_the_source_that_read_them(self):
         self.both()
