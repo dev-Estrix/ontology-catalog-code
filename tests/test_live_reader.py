@@ -1,9 +1,22 @@
-"""Exercise the pinned Java reader in isolation with invented documents only."""
+"""Exercise the pinned Java reader in isolation with invented documents only.
 
+Most tests here ask what the reader says of a file. One process of Java answers them all, one file after the other (see
+Kept), since a start for each would take most of the time. A test of what a process does is marked with @own_process.
+It gets a process for each reading, started as the program starts it, with the program's limits of time and memory. Such
+are the limits of size and depth, declarations that are refused, files that stop a parser, and what one reading must
+not learn from the one before.
+"""
+
+from contextlib import contextmanager, nullcontext, suppress
+from functools import wraps
 from hashlib import sha256
 from pathlib import Path
 import re
+import subprocess
+import sys
 from tempfile import TemporaryDirectory
+from threading import Timer
+from time import monotonic
 from unittest import SkipTest, TestCase
 from unittest.mock import patch
 
@@ -51,12 +64,154 @@ class Discreet(Practice):
                     hops=[dict(hop, **omitted) for hop in response["hops"]])
 
 
+class Kept:
+    """Takes the place of each start of the axiom reader, and asks one process for all of them. See Kept.java."""
+
+    def __init__(self):
+        self.start, self.process = subprocess.run, None
+
+    def __call__(self, command, *, input=None, **options):
+        if command[-1] != "ReadAxioms":
+            return self.start(command, input=input, **options)
+        if self.process is None:
+            self.process = subprocess.Popen(
+                [*command[:-1], str(Path(__file__).with_name("Kept.java").resolve())], stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, cwd=options["cwd"], env=options["env"])
+        began, size, answer = monotonic(), b"", b""
+        with self.within(options["timeout"]):
+            with suppress(BrokenPipeError):
+                self.process.stdin.write(len(input).to_bytes(4) + input)
+                self.process.stdin.flush()
+                size = self.process.stdout.read(4)
+                answer = self.process.stdout.read(int.from_bytes(size))
+            if len(size) == 4 and len(answer) == int.from_bytes(size):
+                return subprocess.CompletedProcess(command, 0, answer)
+            code = self.end()
+        if monotonic() - began >= options["timeout"]:
+            raise subprocess.TimeoutExpired(command, options["timeout"])
+        if not code:
+            raise EOFError("The reply of the shared process was cut short")
+        # As the reader itself ends where its memory is full.
+        return subprocess.CompletedProcess(command, code, answer)
+
+    @contextmanager
+    def within(self, seconds):
+        """Kill the process if this takes longer. Then no read of its output goes on, and no wait for its end."""
+        watch = Timer(seconds, self.process.kill)
+        watch.start()
+        try:
+            yield
+        finally:
+            watch.cancel()
+
+    def end(self):
+        if self.process:
+            process, self.process = self.process, None
+            with process, suppress(BrokenPipeError):
+                process.stdin.close()
+            return process.returncode
+        return 0
+
+    def finish(self, seconds=60):
+        """After the last test. A process that ends in another way than it should has not answered as it should."""
+        if self.process:
+            with self.within(seconds):
+                code = self.end()
+            if code:
+                raise ChildProcessError(f"The shared process ended with {code}")
+
+
+def own_process(test):
+    """Give each reading of this test a process of its own, as the program does."""
+    @wraps(test)
+    def alone(self):
+        with self.alone():
+            test(self)
+    return alone
+
+
+class SharedProcess(TestCase):
+    """A stand-in for Java shows what the tests below rely on. It does what the request says."""
+    SCRIPT = """import os, sys, time
+while size := int.from_bytes(sys.stdin.buffer.read(4)):
+    said = sys.stdin.buffer.read(size)
+    if said == b"slow": time.sleep(60)
+    if said == b"full": sys.exit(3)
+    sys.stdout.buffer.write(len(said).to_bytes(4) + (said[:2] if said in (b"short", b"stays") else said))
+    sys.stdout.flush()
+    if said == b"short": sys.exit()
+    if said == b"stays": os.close(1)
+    if said in (b"stays", b"later"): sys.stdin.buffer.read(), time.sleep(60)
+"""
+
+    def setUp(self):
+        self.kept = Kept()
+        self.addCleanup(self.kept.end)
+
+    def ask(self, request, timeout=30):
+        return self.kept([sys.executable, "-c", self.SCRIPT, "ReadAxioms"], input=request, cwd=None, env=None,
+                         timeout=timeout)
+
+    def test_reply_that_is_whole_is_taken_and_no_other(self):
+        for request in (b"one", b"two"):
+            self.assertEqual((self.ask(request).returncode, self.ask(request).stdout), (0, request))
+        first = self.kept.process
+        self.assertEqual(self.ask(b"full").returncode, 3)
+        # The next request gets a new process.
+        self.assertEqual(self.ask(b"one").stdout, b"one")
+        self.assertIsNot(self.kept.process, first)
+        with self.assertRaises(EOFError):
+            self.ask(b"short")
+
+    def test_reply_that_comes_too_late_is_none(self):
+        """The same holds for a process that has cut its reply short and does not end."""
+        for request in (b"slow", b"stays"):
+            self.ask(b"one")
+            process = self.kept.process
+            with self.subTest(request=request), self.assertRaises(subprocess.TimeoutExpired):
+                self.ask(request, timeout=.5)
+            self.assertIsNotNone(process.returncode)
+
+    def test_end_of_the_process_is_looked_at(self):
+        self.ask(b"one")
+        self.kept.finish()
+        self.ask(b"one")
+        self.kept.process.kill()
+        self.kept.process.wait()
+        with self.assertRaises(ChildProcessError):
+            self.kept.finish()
+        # One that does not end is stopped.
+        self.ask(b"later")
+        process = self.kept.process
+        with self.assertRaises(ChildProcessError):
+            self.kept.finish(.5)
+        self.assertIsNotNone(process.returncode)
+
+
 class LiveReader(TestCase):
     @classmethod
     def setUpClass(cls):
         if ROBOT is None:
             raise SkipTest("no Java reader at hand")
         cls.reader = cls.enterClassContext(axioms.StructuralReader(ROBOT))
+        cls.kept = Kept()
+        cls.addClassCleanup(cls.kept.finish)
+        cls.enterClassContext(patch("subprocess.run", cls.kept))
+
+    def alone(self):
+        return patch("subprocess.run", self.kept.start)
+
+    def test_process_of_its_own_says_the_same(self):
+        """The program starts one for each reading. That one process answers these tests changes nothing."""
+        for name in ("names and a title", "RDF/XML in UTF-16", "OWL/XML with statements that OWL API would misread",
+                     "OWL/XML with literals that say the same or nothing", "Turtle with what OWL API would change"):
+            transport = Discreet()
+            transport.routes = {ROOT: (200, written(name))}
+            with self.subTest(name=name), TemporaryDirectory() as temporary:
+                docs = reading.collect(ROOT, Path(temporary), transport)["documents"]
+                here = type(self).reader(Path(temporary), docs)
+                with self.alone():
+                    self.assertEqual(type(self).reader(Path(temporary), docs), here)
 
     def inspect(self, files):
         """Require exact request order and pass the same files to both readers."""
@@ -255,6 +410,7 @@ class LiveReader(TestCase):
         result = self.complete({ROOT: text.encode(), f"{LEAF}?part=1": leaf.encode()}, [(1, 0), (1, 0)], 2)
         self.assertEqual(result["imports"], [LEAF])
 
+    @own_process
     def test_crash_of_a_parser_is_a_stop_of_the_file(self):
         """OWL API answers some mistakes with an exception of its own code. They are no fault of the catalog."""
         # An annotated axiom without a target.
@@ -312,7 +468,9 @@ class LiveReader(TestCase):
                 f'<Ontology xmlns="{_OWL}" ontologyIRI="{name}">' + "".join(
                     f'<Declaration><Class IRI="{ROOT}#{sign}"/></Declaration>' for sign in letters) + "</Ontology>",
             ):
-                with self.subTest(encoding=encoding, body=body[:6]):
+                # Beside UTF-16 this is the only one with two bytes for a sign.
+                own = self.alone() if encoding == "GB2312" else nullcontext()
+                with self.subTest(encoding=encoding, body=body[:6]), own:
                     raw = f'<?xml version="1.0" encoding="{encoding}"?>{body}'.encode(encoding)
                     result = self.complete({ROOT: raw}, [(len(letters), 0)], len(letters))
                     self.assertEqual((result["ontology_iri"], result["documents"][0]["encoding"]), (name, encoding))
@@ -334,6 +492,7 @@ class LiveReader(TestCase):
                                [(4, 1), (2, 0)], 6)
         self.assert_imported_types(result["owl"]["documents"][0])
 
+    @own_process
     def test_shared_import_before_and_after_its_user(self):
         a, b = ORIGIN + "/a", ORIGIN + "/b"
         for source, user in ((a, b), (b, a)):
@@ -811,6 +970,7 @@ class LiveReader(TestCase):
         row = self.inspect({ROOT: body})["owl"]["documents"][0]
         self.assertEqual((row["axioms"], row["unparsed"]), (1, 2))
 
+    @own_process
     def test_names_rest_on_the_address_that_answered(self):
         """That is the base of a file without one of its own, and of a base that is relative itself."""
         far = f"{ORIGIN}/far/leaf"
@@ -866,6 +1026,7 @@ class LiveReader(TestCase):
         self.assertEqual((row["axioms"], row["unparsed"], row["unparsed_examples"]),
                          (1, 1, ['<Ontology ontologyIRI="…" versionIri="…">']))
 
+    @own_process
     def test_length_of_one_name_costs_no_other_statement(self):
         sound, slashes = '<Declaration><Class IRI="#Tree"/></Declaration>', "/" * 4_000_000
         for statement, shown in (
@@ -1123,6 +1284,7 @@ rdf:about="{ROOT}">{"".join(f"<e:girth {text}e:girth>" for text in typed)}</owl:
                 row = self.inspect({ROOT: body})["owl"]["documents"][0]
                 self.assertEqual((row["axioms"], row["unparsed_examples"]), (1, [example]))
 
+    @own_process
     def test_length_of_a_base_is_measured_alike_by_both_readers(self):
         """In whole signs. Java counts each of these letters twice."""
         for length, known in ((3900, True), (7900, True), (8100, False)):
@@ -1135,6 +1297,7 @@ rdf:about="{ROOT}">{"".join(f"<e:girth {text}e:girth>" for text in typed)}</owl:
             if known:
                 self.assertEqual(self.inspect({ROOT: name})["ontology_iri"], ROOT)
 
+    @own_process
     def test_what_was_left_out_stays_told_if_the_xml_goes_beyond_a_limit(self):
         """A count of 0 would say that every statement was read."""
         many = " ".join(f'q{i}="y"' for i in range(10001))
@@ -1146,6 +1309,7 @@ rdf:about="{ROOT}">{"".join(f"<e:girth {text}e:girth>" for text in typed)}</owl:
             # That one speaks of statements that were read.
             self.assertNotIn("name_uses_resolved_otherwise", row)
 
+    @own_process
     def test_report_says_what_the_count_of_unread_statements_covers(self):
         """A check that stops inside the file counts nothing behind that place, whatever stopped it."""
         tree, odd = '<Declaration><Class IRI="#Tree"/></Declaration>', "<SubclassOf/>"
@@ -1176,6 +1340,7 @@ rdf:about="{ROOT}">{"".join(f"<e:girth {text}e:girth>" for text in typed)}</owl:
                 self.assertEqual(tuple(row.get(key) for key in keys), said or (None, None, None))
                 self.assertEqual(keys[1] in row, said is not None)
 
+    @own_process
     def test_count_covers_the_file_where_only_owl_api_stops(self):
         """Newer versions of Java stop at such a depth themselves. Then the count covers a part of the file."""
         deep = "<ObjectComplementOf>" * 30000 + '<Class IRI="#Tree"/>' + "</ObjectComplementOf>" * 30000
@@ -1329,6 +1494,7 @@ rdf:about="{ROOT}">{"".join(f"<e:girth {text}e:girth>" for text in typed)}</owl:
         result = self.complete({ROOT: file}, [(1, 0)], 1)
         self.assertEqual(result["owl"]["documents"][0]["undeclared_annotations"], 1)
 
+    @own_process
     def test_java_independently_refuses_external_declarations(self):
         # Collection would stop this XML at the first reader. Give the Java
         # guard its own direct check with an unused, non-retrievable identifier.
@@ -1349,6 +1515,7 @@ rdf:about="{ROOT}">{"".join(f"<e:girth {text}e:girth>" for text in typed)}</owl:
         self.assertFalse(report["with_imports"])
         self.assertIsNone(report["documents"][0]["axioms"])
 
+    @own_process
     def test_xml_guard_identifies_the_file_after_an_earlier_parse_failure(self):
         # The malformed first file fails the SAX parse. The second trips the guard.
         # A third file remains unread, so neither the first nor last missing count locates the stop.
