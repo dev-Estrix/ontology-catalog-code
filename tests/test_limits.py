@@ -1,5 +1,6 @@
 """Boundary cases for the header process, submitted addresses and saved readings."""
 
+from itertools import product
 from pathlib import Path
 import os
 from tempfile import TemporaryDirectory
@@ -152,13 +153,39 @@ class Limits(TestCase):
             '<Ontology xmlns="{0}" ontologyIRI="{2}"><Annotation><AnnotationProperty IRI="{3}"/>'
             '<Literal>Tree</Literal></Annotation></Ontology>',
         ):
-            for prefix in ("", ORIGIN):
-                with self.subTest(template=template[:20], prefix=prefix):
-                    path = prefix + USERS + "sample/tree.owl"
+            # XML lets a name begin with blanks, and a reader may leave them out.
+            for prefix, lead in product(("", ORIGIN), ("", " ", "&#10;\t")[:1 if template.startswith("@") else 3]):
+                with self.subTest(template=template[:20], prefix=prefix, lead=lead):
+                    path = lead + prefix + USERS + "sample/tree.owl"
                     body = template.format(OWL, RDF, ROOT, path).encode()
                     row = header.read_header(first_reader._Source(body), ROOT)
                     self.assertIs(row.get("local_names", False), not prefix)
                     self.assertNotIn("sample", catalog.encode(row))
+        # A blank further in does not hide the base of an OWL/XML file either.
+        for base in (USERS + "sample/My trees.owl", " " + USERS + "sample/a", USERS + "sample/a#b c",
+                     USERS.replace("s", "s&#10;", 1) + "sample/a"):
+            with self.subTest(base=base):
+                body = f'<Ontology xmlns="{OWL}" xml:base="{base}" ontologyIRI="{ROOT}"/>'.encode()
+                self.assertTrue(header.read_header(first_reader._Source(body), ROOT)["local_names"])
+
+    def test_blank_inside_a_path_does_not_hide_it(self):
+        """RDFLib drops a line end from a name, and the blanks before it."""
+        for lead, path in product(("", " ", "&#9;"), (USERS, USERS.replace("s", "s&#10;", 1))):
+            for body in (f'<o:Ontology r:about="{lead}{path}sample/a"/>',
+                         f'<o:Ontology r:about="{ROOT}"><o:versionIRI r:resource="{lead}{path}sample/a"/></o:Ontology>',
+                         f'<o:Ontology r:about="{ROOT}"><o:imports r:resource="{lead}{path}sample/a"/></o:Ontology>',
+                         f'<o:Ontology xml:base="{lead}{path}sample/a" r:about=""/>'):
+                with self.subTest(lead=lead, path=path, body=body):
+                    raw = f'<r:RDF xmlns:r="{RDF}" xmlns:o="{OWL}">{body}</r:RDF>'.encode()
+                    with self.assertRaises(header.HeaderError) as caught:
+                        header.read_header(first_reader._Source(raw), ROOT)
+                    self.assertEqual(caught.exception.code, "local-reference")
+
+    def test_long_way_up_takes_no_long_time(self):
+        """Each step was once a copy of all the rest. The reader of a header has thirty seconds."""
+        self.source.routes[ROOT] = 200, (f'<Ontology xmlns="{OWL}" xml:base="urn:example:a" ontologyIRI="{ROOT}">'
+                                         f'<Prefix name="x" IRI="{"../" * 1_500_000}"/></Ontology>').encode()
+        self.assertIsNone(reading.inspect(ROOT, self.source)["stop"])
 
     def test_declared_base_that_is_a_local_path_excuses_no_name(self):
         """The names would look like web addresses, with the folder of a person's computer inside."""

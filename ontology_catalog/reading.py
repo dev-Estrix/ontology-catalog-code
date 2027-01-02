@@ -91,7 +91,7 @@ class Budget:
 
 # Each reader of the catalog has a version, and every reading names it. A change that makes a reader say something else
 # of the same bytes gives it the next number. tests/test_reader_versions.py pins what each version says of a few files.
-HEADER_READER = 2
+HEADER_READER = 3
 # The encodings besides UTF-8 that Python and Java decode alike, in every byte and every pair of bytes.
 ENCODINGS = ("UTF-16LE", "UTF-16BE", *(f"ISO-8859-{n}" for n in (*range(1, 10), 11, 13, 15, 16)),
              *(f"windows-{n}" for n in range(1250, 1259)), "KOI8-R", "KOI8-U", "GB2312",

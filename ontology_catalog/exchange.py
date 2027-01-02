@@ -388,6 +388,17 @@ def about():
             "none: not-first, no-version, or other-form.",
             "If html_tags is present beside a stop, the first tag in the text is one of HTML. The address may return a "
             "web page. The catalog says web-page only where that is certain.",
+            "For a file in OWL/XML, unparsed in owl.documents counts the statements that were left unread. It is null "
+            "if the reader stopped at the file and had left none unread, and in readings by earlier versions of the "
+            "reader. Beside a number, unparsed_covers_file is true if the check of the statements reached the end of "
+            "the file. If it is false, the check stopped before, and the count holds nothing of what follows that "
+            "place. unparsed_includes_opening_tag is true if the opening tag of the file is one of those counted, "
+            "since an attribute of it is not as OWL/XML has it. A reading that lacks these two did not record them.",
+            "If names_resolved_otherwise is present on a file in OWL/XML in owl.documents, it counts how often, in "
+            "what was read, OWL API by itself would have taken a name for another one. The catalog completes "
+            "a relative name by XML Base and RFC 3986. OWL API puts it behind its base as text, and where it meets the "
+            "same letters again, it takes the same name. It takes the ontology IRI and the version IRI as they are "
+            "written.",
             "In a history event, imports lists the recorded imports. An empty list means that no import request was "
             "recorded. After a catalog error, requests may have been made without a record.",
             "An event may give imports_as_in in place of imports. It is the ordinal of an earlier event in the same "

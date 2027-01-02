@@ -16,6 +16,7 @@ from ontology_catalog.evidence import digest, load
 from tests import test_jobs
 from tests.practice import LEAF, ORIGIN, ROOT, turtle
 
+_XSD, _SYNTAX = "http://www.w3.org/2001/XMLSchema#", "http://www.w3.org/1999/02/22-rdf-syntax-ns#"
 _TURTLE = f"""@prefix owl: <http://www.w3.org/2002/07/owl#> . @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
 @prefix dcterms: <http://purl.org/dc/terms/> . @prefix skos: <http://www.w3.org/2004/02/skos/core#> . @prefix : <{ROOT}#> .
 """
@@ -81,6 +82,57 @@ FILES |= {
     "a heading of HTML": "<h1>Not found</h1>",
 }
 
+# What a reader says of these has changed since version 2, or may not change again.
+FILES |= {
+    "OWL/XML with an import of another form": _XML + f'<Import source="x">{LEAF}</Import></Ontology>',
+    "OWL/XML with a title under a prefix of its own": _XML + """<Prefix name="d" IRI="http://purl.org/dc/terms/"/>
+<Annotation><AnnotationProperty abbreviatedIRI="d:title"/><Literal>Trees</Literal></Annotation></Ontology>""",
+    "OWL/XML with statements that OWL API would misread": _XML + """
+<DisjointClasses><Class IRI="#Tree"/></DisjointClasses>
+<x:Declaration xmlns:x="urn:x"><Class IRI="#Root"/></x:Declaration>
+<DataPropertyAssertion><DataProperty IRI="#age"/><NamedIndividual IRI="#a"/>
+<Literal IRI="urn:year">7</Literal></DataPropertyAssertion>
+<Declaration><Class IRI="#a b"/></Declaration>
+<Declaration xml:base="urn:x"><Class IRI="#Tree"/></Declaration></Ontology>""",
+    "OWL/XML with statements that OWL API would refuse": _XML + """
+<Declaration><Class xml:id="a" IRI=" #Leaf "/></Declaration>
+<Declaration><Class abbreviatedIRI="rdfs:Root"/></Declaration>
+<SubClassOf><Class IRI="#Oak"/><ObjectMinCardinality cardinality=" 1 "><ObjectProperty IRI="#has"/>
+</ObjectMinCardinality></SubClassOf></Ontology>""",
+    "OWL/XML with bare names under a base that ends in '#'": _XML.replace(f'base="{ROOT}"', f'base="{ROOT}#"').replace(
+        "#Tree", "Tree") + "</Ontology>",
+    "OWL/XML with a base further in": _XML + f"""<Import xml:base="{ORIGIN}/far/">../leaf</Import>
+        <SubClassOf xml:base=" {LEAF} "><Class IRI="#Tree"/><Class IRI=" x/../#Plant "/></SubClassOf></Ontology>""",
+    "OWL/XML with its version first": _XML.replace(f'ontologyIRI="{ROOT}"',
+                                                   f'versionIRI=" {ROOT}/1" ontologyIRI="{ROOT} "') + "</Ontology>",
+    "OWL/XML with an instruction that Java would follow": _XML + """<AnnotationAssertion>
+        <AnnotationProperty IRI="#note"/>
+        <IRI>#Tree</IRI><Literal><?javax.xml.transform.disable-output-escaping?>&lt;/Literal&gt; &amp; so on</Literal>
+        </AnnotationAssertion></Ontology>""",
+    "OWL/XML with literals that say the same or nothing": _XML.replace("<Ontology", '<Ontology xml:lang="de"') + f"""
+        <Annotation><AnnotationProperty IRI="#age"/><Literal datatypeIRI="{_XSD}double">2.5</Literal></Annotation>
+        <Annotation><AnnotationProperty IRI="#age"/><Literal datatypeIRI="{_XSD}double">2,5</Literal></Annotation>
+        <AnnotationAssertion><AnnotationProperty IRI="#note"/><IRI>#Tree</IRI><Literal>Gift</Literal>
+        </AnnotationAssertion><AnnotationAssertion><AnnotationProperty IRI="#note"/><IRI>#Tree</IRI>
+        <Literal datatypeIRI="{_SYNTAX}PlainLiteral">Gift@de</Literal></AnnotationAssertion></Ontology>""",
+    "RDF/XML with a number that is none": f"""<r:RDF xmlns:r="{_SYNTAX}" xmlns:e="{ROOT}#"
+xmlns:o="http://www.w3.org/2002/07/owl#"><o:Ontology r:about="{ROOT}"><e:age r:datatype="{_XSD}double">2.5</e:age>
+<e:age r:datatype="{_XSD}double">2,5</e:age></o:Ontology><o:AnnotationProperty r:about="{ROOT}#age"/></r:RDF>""",
+    "Turtle with what OWL API would change": f"""@prefix o: <http://www.w3.org/2002/07/owl#> . <{ROOT}> a o:Ontology .
+<#h> a o:DatatypeProperty . o:Thing o:disjointWith o:Thing . <#a> a o:NamedIndividual ; <#h> "0"^^<{_XSD}double>,
+"-0"^^<{_XSD}double>, "NaN"^^<{_XSD}double>, "yes"^^<{_XSD}boolean>, "false"^^<{_XSD}boolean> .""",
+    "Turtle with a number that is none": f"""@prefix o: <http://www.w3.org/2002/07/owl#> . <{ROOT}> a o:Ontology ;
+<{ROOT}#age> "2.5"^^<{_XSD}double>, "2,5"^^<{_XSD}double> . <{ROOT}#age> a o:AnnotationProperty .""",
+    "OWL/XML with a title under a prefix that nobody declares": _XML + """
+<Annotation><AnnotationProperty abbreviatedIRI="rdfs:label"/><Literal>Trees</Literal></Annotation></Ontology>""",
+    "RDF/XML with a name that has a scheme and no host": _RDF.replace('rdf:about=""', 'rdf:about="http:/grove"'),
+    "RDF/XML with a number for a title": _RDF.replace("<rdfs:label>", f'<rdfs:label rdf:datatype="{_XSD}int">007'),
+    "Turtle with a title that holds its language": _TURTLE + f"""<> a owl:Ontology ;
+rdfs:label "Trees@en"^^<{_SYNTAX}PlainLiteral> . <#a tree> a owl:Class .""",
+    "a broken page behind a style sheet":
+        '<?xml-stylesheet href="a.css"?><html xmlns="http://www.w3.org/1999/xhtml"><p>Not<br>found</p></html>',
+}
+
 
 def written(name):
     """The bytes of a file. Where its encoding is not the point, they are in UTF-8."""
@@ -128,6 +180,27 @@ HEADER_READER[2] = HEADER_READER[1] | {
     "OWL/XML in macintosh": "9237a856fe7d9df2",
     "Turtle with a zero in its first comment": "e2ce47f69872e43f",
 }
+# Version 3 takes only XML's own blanks for blanks, and does not refuse an OWL/XML file for a mistake in a statement. In
+# every syntax it completes a relative name by RFC 3986 alone, and shows a title as the file writes it.
+HEADER_READER[3] = HEADER_READER[2] | {
+    "OWL/XML with an import of another form": "28129b25f4747d73",
+    "OWL/XML with a title under a prefix of its own": "f4d594ea31180de8",
+    "OWL/XML with statements that OWL API would misread": "28129b25f4747d73",
+    "OWL/XML with statements that OWL API would refuse": "28129b25f4747d73",
+    "OWL/XML with bare names under a base that ends in '#'": "28129b25f4747d73",
+    "OWL/XML with a base further in": "36587b3903dabb25",
+    "OWL/XML with its version first": "f57d8f9a50dc2e06",
+    "OWL/XML with an instruction that Java would follow": "28129b25f4747d73",
+    "OWL/XML with literals that say the same or nothing": "28129b25f4747d73",
+    "RDF/XML with a number that is none": "909d5f69e05687ef",
+    "Turtle with what OWL API would change": "e2ce47f69872e43f",
+    "Turtle with a number that is none": "e2ce47f69872e43f",
+    "a broken page behind a style sheet": "e87be69891e0318b",
+    "OWL/XML with a title under a prefix that nobody declares": "28129b25f4747d73",
+    "RDF/XML with a name that has a scheme and no host": "76b30f54c7569dfd",
+    "RDF/XML with a number for a title": "8ba54ef385d0d7ee",
+    "Turtle with a title that holds its language": "6c71fc4a3d77cab5",
+}
 # The live reader's tests hold these, for the files whose header could be read.
 AXIOM_READER = {
     1: {"names and a title": "e2458f9a63929638", "two headers": "20ab7038a06cbe4d", "no header": "880437eb4947ae6f",
@@ -143,6 +216,32 @@ AXIOM_READER[2] = AXIOM_READER[1] | {
     "RDF/XML that quotes a tag in its first line": "a1daf0da4187e05f",
     "OWL/XML with a long declaration": "3b702dbb09f76796",
     "Turtle with a zero in its first comment": "6fbc299678c02640",
+}
+# Version 3 holds each statement of OWL/XML against the standard, and counts those that it leaves unread. It completes a
+# relative name by RFC 3986 and XML Base, and counts those that OWL API would read otherwise. It says what the count
+# covers. In every syntax it keeps a literal by its text and its datatype, and a class that is disjoint with itself.
+AXIOM_READER[3] = AXIOM_READER[2] | {
+    "OWL/XML": "f4881e1d23f2dcb5",
+    "OWL/XML with a misspelt element": "73f788a8559c27d4",
+    "OWL/XML in ISO-8859-1": "f4881e1d23f2dcb5",
+    "OWL/XML in UTF-16": "f4881e1d23f2dcb5",
+    "OWL/XML that says utf8": "f4881e1d23f2dcb5",
+    "OWL/XML with a long declaration": "f4881e1d23f2dcb5",
+    "OWL/XML with an import of another form": "b97743711b1f7924",
+    "OWL/XML with a title under a prefix of its own": "2596888160d4753a",
+    "OWL/XML with statements that OWL API would misread": "3a8bd8f05ec6d81e",
+    "OWL/XML with statements that OWL API would refuse": "45a004c7ca6ee9a9",
+    "OWL/XML with bare names under a base that ends in '#'": "09185ea566845729",
+    "OWL/XML with a base further in": "0acc10423b8feac9",
+    "OWL/XML with its version first": "c06ab7f8f0bcc276",
+    "OWL/XML with an instruction that Java would follow": "461ea335e33b5e43",
+    "OWL/XML with literals that say the same or nothing": "71847d03497cdbfa",
+    "RDF/XML with a number that is none": "6fbc299678c02640",
+    "Turtle with what OWL API would change": "6ccf857f00054752",
+    "Turtle with a number that is none": "6fbc299678c02640",
+    "OWL/XML with a title under a prefix that nobody declares": "92e7b7877b562108",
+    "RDF/XML with a number for a title": "a1daf0da4187e05f",
+    "Turtle with a title that holds its language": "6fbc299678c02640",
 }
 
 

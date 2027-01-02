@@ -20,7 +20,7 @@ MAX_RESULT = 1024 * 1024
 MAX_PLAN = 64 * MAX_RESULT
 # 'reader_version' counts what ReadAxioms.java says of a file, as reading.HEADER_READER does for the header reader.
 READER = {
-    "name": "OWL API", "reader_version": 2, "distribution": "ROBOT", "release": "1.9.10",
+    "name": "OWL API", "reader_version": 3, "distribution": "ROBOT", "release": "1.9.10",
     "sha256": READER_SHA256, "network": "disabled", "imports": "supplied files only",
     "base": "final response address", "timeout_seconds": 90,
 }
@@ -121,9 +121,21 @@ def _compare(report, docs):
     reason = report["code"]
     require(reason in {None, "axiom-parse", "axiom-unparsed", "axiom-guessed", "axiom-scope", "axiom-cycle", "axiom-depth", *XML_STOPS})
     for i, (row, original) in enumerate(zip(report["documents"], docs, strict=True)):
-        require(set(row) == {"ontology_iri", "version_iri", "imports", "axioms", "unparsed", "guessed",
-                             "logical_axioms", "guessed_annotations", "unparsed_examples", "guessed_examples",
-                             "file_names", "undeclared_annotations", "undeclared_examples"})
+        # Only the names of an OWL/XML file are told apart, and only where there are any.
+        otherwise = row.get("names_resolved_otherwise", 1)
+        require(count(otherwise) and otherwise and ("names_resolved_otherwise" not in row
+                                                    or original["syntax"] == "OWL/XML"))
+        told = [row[key] for key in ("unparsed_covers_file", "unparsed_includes_opening_tag") if key in row]
+        if told:
+            # Both stand beside the count of an OWL/XML file. The readings of earlier versions lack them.
+            covers, tag = told
+            require(original["syntax"] == "OWL/XML" and count(row["unparsed"]) and type(covers) is type(tag) is bool)
+            require(row["axioms"] is None or covers)
+            require(tag <= row["unparsed"] and not (covers and i == xml_stop))
+        require(set(row) - {"names_resolved_otherwise", "unparsed_covers_file", "unparsed_includes_opening_tag"} == {
+            "ontology_iri", "version_iri", "imports", "axioms", "unparsed", "guessed", "logical_axioms",
+            "guessed_annotations", "unparsed_examples", "guessed_examples", "file_names", "undeclared_annotations",
+            "undeclared_examples"})
         require(isinstance(row["imports"], list))
         for iri in row["imports"]:
             _name(iri)
@@ -138,7 +150,10 @@ def _compare(report, docs):
             require(type(examples) is list and len(examples) <= min(row[field] or 0, 20))
             for example in examples:
                 require(type(example) is str and 0 < len(example) <= 512 and "file:" not in example.lower())
-        require(len({row[f] is None for f in ("unparsed", "guessed", "guessed_annotations")}) == 1)
+        # OWL/XML leaves no type to guess. Earlier readings did not count its unread statements.
+        require((row["guessed"] is None) == (row["guessed_annotations"] is None))
+        require(row["guessed"] is None or row["unparsed"] is not None)
+        require(original["syntax"] == "OWL/XML" or (row["unparsed"] is None) == (row["guessed"] is None))
         require((row["guessed_annotations"] or 0) <= (row["guessed"] or 0))
         if xml_stop is not None and i >= xml_stop:
             require(row["axioms"] is None)

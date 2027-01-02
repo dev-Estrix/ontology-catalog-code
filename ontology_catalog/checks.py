@@ -49,6 +49,15 @@ def _name(value):
     _check("?" not in value.partition("#")[0])
 
 
+def is_name(value):
+    """Whether a record can hold this as a name that a file states."""
+    try:
+        _name(value)
+    except ValueError:
+        return False
+    return True
+
+
 def _address(value, limit=2000):
     parts = _iri(value, limit)
     _check(parts.scheme in ("http", "https") and "#" not in value and "?" not in value)

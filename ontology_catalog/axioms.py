@@ -10,6 +10,7 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 
+from .checks import is_name
 from .evidence import MAX_RESULT, READER, READER_SHA256, decode, load, packed, require
 from .fetch import shown
 
@@ -128,9 +129,12 @@ class StructuralReader:
         # This fails for half of a sign, which no record can hold.
         packed(report)
         for row in report["documents"]:
-            # It reports the imports of every header in a file. Two of them can differ in their queries alone.
-            row["imports"] = sorted({shown(name) for name in row["imports"]})
+            # OWL API can make of an ill-formed reference a name that no record can hold, where the header reader makes
+            # another one of it. It is left out here, and is no fault of the catalog. The two readers then disagree. Or
+            # their rows are equal without it, and the reading says 'axiom-scope'.
+            # The imports are those of every header in a file. Two of them can differ in their queries alone.
+            row["imports"] = sorted({shown(name) for name in row["imports"] if is_name(shown(name))})
             for name in ("ontology_iri", "version_iri"):
-                if row[name]:
-                    require(row[name] == shown(row[name]))
+                if row[name] is not None and not is_name(row[name]):
+                    row[name] = None
         return report

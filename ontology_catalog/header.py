@@ -5,10 +5,11 @@ from encodings.aliases import aliases
 import json
 import re
 from pathlib import Path
-from urllib.parse import urldefrag, urljoin, urlsplit
+from urllib.parse import urlsplit
 from xml.parsers import expat
 from xml.sax import SAXException
 
+import rdflib
 from rdflib import Graph, Literal, OWL, RDF, RDFS, URIRef
 from rdflib.exceptions import ParserError
 from rdflib.namespace import DC, DCTERMS
@@ -17,7 +18,7 @@ from rdflib.plugins.parsers.notation3 import RDFSink, SinkParser
 from rdflib.plugins.parsers.rdfxml import BASE, RDFXMLHandler, create_parser
 
 from .disclosure import plain, private_iri
-from .fetch import _resolve as resolve_web, shown
+from .fetch import shown
 from .reading import ENCODINGS
 
 
@@ -33,11 +34,30 @@ class HeaderError(Exception):
 
 _SCHEME = re.compile(r"^[a-zA-Z][a-zA-Z0-9+.-]*:")
 _BAD = re.compile(r'[\s\x00-\x1f\x7f-\x9f\ud800-\udfff<>"{}|^\x60\\]|%(?![0-9a-fA-F]{2})')
-_HIERARCHICAL = re.compile(r"[a-zA-Z][a-zA-Z0-9+.-]*://")
-_BASE = "http://www.w3.org/XML/1998/namespace base"
+# A language, or nothing, as xml:lang states it.
+_LANGUAGE = "(?:[a-zA-Z]{1,8}(?:-[a-zA-Z0-9]{1,8})*)?"
+_XML, _XSI = "http://www.w3.org/XML/1998/namespace ", "http://www.w3.org/2001/XMLSchema-instance "
+_BASE, _LANG, _TYPE = _XML + "base", _XML + "lang", _XSI + "type"
+_BLANKS = " \t\r\n"
+# What XML and XML Schema let stand on every element.
+_ANYWHERE = {*(_XML + name for name in ("base", "lang", "space", "id")),
+             *(_XSI + name for name in ("type", "schemaLocation", "noNamespaceSchemaLocation"))}
 _OWL = str(OWL) + " "
+# What may follow what in an annotation: others of its own, then its property, and then its value.
+_PARTS = {("", "Annotation"), ("Annotation", "Annotation"), ("", "AnnotationProperty"),
+          ("Annotation", "AnnotationProperty"), ("AnnotationProperty", "Literal")}
 _XHTML = "http://www.w3.org/1999/xhtml "
 _TITLES = (DCTERMS.title, DC.title, RDFS.label)
+# A title stays as the file writes it. RDFLib would make '7' of '007' where that is typed as a number. Of a bare 007 in
+# Turtle it still makes one, since it reads that as a number before there is a literal.
+rdflib.NORMALIZE_LITERALS = False
+# The short names of OWL/XML by its schema, which builds them from the signs of a name in XML (PN_PREFIX, PN_LOCAL).
+_FIRST = ("A-Za-z\u00c0-\u00d6\u00d8-\u00f6\u00f8-\u02ff\u0370-\u037d\u037f-\u1fff\u200c\u200d\u2070-\u218f"
+          "\u2c00-\u2fef\u3001-\ud7ff\uf900-\ufdcf\ufdf0-\ufffd\U00010000-\U000effff")
+_OTHER = _FIRST + "_0-9\u00b7\u0300-\u036f\u203f\u2040-"
+_REST = f"(?:[.{_OTHER}]*[{_OTHER}])?"
+_PREFIX = re.compile(f"((?:[{_FIRST}]{_REST})?):?")
+_SHORT = re.compile(f"((?:[{_FIRST}]{_REST})?):((?:[_0-9{_FIRST}]{_REST})?)")
 # A reference that is a path on one computer. Joined to a web address, it looks like a public name.
 _DRIVE = re.compile(r"(?i)^/*file:|(?:^|/)(?:file|[a-z]):/")
 # One that starts at the root or steps out of the file's own folder can lead to the folder of the computer's people.
@@ -63,21 +83,43 @@ def _iri(value: str) -> str:
     return str(value)
 
 
-def _resolve(base: str, value: str) -> str:
-    if _SCHEME.match(value):
+def _without_dots(path):
+    """Take the parts '.' and '..' out of a path (RFC 3986, section 5.2.4)."""
+    at = 0
+    while path.startswith(("./", "../"), at):
+        at = path.index("/", at) + 1
+    first, *parts = path[at:].split("/")
+    kept = [] if first in (".", "..") else [first]
+    for n, part in enumerate(parts, 1):
+        if part == "..":
+            del kept[-1:]
+        if part not in (".", ".."):
+            kept.append("/" + part)
+        elif n == len(parts):
+            kept.append("/")
+    return "".join(kept)
+
+
+def _complete(base, value):
+    """The full form of a name by RFC 3986 (section 5.2), in every syntax. One with a scheme stays as it is.
+
+    So does one that has no full form: its base has no scheme, or it begins with a part like ':a', which is neither a
+    scheme nor the first part of a path (section 4.2). Whether the result is a sound name is asked where it is used.
+    Python's urljoin takes 'http:a' for a relative name, and it loses an empty query. RDFLib still puts each xml:base,
+    and each base and prefix of Turtle, through such a function for itself, and can stop at the whole file there.
+    """
+    of = not re.match(r"[^/?#]*:", value) and re.fullmatch(
+        r"([a-zA-Z][a-zA-Z0-9+.-]*:)(//[^/?#]*)?([^?#]*)(\?[^#]*)?(?:#.*)?", base, re.S)
+    if not of:
         return value
-    if _BAD.search(value):
-        raise HeaderError("invalid-iri")
-    # A base's fragment is never inherited, even for an empty reference.
-    if _HIERARCHICAL.match(base):
-        return resolve_web(base.partition("#")[0], value)
-    if value.startswith("#"):
-        # Python's urljoin leaves the base out if its scheme is one such as 'urn:'.
-        return base.partition("#")[0] + value
-    result = urljoin(base.partition("#")[0], value)
-    if value.endswith("#") and not result.endswith("#"):
-        result += "#"
-    return result
+    scheme, host, path, query = of.groups(default="")
+    own = re.fullmatch(r"(//[^/?#]*)?([^?#]*)(\?[^#]*)?(#.*)?", value, re.S).groups(default="")
+    if own[0]:
+        host, path, query = own[0], _without_dots(own[1]), own[2]
+    elif own[1]:
+        folder = "/" if host and not path else path[:path.rfind("/") + 1]
+        path, query = _without_dots(own[1] if own[1].startswith("/") else folder + own[1]), own[2]
+    return scheme + host + path + (own[2] or query) + own[3]
 
 
 class _Local(set):
@@ -89,6 +131,8 @@ class _Local(set):
 
     def _path(self, value):
         """Recognize such a path. A web site that has the same folder itself may name it."""
+        # Blanks and line ends do not hide one. The axiom reader leaves some of them out.
+        value = re.sub(r"[\x00-\x20]+", "", value)
         path = plain(re.split("[?#]", value, maxsplit=1)[0]).lower()
         if _DRIVE.search(path):
             return True
@@ -112,50 +156,56 @@ class _Local(set):
         return _iri(name)
 
 
+_TOKEN = re.compile("<([^>]*)>")
+
+
 class _TurtleReader(SinkParser):
-    """Let the Turtle grammar identify IRI tokens, then resolve relative ones."""
+    """Let the Turtle grammar find the names. What one in angle brackets says is the catalog's own rule."""
 
     def uri_ref2(self, source, pos, result):
-        start = self.skipSpace(source, pos)
+        start, local = self.skipSpace(source, pos), self._store.graph.local
+        if start >= 0 and (token := _TOKEN.match(source, start)):
+            value = re.sub(r"\\(?:u[0-9a-fA-F]{4}|U[0-9a-fA-F]{8})", lambda m: chr(int(m.group()[2:], 16)), token[1])
+            result.append(local.note(value, self._baseURI, URIRef(_complete(self._baseURI, value))))
+            return token.end()
         end = super().uri_ref2(source, pos, result)
-        local = self._store.graph.local
-        if start >= 0 and end > start and source[start] == "<":
-            # RDFLib can append a second fragment to a base ending in '#'.
-            # Resolve at the token boundary, never by rewriting the document.
-            value = source[start + 1:end - 1]
-            if "\\" in value:
-                value = re.sub(
-                    r"\\(?:u[0-9a-fA-F]{4}|U[0-9a-fA-F]{8})",
-                    lambda m: chr(int(m.group()[2:], 16)), value,
-                )
-            if not _SCHEME.match(value):
-                result[-1] = local.note(value, self._baseURI, URIRef(_resolve(self._baseURI, value)))
-        elif local and end > start >= 0 and str(self._bindings.get(source[start:end].partition(":")[0])) in local:
+        if local and end > start >= 0 and str(self._bindings.get(source[start:end].partition(":")[0])) in local:
             # A short name takes its beginning from such a path.
             local.add(str(result[-1]))
         return end
 
 
 class _XmlReader(RDFXMLHandler):
+    """RDFLib's handler. It asks for the full form of a name here alone, so its own count of the bases is not used."""
+
+    def __init__(self, store):
+        super().__init__(store)
+        self.bases = [store.local.site]
+
     def startElementNS(self, name, qname, attrs):
-        if attrs.get(BASE) is not None:
-            # RDFLib counts the element before this one as the current one until the next line.
-            outer = self.current.base if self.current and self.current.base else self.store.local.site
-            base = urldefrag(attrs.get(BASE))[0]
-            self.store.local.note(base, outer, urljoin(outer, base))
+        outer, stated = self.bases[-1], attrs.get(BASE)
+        self.bases.append(outer if stated is None else
+                          self.store.local.note(stated, outer, _complete(outer, stated)))
         super().startElementNS(name, qname, attrs)
 
+    def endElementNS(self, name, qname):
+        super().endElementNS(name, qname)
+        self.bases.pop()
+
     def absolutize(self, uri):
-        base, name = self.current.base, super().absolutize(uri)
-        if uri.startswith("#") and not _HIERARCHICAL.match(base):
-            name = URIRef(_resolve(base, uri))
-        return self.store.local.note(uri, base, name)
+        return self.store.local.note(uri, self.bases[-1], URIRef(_complete(self.bases[-1], uri)))
+
+
+def _said(text, datatype):
+    """The text of a literal without its language. By rdf:PlainLiteral (section 3) 'tree@en' is 'tree' in English."""
+    found = str(datatype) == str(RDF) + "PlainLiteral" and re.fullmatch(f"(.*)@{_LANGUAGE}", text, re.S)
+    return found[1] if found else text
 
 
 def _result(syntax, ontology=None, version=None, imports=(), others=(), titles=(), *, local=False):
     # Literal order is immaterial in an RDF graph. Break a same-property tie
     # by text so a change in serialization cannot silently rename a listing.
-    choices = [(str(prop), str(value)) for prop, value in titles if str(value).strip()]
+    choices = [(str(prop), value) for prop, value in titles if value.strip()]
     title = source = None
     for prop in _TITLES:
         title = min((v for p, v in choices if p == str(prop)), default=None)
@@ -286,7 +336,7 @@ def _rdf(raw: bytes, base: str, syntax: str, asked: str | None) -> dict:
         syntax, names[root], versions[0] if versions else None,
         targets(OWL.imports, "invalid-import"),
         (names[h] for h in headers if h != root),
-        ((p, v) for p, v in graph.predicate_objects(root)
+        ((p, _said(str(v), v.datatype)) for p, v in graph.predicate_objects(root)
          if p in _TITLES and isinstance(v, Literal)),
         local=graph.local,
     )
@@ -364,10 +414,10 @@ def _xml(raw: bytes, base: str, asked: str | None) -> dict:
     rdf = page = False
     parts = None
     imports = set()
-    prefixes = {"rdfs:": str(RDFS)}
+    prefixes = {}
     titles = []
-    annotation = False
-    prop = ontology = version = None
+    # Of the present statement: a prefix with its IRI, and the last part of an annotation with what it says.
+    prefix = part = prop = datatype = title = ontology = version = None
     root_base = child_base = base
     local = _Local(base)
     local_iri = False
@@ -381,14 +431,33 @@ def _xml(raw: bytes, base: str, asked: str | None) -> dict:
             raise HeaderError("xml-entity-limit")
 
     def based(outer, attrs):
-        value = attrs.get(_BASE, "")
-        return local.note(value, outer, _resolve(outer, value))
+        if _BASE not in attrs:
+            return outer
+        value = attrs[_BASE].strip(_BLANKS)
+        full = local.note(value, outer, _complete(outer, value))
+        # In OWL/XML an ill-formed base counts only for a name that needs it. A very long one is not used, here as in
+        # the axiom reader.
+        return full if len(full) <= 8000 else ""
 
-    def named(inside, value):
-        return local.recorded(local.note(value, inside, _resolve(inside, value)))
+    def named(base, value):
+        value = value.strip(_BLANKS)
+        return local.recorded(local.note(value, base, _complete(base, value)))
+
+    def perhaps(base, value):
+        # Only the names of the ontology and of its imports must be sound.
+        name = _complete(base, value.strip(_BLANKS))
+        return name if _SCHEME.match(name) and not _BAD.search(name) and name.count("#") < 2 else ""
+
+    def fits(name, attrs, *own):
+        """Whether an element has these attributes of its own, and no others but those that may stand anywhere."""
+        short = name.removeprefix(_OWL)
+        return (attrs.keys() - _ANYWHERE == set(own)
+                and attrs.get(_TYPE, short).rpartition(":")[2].strip(_BLANKS) == short
+                and (short == "Import" or re.fullmatch(_LANGUAGE, attrs.get(_LANG, "").strip(_BLANKS))))
 
     def start(name, attrs):
-        nonlocal depth, ontology, version, root_base, parts, child_base, rdf, page, prop, annotation, local_iri
+        nonlocal depth, ontology, version, root_base, parts, child_base, rdf, page, local_iri
+        nonlocal prefix, part, prop, datatype, title
         if definitions:
             account(1 + sum(len(value) for value in attrs.values()))
         depth += 1
@@ -418,44 +487,65 @@ def _xml(raw: bytes, base: str, asked: str | None) -> dict:
         elif rdf or page:
             return
         elif depth == 2:
+            prefix = prop = title = None
+            part = "" if name == _OWL + "Annotation" and fits(name, attrs) else None
             child_base = based(root_base, attrs)
-            annotation = name == _OWL + "Annotation"
-            prop = None
             if name == _OWL + "Import":
-                parts = []
-            elif name == _OWL + "Prefix" and "name" in attrs and "IRI" in attrs:
-                prefixes[attrs["name"]] = _resolve(child_base, attrs["IRI"])
+                # The axiom reader, too, leaves out an import of another form.
+                if fits(name, attrs):
+                    parts = []
+            elif name == _OWL + "Prefix":
+                if fits(name, attrs, "name", "IRI"):
+                    prefix = _PREFIX.fullmatch(attrs["name"]), perhaps(child_base, attrs["IRI"])
             elif name == _OWL + "Ontology":
                 raise HeaderError("multiple-headers")
-        elif depth == 3 and annotation:
+        elif depth == 3 and part is not None:
+            last, part, own = part, name.removeprefix(_OWL), based(child_base, attrs)
+            if (last, part) not in _PARTS:
+                part = None
             if name == _OWL + "AnnotationProperty":
-                if "IRI" in attrs:
-                    prop = _resolve(_resolve(child_base, attrs.get(_BASE, "")), attrs["IRI"])
-                elif "abbreviatedIRI" in attrs:
-                    prefix, colon, suffix = attrs["abbreviatedIRI"].partition(":")
-                    prop = prefixes.get(prefix + colon, "") + suffix
+                if fits(name, attrs, "IRI"):
+                    prop = perhaps(own, attrs["IRI"])
+                elif fits(name, attrs, "abbreviatedIRI") and (short := _SHORT.fullmatch(attrs["abbreviatedIRI"])):
+                    # By the XML Serialization (3.1) a file declares every prefix that it uses.
+                    prop = prefixes.get(short[1]) and prefixes[short[1]] + short[2]
             elif name == _OWL + "Literal" and prop in map(str, _TITLES):
-                parts = []
-        elif parts is not None:
-            raise HeaderError("invalid-import" if not annotation else "parse-failed")
+                datatype = perhaps(own, attrs["datatypeIRI"]) if "datatypeIRI" in attrs else None
+                if datatype != "" and fits(name, attrs, *attrs.keys() & {"datatypeIRI"}):
+                    parts = []
+                if attrs.get(_LANG, "").strip(_BLANKS):
+                    # A language that the literal states itself leaves its text whole, also one with the sign '@'.
+                    datatype = None
+        else:
+            # Neither an address nor a title holds an element, and a prefix holds nothing.
+            parts = prefix = None
+            if depth == 4 and part != "Annotation":
+                part = None
 
     def text(value):
+        nonlocal prefix, part
         if definitions:
             account(len(value))
         if parts is not None:
             parts.append(value)
+        elif depth in (2, 3) and value.strip(_BLANKS):
+            prefix = part = None
 
     def end(name):
-        nonlocal depth, parts
+        nonlocal depth, parts, title
         if parts is not None:
-            value = "".join(parts)
+            value, parts = "".join(parts), None
             if depth == 2:
-                if not value.strip():
-                    raise HeaderError("invalid-import")
-                imports.add(named(child_base, value.strip()))
+                imports.add(named(child_base, value))
             elif depth == 3:
-                titles.append((prop, value))
-            parts = None
+                title = _said(value, datatype)
+        if depth == 2:
+            if prefix and all(prefix):
+                # Two sound declarations of one prefix that differ leave it no meaning.
+                short, full = prefix[0][1], prefix[1]
+                prefixes[short] = full if prefixes.get(short, full) == full else None
+            if part == "Literal" and title is not None:
+                titles.append((prop, title))
         depth -= 1
 
     parser.StartElementHandler = start
@@ -474,7 +564,8 @@ def _xml(raw: bytes, base: str, asked: str | None) -> dict:
             expat.errors.codes[expat.errors.XML_ERROR_RECURSIVE_ENTITY_REF],
         ):
             raise HeaderError("xml-entity-limit") from None
-        if ontology is not None or rdf or definitions or raw.lstrip(b"\xef\xbb\xbf \t\r\n")[:2] in (b"<?", b"<!"):
+        if (ontology is not None or rdf or page or definitions
+                or raw.lstrip(b"\xef\xbb\xbf \t\r\n")[:2] in (b"<?", b"<!")):
             # Turtle never begins with '<?' or '<!'. An XML declaration behind an empty line ends here too.
             raise HeaderError("parse-failed") from None
         # An angle-bracketed IRI can also be the first token of Turtle.
@@ -515,7 +606,8 @@ _MARKS = {b"\xff\xfe\0\0": "utf-32-le", b"\0\0\xfe\xff": "utf-32-be",
 # An XML declaration as XML defines it (XML 1.0, section 2.8). Any other line states nothing, however like it looks.
 _DECLARED = re.compile(r"""<\?xml\s+version\s*=\s*(?:"1\.[0-9]+"|'1\.[0-9]+')"""
                        r"""(?:\s+encoding\s*=\s*(["'])([A-Za-z][A-Za-z0-9._-]*)\1)?"""
-                       r"""(?:\s+standalone\s*=\s*(?:"(?:yes|no)"|'(?:yes|no)'))?\s*\?>""", re.ASCII)
+                       r"""(?:\s+standalone\s*=\s*(?:"(?:yes|no)"|'(?:yes|no)'))?\s*\?>"""
+                       .replace(r"\s", f"[{_BLANKS}]"))
 _LIKE_ONE = re.compile(r"<\?xml\s[^<>]*>", re.I)
 
 
@@ -554,9 +646,9 @@ def _start(raw):
 
 def _only_ascii(raw, codec):
     """Whether every byte is ASCII and stands for the same sign with this codec."""
-    every = bytes(range(128)) + rb"\u0041"
     try:
-        return raw.isascii() and b"\x1b" not in raw and every.decode(codec) == every.decode()
+        return raw.isascii() and b"\x1b" not in raw and all(
+            signs.decode(codec) == signs.decode() for signs in (rb"\u0041", bytes(range(128))))
     except (LookupError, UnicodeError):
         return False
 
@@ -612,10 +704,10 @@ def read_header(path: Path, base: str, asked: str | None = None) -> dict:
                 raw = raw.decode(codec).encode()
             except UnicodeDecodeError:
                 raise _about_encoding("encoding-conflict", name) from None
-        header = _read_header(raw, base, asked)
-        if header["syntax"] != "Turtle" and _no_declaration(_beginning(raw, None)):
+        if _no_declaration(_beginning(raw, None)):
             # Expat lets a line with another version of XML pass up to its own version 2.8.4, and then no more.
             raise HeaderError("parse-failed")
+        header = _read_header(raw, base, asked)
         if not plain:
             if header["syntax"] == "Turtle":
                 # Turtle has no other encoding than UTF-8.
@@ -627,10 +719,11 @@ def read_header(path: Path, base: str, asked: str | None = None) -> dict:
 
 
 def _beginning(raw, codec):
-    """The text in which a declaration or a tag is looked for. A declaration can be longer than that."""
+    """The text in which a declaration or a tag is looked for. It goes on behind a declaration, however long."""
     text = raw[:65536].decode(codec or "utf-8", "replace").removeprefix("\ufeff")
     if text.startswith("<?xml") and "?>" not in text:
         text = raw.decode(codec or "utf-8", "replace").removeprefix("\ufeff")
+        text = text[:text.find("?>") + 65536]
     return text
 
 
@@ -638,6 +731,25 @@ def _page(raw):
     """Whether the text certainly begins a web page. That shows even where its encoding does not fit."""
     text = _beginning(raw, _mark(raw))
     return _PAGE.match(text, _BEFORE_PAGE.match(text).end()) is not None
+
+
+def _root(raw):
+    """The name of the first element with its namespace, as far as the text is XML."""
+    names = []
+
+    def start(name, attrs):
+        names.append(name)
+        raise StopIteration
+
+    parser = expat.ParserCreate("utf-8", namespace_separator=" ")
+    try:
+        _guard_entities(parser)
+        parser.StartElementHandler = start
+        # A faulty declaration hides the root from some versions of Expat and not from others.
+        parser.Parse(re.sub(rb"<\?xml\s[^<>]*>", b"", raw, count=1), True)
+    except (StopIteration, HeaderError, expat.ExpatError):
+        pass
+    return names[0] if names else ""
 
 
 def _explained(error, raw, name):
@@ -656,7 +768,10 @@ def _explained(error, raw, name):
                 raw.decode()
             except UnicodeDecodeError:
                 error = _about_encoding("encoding-conflict", name)
-    if _TAGS.match(text, _BEFORE_PAGE.match(text).end()):
+    root = _root(raw)
+    # Another vocabulary can have a word 'html', and Turtle can begin with a name such as '<html/>'.
+    if (root.startswith(_XHTML) or root.lower() == "html" and re.match(r"\s*<[?!]", text)
+            or _TAGS.match(text, _BEFORE_PAGE.match(text).end())):
         error = HeaderError(error.code, **error.facts, html_tags=True)
     return error
 

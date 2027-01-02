@@ -99,7 +99,6 @@ class AxiomStep(test_jobs.Jobs):
             ("report-refused", None, None, surplus), ("report-too-large", "MAX_REPORT", 10, lambda asked: b"x" * 11),
             # Java could not use the list of files that the catalog alone writes.
             ("input-refused", None, None, lambda asked: dict(simulated_reader(*asked), code="axiom-input")),
-            ("report-refused", None, None, first(version_iri=ROOT + "/1?x")),
             ("report-refused", None, None, first(imports=None)),
             # No record can hold half of a sign.
             ("report-refused", None, None, first(undeclared_annotations=1, undeclared_examples=["<urn:x:\ud800>"])),

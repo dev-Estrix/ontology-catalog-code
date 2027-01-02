@@ -3,6 +3,7 @@
 import json
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler
+from itertools import product
 from pathlib import Path
 from socketserver import TCPServer
 from tempfile import TemporaryDirectory
@@ -10,7 +11,7 @@ from threading import Thread
 from unittest import TestCase
 from unittest.mock import patch
 
-from ontology_catalog.header import HeaderError, read_header
+from ontology_catalog.header import HeaderError, _beginning, read_header
 
 
 OWL = "http://www.w3.org/2002/07/owl#"
@@ -132,6 +133,267 @@ class HeaderTests(TestCase):
         self.assertEqual(result["imports"], ["https://example.org/tree/roots/nut"])
         self.assertIsNone(result["version_iri"])
 
+    def test_mistake_in_a_statement_does_not_take_the_owl_xml_file(self):
+        """The axiom reader leaves such a statement out and tells it. This reader needs only the names it records."""
+        title = '<Annotation><AnnotationProperty abbreviatedIRI="{}"/><Literal>Trees</Literal></Annotation>'
+        label = f'<Prefix name="rdfs" IRI="{LABEL[:-5]}"/>' + title.format("rdfs:label")
+        for extra, found in (
+            ('<Declaration xml:base="a b"><Class IRI="#a b"/></Declaration>' + label, "Trees"),
+            ('<Prefix name="x" IRI="a b"/>' + label, "Trees"),
+            ('<Annotation><AnnotationProperty IRI="#a b"/><Literal>Oaks</Literal></Annotation>' + label, "Trees"),
+            # An ill-formed base costs only a name that needs it.
+            ('<Annotation xml:base="a b"><AnnotationProperty IRI="label"/><Literal>Oaks</Literal></Annotation>' + label,
+             "Trees"),
+            (label.replace("<Annotation>", '<Annotation xml:base="a b">'), "Trees"),
+            ('<Annotation xml:base=" http://www.w3.org/2000/01/ "><AnnotationProperty xml:base="x/" '
+             'IRI=" ../rdf-schema#label "/><Literal>Oaks</Literal></Annotation>' + label, "Oaks"),
+            (label.replace("Trees", "Oaks<b/>"), None),
+            ('<Prefix name="d" IRI="http://purl.org/dc/terms/"/>' + title.format("d:title"), "Trees"),
+            ('<Prefix name="d:" IRI="http://purl.org/dc/terms/"/>' + title.format("d:title"), "Trees"),
+            (title.format("d:title"), None),
+            # A faulty declaration takes nothing from a sound one, before it or behind it. Alone, it gives no name.
+            ('<Prefix name="d" IRI="a b"/><Prefix name="d" IRI="http://purl.org/dc/terms/"/>' + title.format("d:title"),
+             "Trees"),
+            ('<Prefix name="d" IRI="http://purl.org/dc/terms/"/><Prefix name="d" IRI="a b"/>' + title.format("d:title"),
+             "Trees"),
+            # A file declares every prefix that it uses, those of the standard too, and before it uses them.
+            (title.format("rdfs:label"), None),
+            (title.format("rdfs:label") + label.replace("Trees", "Oaks"), "Oaks"),
+            ('<Prefix name="d" IRI="http://purl.org/dc/terms/"/><Prefix name="d" IRI="urn:example:x#"/>'
+             '<Prefix name="d" IRI="http://purl.org/dc/terms/"/>' + title.format("d:title"), None),
+            ('<Prefix name="d" IRI="http://purl.org/dc/terms/"/><Prefix name="d" IRI="http://example.org/a b#"/>'
+             + title.format("d:title"), "Trees"),
+            ('<Prefix name="d" IRI="urn:x#y#"/><Prefix name="d" IRI="http://purl.org/dc/terms/"/>'
+             + title.format("d:title"), "Trees"),
+            ('<Prefix name="d" IRI=":a"/><Prefix name="d" IRI="http://purl.org/dc/terms/"/>' + title.format("d:title"),
+             "Trees"),
+            # A full name is no short one.
+            (title.format("d:http://purl.org/dc/terms/title"), None),
+            ('<Prefix name="d" IRI="http://purl.org/"/>' + title.format("d:dc/terms/title"), None),
+            # One prefix for two names is none.
+            ('<Prefix name="d" IRI="urn:example:x#"/><Prefix name="d" IRI="http://purl.org/dc/terms/"/>'
+             + title.format("d:title"), None),
+            (f'<Prefix name="rdfs" IRI="urn:example:x#"/>{label}', None),
+        ):
+            with self.subTest(extra=extra):
+                header = self.read(f'<Ontology xmlns="{OWL}" ontologyIRI="https://example.org/a">{extra}</Ontology>')
+                self.assertEqual((header["ontology_iri"], header["title"]), ("https://example.org/a", found))
+
+    def test_title_comes_from_a_statement_that_the_axiom_reader_reads(self):
+        """Both hold a prefix to the schema, and an annotation to its two parts."""
+        note = '<Annotation{}><AnnotationProperty abbreviatedIRI="{}"{}/><Literal{}>Trees</Literal>{}</Annotation>'
+        xsi, name = 'xmlns:x="http://www.w3.org/2001/XMLSchema-instance" ', "http://purl.org/dc/terms/"
+        declared = f'<Prefix name="t" IRI="{name}"/>'
+        for prefix, short, found in (
+            (f'name="t" IRI="{name}"', "t:title", True), (f'name="t:" IRI=" {name} "', "t:title", True),
+            (f'name="" IRI="{name}"', ":title", True), (f'name="Bäume.1-2" IRI="{name}"', "Bäume.1-2:title", True),
+            (f'name="t" IRI="{name}" xml:lang="" xml:id="a" {xsi} x:type=" o:Prefix "', "t:title", True),
+            (f'name="t" IRI="{name}ti"', "t:tle", True), (f'name="1t" IRI="{name}"', "1t:title", False),
+            (f'name="_" IRI="{name}"', "_:title", False), (f'name=" t" IRI="{name}"', " t:title", False),
+            (f'name="t." IRI="{name}"', "t.:title", False), (f'name="t::" IRI="{name}"', "t::title", False),
+            (f'name="b/c" IRI="{name}"', "b/c:title", False), (f'name="t" IRI="{name}" foo="1"', "t:title", False),
+            (f'name="t" IRI="{name}" xml:lang="1"', "t:title", False), ('name="t"', "t:title", False),
+            (f'name="t" IRI="{name}" {xsi} x:type="Import"', "t:title", False),
+        ):
+            with self.subTest(prefix=prefix):
+                self.assertEqual(self.title(f"<Prefix {prefix}/>{note.format('', short, '', '', '')}"),
+                                 "Trees" if found else None)
+        for inside, found in (("", True), (" ", True), ("<!-- -->", True), ("x", False), ("<Class/>", False)):
+            with self.subTest(inside=inside):
+                prefix = f'<Prefix name="t" IRI="{name}">{inside}</Prefix>'
+                title = self.title(prefix + note.format("", "t:title", "", "", ""))
+                self.assertEqual(title, "Trees" if found else None)
+        more = '<Annotation><AnnotationProperty IRI="#n"/><Literal>Oak</Literal></Annotation>'
+        sound = note.format("", "t:title", "", "", "")
+        for statement, found in (
+            (sound.replace("<Annotation>", "<Annotation>" + more), True),
+            (sound.replace("<Annotation>", "<Annotation>" + more + more), True),
+            (note.format(' foo="1"', "t:title", "", "", ""), False),
+            (note.format("", "t:title", ' IRI="#n"', "", ""), False),
+            (note.format("", "t:title", "", ' foo="1"', ""), False), (note.format("", "t:title", "", "", more), False),
+            (note.format("", "t:title", "", "", "<Literal>Oaks</Literal>"), False),
+            (note.format("", "t:title", "", "", "Oaks"), False), (sound.replace("Trees", "Trees<b/>"), False),
+            (sound.replace("<Literal>", "<IRI>").replace("</Literal>", "</IRI>"), False),
+            (sound.replace('title"/>', 'title"><b/></AnnotationProperty>'), False),
+            (sound.replace('title"/>', 'title">b</AnnotationProperty>'), False),
+            (sound.replace("<Literal>", '<Literal datatypeIRI="a b">'), False),
+            (sound.replace("<Literal>", '<Literal datatypeIRI="urn:x:y">'), True),
+            (sound.replace("<Annotation>", '<Annotation xmlns="urn:x:y">'), False),
+            ('<Annotation><Literal>Trees</Literal><AnnotationProperty abbreviatedIRI="t:title"/></Annotation>', False),
+        ):
+            with self.subTest(statement=statement):
+                self.assertEqual(self.title(declared + statement), "Trees" if found else None)
+
+        # A statement that gives none does not take over the text of the one before it.
+        file = (f'<Ontology xmlns="{OWL}" ontologyIRI="https://example.org/a">{declared}'
+                f'<Annotation><AnnotationProperty IRI="{LABEL}"/><Literal>Oaks</Literal></Annotation>'
+                '<Annotation><AnnotationProperty abbreviatedIRI="t:title"/><Literal foo=""/></Annotation></Ontology>')
+        header = self.read(file)
+        self.assertEqual((header["title"], header["title_property"]), ("Oaks", LABEL))
+
+    def title(self, statements):
+        file = f'<Ontology xmlns="{OWL}" ontologyIRI="https://example.org/a">{statements}</Ontology>'
+        return self.read(file)["title"]
+
+    def test_title_is_the_text_that_the_file_writes(self):
+        """In each syntax. Only a literal of rdf:PlainLiteral holds its language in its text."""
+        xsd = "http://www.w3.org/2001/XMLSchema#"
+        for text, kind, shown in (
+            ("Grove@en", RDF + "PlainLiteral", "Grove"), ("Grove@", RDF + "PlainLiteral", "Grove"),
+            ("a@b@de-AT", RDF + "PlainLiteral", "a@b"), ("Grove", RDF + "PlainLiteral", "Grove"),
+            ("Grove@a b", RDF + "PlainLiteral", "Grove@a b"), ("Grove@12", RDF + "PlainLiteral", "Grove@12"),
+            ("@en", RDF + "PlainLiteral", None), ("Grove@en", xsd + "string", "Grove@en"),
+            ("007", xsd + "integer", "007"), ("1.10", xsd + "decimal", "1.10"), ("1", xsd + "boolean", "1"),
+            ("1e2", xsd + "double", "1e2"), (" a  b ", xsd + "string", " a  b "),
+        ):
+            rdf = f'<l:label xmlns:l="{LABEL[:-5]}" r:datatype="{kind}">{text}</l:label>'
+            for file in (f'{PREFIX} <> a o:Ontology ; <{LABEL}> "{text}"^^<{kind}> .',
+                         f'<r:RDF xmlns:r="{RDF}" xmlns:o="{OWL}"><o:Ontology r:about="">{rdf}</o:Ontology></r:RDF>',
+                         f'<Ontology xmlns="{OWL}" ontologyIRI=""><Annotation><AnnotationProperty IRI="{LABEL}"/>'
+                         f'<Literal datatypeIRI="{kind}">{text}</Literal></Annotation></Ontology>'):
+                with self.subTest(text=text, kind=kind, file=file[:9]):
+                    self.assertEqual(self.read(file)["title"], shown)
+
+    def test_title_of_a_literal_with_a_language_of_its_own_is_whole(self):
+        """Its text is then none of rdf:PlainLiteral. A language that holds around it changes nothing."""
+        for text, short in (("mail bo@home", "mail bo"), ("Follow @ontology", "Follow "), ("Handle @", "Handle "),
+                            ("Gift@en", "Gift"), ("Gift", "Gift")):
+            for around in ("", ' xml:lang="de"'):
+                for own, shown in (("", short), (' xml:lang=""', short), (' xml:lang=" de "', text)):
+                    with self.subTest(text=text, around=around, own=own):
+                        file = (f'<Ontology xmlns="{OWL}" ontologyIRI=""{around}><Annotation><AnnotationProperty '
+                                f'IRI="{LABEL}"/><Literal datatypeIRI="{RDF}PlainLiteral"{own}>{text}</Literal>'
+                                '</Annotation></Ontology>')
+                        self.assertEqual(self.read(file)["title"], shown)
+
+    def places(self, base, name):
+        """A file in each syntax for each recorded name: that of the ontology, of its version, and of an import."""
+        sound = "https://example.org/a"
+        for names in ((name, sound, sound), (sound, name, sound), (sound, sound, name)):
+            about = "" if base is None else f' xml:base="{base}"'
+            yield f"{PREFIX}" + ("" if base is None else f"@base <{base}> . ") + (
+                "<{}> a o:Ontology ; o:versionIRI <{}> ; o:imports <{}> .".format(*names))
+            yield (f'<r:RDF xmlns:r="{RDF}" xmlns:o="{OWL}"{about}><o:Ontology r:about="{names[0]}"><o:versionIRI '
+                   f'r:resource="{names[1]}"/><o:imports r:resource="{names[2]}"/></o:Ontology></r:RDF>')
+            yield (f'<Ontology xmlns="{OWL}"{about} ontologyIRI="{names[0]}" versionIRI="{names[1]}">'
+                   f"<Import>{names[2]}</Import></Ontology>")
+
+    def test_name_with_a_scheme_is_no_relative_one(self):
+        """RFC 3986, section 5.2.2. Python's urljoin would take 'https:x' for 'x' beside a file with that scheme."""
+        path = "/" + "Users/sample/leaf.owl"
+        for base, name in ((None, "https:x"), (None, "https:/x"), (None, "HTTPS:x"), (None, "https:?q"),
+                           (None, "https:///x"), (None, "https:" + path), ("https:x", "#a"), ("https:/a/", "x"),
+                           ("https:" + path, "leaf"), ("HTTPS:", "x")):
+            for file in self.places(base, name):
+                with self.subTest(base=base, name=name, file=file):
+                    self.stop(file, "invalid-iri")
+
+    def test_base_in_rdf_xml_holds_inside_its_element(self):
+        rdf = (f'<r:RDF xmlns:r="{RDF}" xmlns:o="{OWL}" xml:base="https://example.org/a/"><o:Class r:about="x" '
+               'xml:base="b/"><o:unionOf xml:base="c/" r:resource="y"/></o:Class><o:Ontology r:about="z">'
+               '<o:versionIRI xml:base="d/" r:resource="1"/><o:imports r:resource="e"/></o:Ontology></r:RDF>')
+        header = self.read(rdf)
+        self.assertEqual((header["ontology_iri"], header["version_iri"], header["imports"]),
+                         ("https://example.org/a/z", "https://example.org/a/d/1", ["https://example.org/a/e"]))
+
+    def test_path_on_one_computer_is_recorded_in_no_syntax(self):
+        """As a name, or as the base that completes one."""
+        path = "/" + "Users/sample/"
+        for base, name in ((None, path + "leaf.owl"), (None, " " + path + "leaf.owl"), (path, "leaf.owl"),
+                           (path + "x.owl", ""), (path + "x.owl", "#a"), ("../.." + path, "leaf.owl")):
+            for file in self.places(base, name):
+                with self.subTest(base=base, name=name, file=file):
+                    with self.assertRaises(HeaderError) as stopped:
+                        self.read(file)
+                    # A blank in a name of Turtle or RDF/XML stays, and with it the name is none.
+                    self.assertIn(stopped.exception.code, ("local-reference", "invalid-iri")[:1 + (" " in name)])
+
+    def test_each_syntax_completes_a_name_by_the_same_rule(self):
+        """RFC 3986, section 5.2. What is neither a name in full nor a relative one stays as it is, and is none."""
+        for base, name, full in (
+            (None, "HTTPS://example.org/x", "HTTPS://example.org/x"),
+            (None, "//a.example/b/../c", "https://a.example/c"), (None, "../../../x", "https://example.org/x"),
+            (None, "./x/./y/..", "https://example.org/releases/x/"),
+            ("urn:example:a", "b", "urn:b"), ("urn:example:a/b#c", "d", "urn:example:a/d"),
+            ("sftp:/a/b/", "../c", "sftp:/a/c"), ("//a.example", "b", "https://a.example/b"),
+            (None, "x?", "identity-query"), (None, "#", BASE + "#"), (None, "1a:b", None), (None, ":b", None),
+            (None, "1a:/b", None), ("1a:b", "x", None), ("a b", "x", "https://example.org/releases/x"),
+        ):
+            for file in self.places(base, name):
+                with self.subTest(base=base, name=name, file=file):
+                    if full is None:
+                        self.stop(file, "invalid-iri")
+                    elif full != "identity-query":
+                        header = self.read(file)
+                        self.assertIn(full, (header["ontology_iri"], header["version_iri"], *header["imports"]))
+
+    def test_names_in_owl_xml_rest_on_a_base_of_any_scheme(self):
+        """Python's own function makes 'b' of the first, and 'sftp:///a/b/c' of another."""
+        file = f'<Ontology xmlns="{OWL}" xml:base="{{}}" ontologyIRI="{{}}"><Import>{{}}</Import>{{}}</Ontology>'
+        for base, name, full in (
+            ("urn:example:a", "b", "urn:b"), ("urn:example:a/b#c", "d", "urn:example:a/d"),
+            ("urn:example:a", "?q", "urn:example:a?q"), ("urn:example:a?q", "#b", "urn:example:a?q#b"),
+            ("urn:example:a", "//b.example/./c/..", "urn://b.example/"), ("sftp:/a/b/", "c", "sftp:/a/b/c"),
+            ("sftp:/a//b/", "../c", "sftp:/a//c"), ("http://a.example", "b", "http://a.example/b"),
+            ("urn:example:a", ".././b", "urn:b"), ("urn:example:a", "..?q", "urn:?q"),
+            ("urn:example:a?q", "b", "urn:b"), ("http://a.example/b?q", "//c.example/d", "http://c.example/d"),
+        ):
+            with self.subTest(base=base, name=name):
+                # What is wrong with the base of a statement costs only the names in it.
+                header = self.read(file.format(base, name, name, '<Declaration xml:base="//["/>'))
+                self.assertEqual((header["ontology_iri"], header["imports"]), (full, [full]))
+        # A blank counts only where it stays in the name.
+        for base, name in (("", "/a b/../leaf"), ("my trees/a", "/leaf"),
+                           ("https://example.org/my trees/a", "../leaf")):
+            header = self.read(file.format(base, name, name, ""))
+            self.assertEqual((header["ontology_iri"], header["imports"]),
+                             ("https://example.org/leaf", ["https://example.org/leaf"]))
+        self.stop(file.format("my trees/a", "leaf", "https://example.org/a", ""), "invalid-iri")
+        # Only the blanks of XML are left out around a name.
+        sound = "https://example.org/a"
+        self.stop(file.format("", sound, "&#160;" + sound, ""), "invalid-iri")
+        # A part with a colon cannot begin a relative name. The axiom reader, too, makes none of it.
+        for names in ((":a", sound), (sound, "1:a"), (sound, ":a/b")):
+            self.stop(file.format("", *names, ""), "invalid-iri")
+        # A very long base is not kept, so that many of them cannot fill the memory. It counts for a name that needs it.
+        long = "https://example.org/" + "a" * 8000
+        self.assertEqual(self.read(file.format(long, sound, sound, ""))["ontology_iri"], sound)
+        for names in (("/a", sound), (sound, "/a")):
+            self.stop(file.format(long, *names, ""), "invalid-iri")
+
+    def test_name_like_a_tag_of_html_is_no_page(self):
+        imports = f"; <{OWL}imports> <file:///c/leaf> ."
+        for text in (f'<v:html xmlns:v="urn:example:v#" xmlns:r="{RDF}" xmlns:o="{OWL}" '
+                     'r:about="https://example.org/a"><o:imports r:resource="a b"/></v:html>',
+                     f"<html/> a <{OWL}Ontology> {imports}",
+                     f"<page/> a <{OWL}Ontology> {imports}"):
+            self.fails(text, "invalid-iri")
+        self.fails('<h:html xmlns:h="http://www.w3.org/1999/xhtml"><h:p>', "parse-failed", html_tags=True)
+
+    def test_owl_xml_import_of_another_form_is_not_read(self):
+        """An import is a name in an element without attributes but those that XML lets stand anywhere."""
+        for attributes, extra, found in (
+            ("", "", True), ("", "<Class/>", False), ('source="x"', "", False), ('xml:base="a b"', "", True),
+            ('x:type="Class"', "", False), ('x:type=" o:Import "', "", True), ("", " ", True),
+            ('x:schemaLocation="a b" xml:lang="en" xml:id="i"', "", True), ('xml:lang="a b"', "", True),
+            ('x:noNamespaceSchemaLocation="c" xml:space="default"', "", True),
+        ):
+            with self.subTest(attributes=attributes, extra=extra):
+                header = self.read(
+                    f'<Ontology xmlns="{OWL}" xmlns:o="{OWL}" xmlns:x="http://www.w3.org/2001/XMLSchema-instance" '
+                    f'ontologyIRI="https://example.org/a"><Import {attributes}>https://example.org/leaf{extra}</Import>'
+                    '</Ontology>')
+                self.assertEqual(header["imports"], ["https://example.org/leaf"] if found else [])
+
+    def test_import_without_a_text_names_the_base(self):
+        """RFC 3986, section 5.2.2: an empty reference is the base without its fragment."""
+        for element, name in (("<Import/>", BASE),
+                              ('<Import xml:base="x#a"> \n</Import>', "https://example.org/releases/x"),
+                              ('<Import xml:base="https://example.org/a#b"/>', "https://example.org/a")):
+            with self.subTest(element=element):
+                file = f'<Ontology xmlns="{OWL}" ontologyIRI="https://example.org/o">{element}</Ontology>'
+                self.assertEqual(self.read(file)["imports"], [name])
+
     def test_xml_is_read_in_the_encoding_that_it_states(self):
         """By its byte order mark, then by its XML declaration, and otherwise in UTF-8."""
         name = "https://example.org/Bäume"
@@ -177,6 +439,8 @@ class HeaderTests(TestCase):
             (b"\xff\xfe" + lone, "UTF-16"), (b"\xff\xfe" + body.encode("utf-16-le") + b"\n", "UTF-16"),
             (named("windows-1252").encode("latin-1").replace(b"\xe4", b"\x81"), "windows-1252"),
             (b"\xef\xbb\xbf" + body.encode("latin-1"), "UTF-8"),
+            # What else would stop a reader does not come into it.
+            (b"\xef\xbb\xbf" + named("GBK").replace("?>", '?><!DOCTYPE x SYSTEM "a.dtd">').encode(), "GBK"),
         ):
             with self.subTest(raw=raw[:60]):
                 self.fails(raw, "encoding-conflict", encoding=name)
@@ -219,6 +483,8 @@ class HeaderTests(TestCase):
                 header = self.read((f'{wide}encoding="{name}"?>' + body).encode(codec))
                 self.assertEqual(header["ontology_iri"], "https://example.org/Bäume")
         self.fails(wide + body, "parse-failed")
+        # Only as far as its end, or the patterns would go over the whole file.
+        self.assertLess(len(_beginning(b"<?xml a>" + b"<!---->" * 20000, None)), 65537)
 
     def test_mark_and_declaration_agree_under_any_name_of_one_encoding(self):
         name = "https://example.org/Bäume"
@@ -251,15 +517,26 @@ class HeaderTests(TestCase):
             ('<?xml VERSION="1.0" ENCODING="GBK"?>', "no-version"),
             ('<?xml version="1,0" encoding="UTF-16"?>', "other-form"),
             ('<?xml version="1.0" encoding="GBK" standalone="Yes"?>', "other-form"),
+            # XML has four kinds of white space, and these are none of them.
+            ('<?xml version="1.0"\vencoding="UTF-16"?>', "other-form"),
+            ('<?xml version="1.0"\fencoding="GBK"?>', "other-form"),
         ):
             for codec in ("latin-1", "utf-8", "utf-8-sig", "utf-16", "utf-16-le"):
                 with self.subTest(text=text, codec=codec):
                     self.fails((text + body).encode(codec), "xml-declaration", xml_declaration=why)
-        # XML has no other version than 1 and a number behind it. Some versions of Expat let these pass, and some do not.
+        # XML has no version but 1 and a number behind it. Some versions of Expat let these pass, and some do not.
         for line in ('<?xml version="2.0"?>', '<?xml version="" encoding="ISO-8859-1"?>', "<?xml version='1.'?>"):
-            for document in (body, f'<r:RDF xmlns:r="{RDF}"/>'):
-                with self.subTest(line=line, document=document[:6]):
+            # So whatever else is wrong with the file is not what the catalog tells.
+            for document in (body, f'<r:RDF xmlns:r="{RDF}"/>', f'<Ontology xmlns="{OWL}"/>',
+                             body.replace("https", "a b"), '<!DOCTYPE a SYSTEM "b">' + body):
+                with self.subTest(line=line, document=document[:12]):
                     self.fails(line + document, "xml-declaration", xml_declaration="other-form")
+            # The next one is a line that no version lets pass. Only HTML's own 'html' is one of its tags.
+            for first, (name, facts) in product((line, '<?xml version="1,0"?>'),
+                                                (("http://www.w3.org/1999/xhtml", {"html_tags": True}),
+                                                 ("urn:example:h", {}))):
+                self.fails(f'{first}<h:html xmlns:h="{name}"/>', "xml-declaration", xml_declaration="other-form",
+                           **facts)
         self.assertEqual(self.read('<?xml version="1.1"?>' + body)["ontology_iri"], "https://example.org/Bäume")
         # A sound declaration is not to blame for a mistake further on.
         self.fails(sound + '<x:x xmlns:x="urn:example:x">', "parse-failed")
@@ -332,20 +609,26 @@ class HeaderTests(TestCase):
 
     def test_tags_of_html_are_told_beside_the_stop(self):
         """The file stays a file, since nobody can be sure. A curator sees what was found."""
+        sheet = '<?xml-stylesheet type="text/css" href="a.css"?>\n'
         page = "<!doctype html>\n<title>Nicht gefunden</title><p>Für immer<br>"
         for raw, code, facts in (
             ("<h1>Not found</h1>", "parse-failed", {}), ("<p>gone</p>", "parse-failed", {}),
-            ("<div class='x'>Not found</div>", "invalid-iri", {}),
+            ("<div class='x'>Not found</div>", "parse-failed", {}),
             ("<head><title>x</title></head>", "parse-failed", {}),
             ("Warning: x in index.php on line 3\n" + page, "parse-failed", {}),
-            ("<br />\n<b>Warning</b>: x<br />\n" + page, "invalid-iri", {}),
-            ('<div xmlns="http://www.w3.org/1999/xhtml"><p>a<br></div>', "invalid-iri", {}),
+            ("<br />\n<b>Warning</b>: x<br />\n" + page, "parse-failed", {}),
+            ('<div xmlns="http://www.w3.org/1999/xhtml"><p>a<br></div>', "parse-failed", {}),
             # Without a mark the bytes of UTF-16 do not say for certain what they are.
             (page.encode("utf-16-le"), "encoding-conflict", {}),
             (("\n" + page).encode("utf-16-be"), "encoding-conflict", {}),
             ("<h1>Not found</h1>".encode("utf-16-le"), "parse-failed", {}),
             ('<?xml version="1.0" encoding="UTF-16"?><p>gone</p>', "encoding-conflict", {"encoding": "UTF-16"}),
             ('<?xml version="1.0" encoding="x-mine"?><p>für</p>', "encoding-not-read", {"encoding": "x-mine"}),
+            # The root tells it where something stands before it, or where it has a prefix.
+            (f"{sheet}<html xmlns='http://www.w3.org/1999/xhtml'><p>gone<br></p></html>", "parse-failed", {}),
+            (f'<?xml version="1.0"?>{sheet}<html><p>gone</p></html>', "parse-failed", {}),
+            ("<h:html xmlns:h='http://www.w3.org/1999/xhtml'><h:br></h:html>", "parse-failed", {}),
+            ("<h:main xmlns:h='http://www.w3.org/1999/xhtml'><h:br></h:main>", "parse-failed", {}),
             # An ontology can quote a tag as well.
             (f"# From the <html> version\n{PREFIX}<> a o:Ontology ; o:imports <file:///c/leaf> .", "invalid-iri", {}),
         ):
@@ -353,6 +636,8 @@ class HeaderTests(TestCase):
                 self.fails(raw, code, html_tags=True, **facts)
         for raw, code in (
             ("404 page not found", "parse-failed"), ("<x><y>Oak</y></x>", "parse-failed"),
+            ("<h:main xmlns:h='urn:example:x'><h:br></h:main>", "parse-failed"),
+            (sheet + "<r:RDF><br>", "parse-failed"),
             # In Turtle these are names. Nothing closes them.
             (f"<main> a <{OWL}Ontology> ; <note> 'x", "header-reader-stop"),
             (f"<title> a <{OWL}Ontology> . <a", "parse-failed"),
@@ -522,8 +807,6 @@ class HeaderTests(TestCase):
 
     def test_owlxml_header_refusals(self):
         self.stop(f'<Ontology xmlns="{OWL}"/>', "unnamed-ontology")
-        self.stop(f'<Ontology xmlns="{OWL}" ontologyIRI="leaf"><Import/></Ontology>',
-                  "invalid-import")
         self.stop(f'<Ontology xmlns="{OWL}" ontologyIRI="leaf"><Ontology/></Ontology>',
                   "multiple-headers")
 
@@ -548,13 +831,15 @@ class HeaderTests(TestCase):
             ("ends inside a string", note + '"leaf'),
             ("ends inside a long string", note + '"""leaf'),
             ("variable", note + "?leaf ."),
-            ("escape beyond the last character", PREFIX + "<\\U00110000> a o:Ontology ."),
             ("second node without a namespace",
              f'<r:RDF xmlns:r="{RDF}" xmlns:o="{OWL}"><o:Ontology r:about="leaf">'
              "<o:versionInfo><o:Thing/><leaf/></o:versionInfo></o:Ontology></r:RDF>"),
         ]:
             with self.subTest(name=name):
                 self.stop(body, "header-reader-stop")
+        # An escape beyond the last character is a mistake in the file for certain.
+        for body in (PREFIX + "<\\U00110000> a o:Ontology .", note + '"\\U00110000" .'):
+            self.stop(body, "parse-failed")
 
     def test_version_of_a_header_not_chosen_cannot_bring_in_a_query(self):
         two = PREFIX + "<part> a o:Ontology ; o:versionIRI <part?v=2> . <leaf> a o:Ontology ."

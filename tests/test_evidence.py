@@ -116,6 +116,124 @@ class EvidenceTests(TestCase):
         with self.assertRaises(ValueError):
             evidence.combine(self.headers, self.report)
 
+    def test_unread_statements_of_an_owl_xml_file(self):
+        """Earlier readings have no count for this syntax. In the others every count is there."""
+        row = self.report["documents"][0]
+        for syntax, unread, guessed, notes, code in (
+            ("OWL/XML", None, None, None, None), ("OWL/XML", 0, None, None, None),
+            ("OWL/XML", 2, None, None, "axiom-unparsed"),
+            ("Turtle", 0, 0, 0, None), ("Turtle", 2, 0, 0, "axiom-unparsed"),
+            ("Turtle", None, None, None, ValueError), ("Turtle", 0, None, None, ValueError),
+            ("OWL/XML", None, 0, 0, ValueError), ("OWL/XML", 0, 0, None, ValueError),
+            ("OWL/XML", 0, None, 0, ValueError),
+        ):
+            with self.subTest(syntax=syntax, unread=unread, guessed=guessed, notes=notes):
+                self.headers["documents"][0]["syntax"] = syntax
+                row.update(unparsed=unread, guessed=guessed, guessed_annotations=notes)
+                self.report["code"] = "axiom-unparsed" if unread else None
+                if code is ValueError:
+                    with self.assertRaises(ValueError):
+                        evidence.combine(self.headers, self.report)
+                else:
+                    result = evidence.combine(self.headers, self.report)
+                    self.assertEqual((result["stop"] or {}).get("code"), code)
+
+    def test_what_the_count_of_unread_statements_covers(self):
+        """Two values beside the count of an OWL/XML file. The readings of earlier versions lack them."""
+        row = self.report["documents"][0]
+        covers, tag = "unparsed_covers_file", "unparsed_includes_opening_tag"
+        for syntax, unread, more, valid in (
+            ("OWL/XML", 0, {covers: True, tag: False}, True), ("OWL/XML", 2, {covers: True, tag: True}, True),
+            ("OWL/XML", 2, {}, True), ("OWL/XML", 0, {covers: True, tag: True}, False),
+            ("OWL/XML", 2, {covers: False, tag: False}, False), ("OWL/XML", 2, {covers: True}, False),
+            ("OWL/XML", 2, {tag: True}, False), ("OWL/XML", 2, {covers: 1, tag: False}, False),
+            ("OWL/XML", 2, {covers: True, tag: None}, False), ("OWL/XML", None, {covers: True, tag: False}, False),
+            ("Turtle", 0, {covers: True, tag: False}, False),
+        ):
+            with self.subTest(syntax=syntax, unread=unread, more=more):
+                report = deepcopy(self.report)
+                self.headers["documents"][0]["syntax"] = syntax
+                known = {"guessed": None, "guessed_annotations": None} if syntax == "OWL/XML" else {}
+                report["documents"][0] = {**row, **known, "unparsed": unread, **more}
+                report["code"] = "axiom-unparsed" if unread else None
+                if valid:
+                    result = evidence.combine(self.headers, report)
+                    self.assertEqual(result["owl"]["documents"][0] | more, result["owl"]["documents"][0])
+                else:
+                    with self.assertRaises(ValueError):
+                        evidence.combine(self.headers, report)
+        # Where the axiom reader stopped, the count can be that of a part. At the file of an XML stop it always is.
+        self.headers["documents"][0]["syntax"] = "OWL/XML"
+        for code, stop, part in (("axiom-parse", {}, True), ("axiom-parse", {}, False),
+                                 ("axiom-xml-limit", {"xml_stop_index": 0}, True),
+                                 ("axiom-xml-limit", {"xml_stop_index": 0}, False),
+                                 ("axiom-xml-limit", {"xml_stop_index": 1}, False)):
+            with self.subTest(code=code, stop=stop, part=part):
+                report = deepcopy(self.report)
+                self.headers["documents"][1]["syntax"] = "OWL/XML"
+                report.update(code=code, root_alone=False, with_imports=False, closure_axioms=None, **stop)
+                for each in report["documents"]:
+                    each.update(ontology_iri=None, version_iri=None, imports=[], undeclared_annotations=None,
+                                **{key: None for key in ("axioms", "logical_axioms", "unparsed", "guessed",
+                                                         "guessed_annotations", "file_names")})
+                report["documents"][0].update({"unparsed": 1, covers: not part, tag: False})
+                if stop.get("xml_stop_index") == 0 and not part:
+                    with self.assertRaises(ValueError):
+                        evidence.combine(self.headers, report)
+                else:
+                    result = evidence.combine(self.headers, report)
+                    self.assertEqual(result["owl"]["documents"][0][covers], not part)
+
+    def test_name_that_no_record_can_hold_makes_the_readers_disagree(self):
+        """The axiom reader can make one out of a faulty reference. It is no fault of the catalog."""
+        reader = axioms.StructuralReader(Path("reader.jar"))
+        for name in ("//a.example:x/b", "1a:b", "http:/leaf", "", "http://example.org/a?b", "../o", "http://[", "a b"):
+            for key in ("ontology_iri", "version_iri", "imports"):
+                with self.subTest(name=name, key=key):
+                    report = deepcopy(self.report)
+                    headers = deepcopy(self.headers)
+                    row, doc = report["documents"][0], headers["documents"][0]
+                    headers["version_iri"] = doc["version_iri"] = row["version_iri"] = f"{ROOT}/v1"
+                    row[key] = [name] if key == "imports" else name
+                    self.assertIs(reader._checked(report), report)
+                    self.assertEqual(row[key], [] if key == "imports" and "?" not in name else
+                                     ["http://example.org/a"] if key == "imports" else None)
+                    report.update(code="axiom-scope", with_imports=False, closure_axioms=None)
+                    result = evidence.combine(headers, report)
+                    self.assertEqual(result["stop"]["code"], "reader-disagreement")
+
+    def test_names_that_owl_api_would_complete_otherwise_are_counted(self):
+        row = self.report["documents"][0]
+        for syntax, value, valid in (("OWL/XML", 3, True), ("OWL/XML", 0, False), ("OWL/XML", -1, False),
+                                     ("OWL/XML", True, False), ("OWL/XML", None, False), ("Turtle", 3, False)):
+            with self.subTest(syntax=syntax, value=value):
+                self.headers["documents"][0]["syntax"] = syntax
+                row["names_resolved_otherwise"] = value
+                if valid:
+                    result = evidence.combine(self.headers, self.report)
+                    self.assertEqual(result["owl"]["documents"][0]["names_resolved_otherwise"], value)
+                else:
+                    with self.assertRaises(ValueError):
+                        evidence.combine(self.headers, self.report)
+
+    def test_what_was_found_stays_told_when_the_axiom_reader_then_stops(self):
+        row = self.report["documents"][0]
+        self.report.update(code="axiom-parse", root_alone=False, with_imports=False, closure_axioms=None)
+        row.update({key: None for key in ("ontology_iri", "version_iri", "axioms", "logical_axioms", "guessed",
+                                          "guessed_annotations", "file_names", "undeclared_annotations")}, imports=[])
+        self.report["documents"][1]["undeclared_annotations"] = None
+        for syntax, valid in (("OWL/XML", True), ("Turtle", False)):
+            with self.subTest(syntax=syntax):
+                self.headers["documents"][0]["syntax"] = syntax
+                row.update(unparsed=1, unparsed_examples=["<SubclassOf>"])
+                if valid:
+                    result = evidence.combine(self.headers, self.report)
+                    self.assertEqual(result["stop"]["code"], "axiom-parse")
+                    self.assertEqual(result["owl"]["documents"][0]["unparsed_examples"], ["<SubclassOf>"])
+                else:
+                    with self.assertRaises(ValueError):
+                        evidence.combine(self.headers, self.report)
+
     def test_unexplained_header_stop_on_main_file_and_import(self):
         for address in (ROOT, LEAF):
             with self.subTest(address=address):
