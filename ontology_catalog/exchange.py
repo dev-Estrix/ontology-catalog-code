@@ -8,6 +8,7 @@ import re
 from urllib.parse import urlsplit
 
 from .evidence import headers_disagree
+from .groups import host
 from .pages import CC0_NAME, CC0_URL, NAME, NOTICE
 
 
@@ -166,6 +167,11 @@ def listing(row):
         "distributions": [_primary(row)], "imports": _imports(listed, row.get("import_keys")),
         "statistics": _statistics(listed), "reading_scope": "listed",
     }
+    if hostname := host(listed.get("ontology_iri")):
+        result["ontology_iri_host"] = hostname
+    if graph := row.get("connections"):
+        for field in ("import_closure", "imported_by", "imported_by_closure"):
+            result[field] = graph[field]
     if row.get("simulated"):
         result["simulated"] = True
         result["simulation_notice"] = "This invented example uses a simulated axiom report."
@@ -197,6 +203,10 @@ def _summary(item, base):
         source = dict(source, accept=doc.get("accept"), fetched_at=doc.get("finished"))
     return {
         "id": key, "name": item["name"]["value"],
+        **({"ontology_iri_host": item["ontology_iri_host"]} if "ontology_iri_host" in item else {}),
+        **({"import_count": len(item["import_closure"]),
+            "imported_by_count": len(item["imported_by"]) + len(item["imported_by_closure"])}
+           if "import_closure" in item else {}),
         "ontology_iri": (item["ontology_iri"] or {}).get("value"),
         "version_iri": (item["version_iri"] or {}).get("value"),
         "absent": absent, "formats": [syntax] if syntax else [],
@@ -237,6 +247,9 @@ def index(rows, run, base_url):
             "ontologies": len(actual), "distributions": len(actual),
             "by_listing_status": {"listed": statuses["listed"], "withdrawn": statuses["withdrawn"]},
             "by_serialization": dict(formats),
+            "by_ontology_iri_host": dict(Counter(
+                entry["ontology_iri_host"] for entry in actual if "ontology_iri_host" in entry
+            )),
         },
         "practice_count": sum(entry["practice"] for entry in ontologies),
         "simulated": any(row.get("simulated") for row in rows),
@@ -348,8 +361,36 @@ def about():
             "The digest event_sha256 covers all stored fields except itself.",
             "A listing that changed address has moves. Each first_check is the first history ordinal at the new "
             "address (to). Earlier checks belong to the previous address (from), back to the preceding move.",
-            "In imports, catalog_id links the ontology IRI declared by a received file to an active listing. "
-            "The imported version may differ from the listed one.",
+            "In imports, catalog_id points to an active listing for comparison. The catalog compares normalized "
+            "ontology IRIs there and can use a later successful reading. A similar spelling alone cannot confirm "
+            "that the imported file belongs to that listing.",
+            "ontology_iri_host is the lower-case host of the ontology IRI in the listed reading. "
+            "The field is absent without a host. counts.by_ontology_iri_host counts active listings with a host "
+            "and excludes practice entries.",
+            "In active listings, import_closure gives the direct and indirect imports of the listed reading. "
+            "The main file is listed.documents[0]. import_count counts distinct import targets other than the main "
+            "file, even where a request failed or the check stopped before it. A zero count cannot rule out "
+            "imports in an unread header.",
+            "Each target keeps its first recorded iri, including any fragment. A query can be withheld as in "
+            "listed.documents. depth counts import steps. imported_by is null for direct imports and otherwise "
+            "gives the first parent address. loaded is true for a confirmed load, false for a missing or unread "
+            "file and null when loading together is unconfirmed.",
+            "In import_closure, link.entry can name a candidate. Only a file comparison sets catalog_id and "
+            "catalog_name. Both files must state exactly the same ontology IRI. Check link.level. "
+            "same-bytes means the file digests agree. same-declared-version compares the version IRIs. "
+            "same-ontology-other-version means those IRIs differ. Their spelling alone cannot establish "
+            "different releases or put releases in order.",
+            "named-not-retrieved means the requested IRI matches a listed ontology or version IRI but the "
+            "catalog has no complete ontology file for the request. ambiguous means several listings match. "
+            "A null level gives no stronger evidence than "
+            "the ontology IRI, if a match exists.",
+            "At the top of an entry, imported_by lists confirmed direct importers. imported_by_closure lists "
+            "confirmed indirect importers without a confirmed direct link. imported_by_count counts the two "
+            "lists together. A name alone does not count. iri is the import IRI in the importing reading. "
+            "If several files qualify in one list, the catalog prefers matching bytes, then matching "
+            "version IRIs, then different version IRIs.",
+            "A reported load stands even when the readers disagree on an identifier. A reverse link requires "
+            "at least one path without a disputed header and an undisputed header in the linked listing.",
             "The versions array groups observed files by ontology_iri and version_iri, with sha256 to "
             "distinguish different files under one pair of names. A null version_iri means "
             "the reader recorded none. The dates are check times. Only listed marks the curator’s choice. "
@@ -398,7 +439,7 @@ def about():
             "A file check cannot establish logical consistency.",
         ],
         "not_yet_provided": {
-            "features": ["comparison between listings", "family information", "statistics beyond basic axiom counts",
+            "features": ["comparison between listings", "statistics beyond basic axiom counts",
                          "term search", "classification", "reasoning"],
             "index": [
                 "build_id", "build_receipt", "manifest", "receipts", "built_at", "built_from",
@@ -406,11 +447,11 @@ def about():
                 "term_search", "term_lookup", "term_search_sha256", "term_lookup_sha256", "glossary",
             ],
             "catalog": ["preview", "repository_url", "contact"],
-            "counts": ["publishers", "domains", "by_level", "by_kind", "by_domain", "by_family",
+            "counts": ["publishers", "domains", "by_level", "by_kind", "by_domain",
                        "by_license", "by_stated_license", "by_check_outcome"],
             "summary": [
                 "acronym", "alt_names", "description", "search_text", "domains", "publisher", "publisher_name",
-                "license", "license_spdx", "license_source", "licenses", "level", "kind", "family",
+                "license", "license_spdx", "license_source", "licenses", "level", "kind",
                 "maintenance_status", "curation", "indicators", "indicator_items", "reasoning_without_caveats",
                 "status_editorial", "history_sha256", "primary_distribution.https_twin",
                 "primary_distribution.statistics_bytes",
@@ -418,11 +459,10 @@ def about():
             "entry": [
                 "acronym", "alt_names", "description", "version.info", "version.released", "homepage",
                 "repository", "issue_tracker", "level", "kind", "domains", "publisher", "publisher_ror",
-                "creators", "contributors", "license", "licenses", "maintenance_status", "family", "generated_by",
+                "creators", "contributors", "license", "licenses", "maintenance_status", "generated_by",
                 "derived_from", "alignment", "cross_refs", "citation", "status_editorial", "statistics_distribution",
                 "checks", "indicators", "namespaces", "label_languages", "alignment_signals", "terms_read",
-                "alignment_reason", "extracted_header", "header_error", "import_closure", "imported_by",
-                "imported_by_closure", "byte_streams", "receipt", "record_sha256_inspected", "tools",
+                "alignment_reason", "extracted_header", "header_error", "byte_streams", "receipt", "record_sha256_inspected", "tools",
                 "withheld", "sources_summary", "curation", "imports.link",
                 "domains_source", "ontology_nodes", "stated_on_unread_nodes", "views", "requested_without_bytes",
                 "set_aside", "choices_unmatched", "unsourced", "stale_sources", "out_of_date",

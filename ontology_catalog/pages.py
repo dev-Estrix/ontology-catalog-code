@@ -1678,7 +1678,7 @@ def _evidence(reading, listed, *, row, show_title, simulated, anchor="", import_
             if found := import_keys.get(normalized(doc["ontology_iri"])):
                 key = _key({"key": found})
                 link = f'<a href="../../ontologies/{key}/index.html#versions">Versions of {key}</a>'
-                items.append(_fact("Catalog listing for this ontology", link))
+                items.append(_fact("Compare the catalog listing", link))
         items.extend(_responses(doc))
         for label, name in (("Request started", "started"), ("Request finished", "finished"),
                             ("HTTP status", "status"), ("Media type", "media_type"),
@@ -2190,6 +2190,182 @@ def _moves(row):
     return '<h3>Changes of listing address</h3><ol>' + "".join(lines) + '</ol>'
 
 
+def _group_host(file):
+    from .groups import host
+
+    name = file.get("ontology_iri")
+    if not name:
+        return "No ontology IRI recorded"
+    hostname = host(name)
+    return _value(hostname) if hostname else "Ontology IRI without a host"
+
+
+def _identifier_lines(file):
+    return (f'<p>Ontology IRI · {_value(file.get("ontology_iri"))}</p>'
+            f'<p>Version IRI · {_value(file.get("version_iri"))}</p>')
+
+
+_MATCH = {
+    "same-bytes": "Same bytes",
+    "same-declared-version": "Same version IRI",
+    "same-ontology-other-version": "Different version IRIs",
+    "named-not-retrieved": "Name matches only",
+    "ambiguous": "Several possible listings",
+    None: "Same ontology IRI only",
+}
+
+
+def _peer(key, name):
+    return f'<a href="../{_key({"key": key})}/index.html">{_value(name)}</a>'
+
+
+def _member_line(kind, name, host, note, more):
+    return (f'<li><span class="label">{kind}</span><div><strong>{name}</strong>'
+            f'<div class="muted">{host}</div></div><div>{note}{more}</div></li>')
+
+
+def _file_name(doc, fallback):
+    title = doc.get("title")
+    if not title or title == WITHHELD:
+        title = doc.get("ontology_iri") or fallback
+    return _value(title)
+
+
+def _self_import(reading):
+    root = (reading.get("documents") or [{}])[0]
+    return any(target(iri) == root.get("asked") for iri in root.get("imports") or ())
+
+
+def _arrival(doc, loaded):
+    if not doc:
+        return "Check stopped before this request. No file received."
+    code = (doc.get("stop") or {}).get("code")
+    if code == "web-page":
+        return "Web page received instead of a file."
+    if code == "empty-body":
+        return "Empty response. No file received."
+    if not has_file({"documents": [doc]}):
+        return _outcome({"outcome": "refused", "documents": [doc], "stop": doc.get("stop")}) + "."
+    if not loaded:
+        return "File received. Loading with the main file is unconfirmed."
+    return ""
+
+
+def _import_list(row, pairs):
+    graph, reading = row["connections"], row["listed"]
+    main = (reading.get("documents") or [reading])[0]
+    root = _member_line("Main file", _file_name(main, row["name"]), _group_host(reading), "",
+                        '<details><summary>Identifiers</summary>' + _identifier_lines(reading) + '</details>')
+    lines = [root]
+    for item, detail in zip(graph["import_closure"], graph["details"], strict=True):
+        doc, peer, disputed, peer_disputed, masked = detail
+        link = item["link"]
+        level = link["level"]
+        name = _file_name(doc, item["iri"])
+        note = _arrival(doc, item["loaded"])
+        if peer:
+            listing = _peer(link["entry"], link["entry_name"])
+            note += f'<div>Listing · {listing}</div>{_MATCH[level]}'
+        elif level:
+            note += (" " if note else "") + _MATCH[level]
+        if level == "same-ontology-other-version":
+            pairs.add((doc["ontology_iri"], doc["version_iri"], peer["version_iri"]))
+        if disputed:
+            note += "<p>The readers disagree on the header of this import.</p>"
+        if peer_disputed:
+            note += "<p>The readers disagree on the main file’s header in the linked listing.</p>"
+        if doc.get("import_note") == "different-iri":
+            note += " The file gives a different identifier from the requested one."
+        details = f'<p>Import IRI · {_value(item["iri"])}</p>'
+        if masked:
+            details += "<p>The record omits a query from this group of imports.</p>"
+        if item["imported_by"]:
+            details += f'<p>Imported from · {_value(item["imported_by"])}</p>'
+        if doc.get("syntax"):
+            details += _identifier_lines(doc)
+        if peer:
+            details += f'<p>Listing checked · {_date(peer)}</p>'
+        more = f'<details><summary>Identifiers and path</summary>{details}</details>'
+        kind = "Direct" if item["depth"] == 1 else "Indirect"
+        lines.append(_member_line(kind, name, _group_host(doc), note, more))
+    itself = _self_import(reading)
+    if not reading.get("syntax"):
+        scope = "The catalog could not read the main header. Its imports are unknown."
+    elif not reading.get("ontology_iri") and len(lines) == 1:
+        scope = "The catalog recorded no ontology IRI for the main file. It cannot rule out imports."
+    elif len(lines) == 1:
+        scope = "" if itself else "The header reader recorded no imports for the main file."
+    elif all(item["loaded"] for item in graph["import_closure"]):
+        scope = ("The reader loaded these files together. Direct imports come from the main file. "
+                 "Indirect imports come through other files.")
+    else:
+        scope = ("The check could not confirm the whole set. These are the imports it recorded, "
+                 "directly or through other files. There may be more.")
+    if itself:
+        scope = "The main file imports itself. The count excludes the main file." + (" " + scope if scope else "")
+    return f'<p>{scope}</p><ul class="relations">{"".join(lines)}</ul>'
+
+
+def _version_pairs(pairs):
+    if not pairs:
+        return ""
+    lines = "".join(f'<p>Ontology IRI · {_value(iri)}<br>In the import · {_value(source)}<br>'
+                    f'In the listing · {_value(listed)}</p>' for iri, source, listed in sorted(pairs))
+    return ('<div class="notice"><strong>Different version IRIs</strong>'
+            '<p>These identifiers alone do not tell us whether the releases differ or which came first.</p>'
+            + lines + '</div>')
+
+
+def _importer_line(kind, item, source, note):
+    more = (f'<details><summary>Import IRI and date</summary><p>{_value(item["iri"])}</p>'
+            f'<p>Listed reading · {_date(source)}</p></details>')
+    return _member_line(kind, _peer(item["id"], item["name"]), _group_host(source), note, more)
+
+
+def _connections(row):
+    graph = row.get("connections")
+    if not graph:
+        return ""
+    reading = row["listed"]
+    pairs = set()
+    forward = _import_list(row, pairs)
+    parts = ['<section class="flow"><h2 id="imports">Files in the listed reading</h2>',
+             f'<p class="muted">Listed reading · {_date(reading)}</p>', forward, _version_pairs(pairs),
+             '</section><section class="flow"><h2 id="imported-by">Listings that import this ontology</h2>']
+    lines = []
+    pairs = set()
+    for field, kind in (("imported_by", "Direct"), ("imported_by_closure", "Indirect")):
+        for item in graph[field]:
+            source, doc = graph["sources"][item["id"]]
+            if item["level"] == "same-ontology-other-version":
+                pairs.add((doc["ontology_iri"], doc["version_iri"], reading["version_iri"]))
+            lines.append(_importer_line(kind, item, source, _MATCH[item["level"]]))
+    if lines:
+        parts.append("<p>Each listed reading below loaded a file with this ontology IRI. "
+                     "An indirect import goes through another file.</p>")
+        parts.extend(['<ul class="relations">', *lines, '</ul>', _version_pairs(pairs)])
+    elif not reading.get("ontology_iri"):
+        parts.append("<p>No ontology IRI was recorded for this file, so the catalog cannot identify importers.</p>")
+    elif not graph.get("uncounted"):
+        parts.append("<p>No other listing qualifies for the confirmed importer count.</p>")
+    if graph.get("uncounted"):
+        parts.append('<h3>Same ontology IRI, outside the count</h3>'
+                     '<p>These listings loaded a file with this ontology IRI. The bytes differ. '
+                     'At least one file has no version IRI to compare.</p><ul class="relations">')
+        for item, depth in graph["uncounted"]:
+            source, doc = graph["sources"][item["id"]]
+            if doc.get("version_iri"):
+                reason = "The main file on this page states no version IRI."
+            elif reading.get("version_iri"):
+                reason = "The import states no version IRI."
+            else:
+                reason = "Neither file states a version IRI."
+            parts.append(_importer_line("Direct" if depth == 1 else "Indirect", item, source, reason))
+        parts.append("</ul>")
+    parts.append('</section>')
+    return "".join(parts)
+
+
 def _detail(row, is_listing, other=None, records=None, assigned=None, book=None, import_keys=None):
     number = _number(row)
     key = _key(row) if is_listing or row.get("key") else None
@@ -2244,6 +2420,7 @@ def _detail(row, is_listing, other=None, records=None, assigned=None, book=None,
   {_simulation(row)}
   <p class="eyebrow">{banner}</p>
   <h1>{_value(title or label)}</h1>
+  {_import_counts(row, key, here=True) if is_listing else ""}
   {source}
   {_withdrawal(row)}
   {_listed_note(row)}
@@ -2257,7 +2434,7 @@ def _detail(row, is_listing, other=None, records=None, assigned=None, book=None,
   <a href="../../api/v1/{path}.json">View this record as JSON</a>
 </div>"""
     if is_listing:
-        body += _versions(row)
+        body += _connections(row) + _versions(row)
     if key:
         cards = "".join(_reading_card(title, r, row["listed"].get("ontology_iri")) for title, r in readings)
         note = ""
@@ -2326,6 +2503,32 @@ def listing(row):
     return _detail(row, True, import_keys=row.get("import_keys"))
 
 
+def _import_counts(row, key, *, here=False):
+    connections = row.get("connections")
+    if not connections or _withdrawn(row):
+        return ""
+    listed = row["listed"]
+    imports = connections["import_closure"]
+    importers = {item["id"] for field in ("imported_by", "imported_by_closure")
+                 for item in connections[field]}
+    n, m = len(imports), len(importers)
+    outgoing = f'{n} {"import" if n == 1 else "imports"} recorded'
+    if _self_import(listed):
+        outgoing = f'Imports itself · {n} other {"import" if n == 1 else "imports"}'
+    elif not n and (not listed.get("syntax") or not listed.get("ontology_iri")):
+        outgoing = "Imports unknown"
+    elif any(not (item.get("received") or {}).get("declares", {}).get("ontology_iri") for item in imports):
+        outgoing += " · Further imports unknown"
+    incoming = f'{m} confirmed {"importer" if m == 1 else "importers"}'
+    if not listed.get("ontology_iri") and not m:
+        incoming = "Importers unknown"
+    page = "" if here else f"ontologies/{key}/index.html"
+    context = "" if here else f' aria-describedby="name-{key}"'
+    return ('<p class="import-counts">'
+            f'<a href="{page}#imports"{context}>{outgoing}</a>'
+            f'<a href="{page}#imported-by"{context}>{incoming}</a></p>')
+
+
 def _entries(rows):
     cards = []
     for row in rows:
@@ -2358,14 +2561,47 @@ def _entries(rows):
         cards.append(f"""
 <li class="panel">
   <div class="row-heading">
-    <h3><a href="ontologies/{key}/index.html">{_value(title)}</a></h3>
+    <h3 id="name-{key}"><a href="ontologies/{key}/index.html">{_value(title)}</a></h3>
     <span class="label">{_practice(row)}{key}</span>
   </div>
-  <p>Listed reading · {version}</p>
+  <p>Listed reading · {version} · {_date(listed)}</p>
+  {_import_counts(row, key)}
   {status}
   <p><a href="ontologies/{key}/index.html#evidence">Check the evidence for {key}</a></p>
 </li>""")
     return '<ul class="entries">' + "".join(cards) + "</ul>"
+
+
+def _host_groups(listings):
+    from . import groups
+
+    hosts, hostless, unnamed = {}, [], []
+    for row in listings:
+        iri = row["listed"].get("ontology_iri")
+        if not iri:
+            unnamed.append(row)
+        elif host := groups.host(iri):
+            hosts.setdefault(host, []).append(row)
+        else:
+            hostless.append(row)
+
+    sets = [(_value(host), hosts[host]) for host in sorted(hosts)]
+    if hostless:
+        sets.append(("Ontology IRI without a host", hostless))
+    if unnamed:
+        sets.append(("No ontology IRI in the listed reading", unnamed))
+    sections, links = [], []
+    for i, (label, members) in enumerate(sets, 1):
+        count = len(members)
+        opened = " open" if count <= 10 else ""
+        links.append(f'<li><a href="#host-{i}">{label} ({count})</a></li>')
+        sections.append(f'<details class="host-group"{opened}><summary id="host-{i}">{label}'
+                        f' <span class="count">{count} {"listing" if count == 1 else "listings"}</span>'
+                        f'</summary>{_entries(members)}</details>')
+    if len(sets) > 4:
+        sections.insert(0, '<details class="host-menu"><summary>Jump to a group</summary>'
+                        f'<ul>{"".join(links)}</ul></details>')
+    return "".join(sections)
 
 
 def _run_summary(run, practice):
@@ -2401,7 +2637,7 @@ def _submission_form(url):
     return f'<p><a href="{escape(url)}">Open the submission form on GitHub</a></p>'
 
 
-def home(rows, run=None, submit_url=None):
+def home(rows, run=None, submit_url=None, *, grouped=True):
     listings, withdrawn, practice = [], [], []
     for row in rows:
         if row.get("key") and row.get("duplicate_of") is None:
@@ -2412,8 +2648,21 @@ def home(rows, run=None, submit_url=None):
             else:
                 listings.append(row)
     count = len(listings)
-    cards = _entries(listings) if listings else ""
-    if not listings and not withdrawn:
+    cards = ""
+    if listings:
+        if grouped:
+            cards = ('<p class="group-switch"><strong>Grouped by IRI host</strong>'
+                     '<a href="submission-order.html#listings">Show in submission order</a></p>'
+                     '<p>The host is the part like example.org in an ontology IRI. A shared host does not imply a common project, '
+                     'publisher or owner.</p>')
+        else:
+            cards = ('<p class="group-switch"><strong>Submission order</strong>'
+                     '<a href="index.html#listings">Group by IRI host</a></p>')
+        cards += ('<p class="muted">Counts cover direct and indirect imports in the listed readings. '
+                  'Recorded imports include failed requests. A confirmed importer loaded the ontology, '
+                  'possibly with a different version IRI.</p>')
+        cards += _host_groups(listings) if grouped else _entries(listings)
+    elif not withdrawn:
         cards = '<p class="muted">No real ontologies are listed yet.</p>'
     past = ""
     if withdrawn:
@@ -2436,13 +2685,14 @@ def home(rows, run=None, submit_url=None):
   <h1>{NAME}</h1>
   <p class="intro">Find ontologies and see which files the catalog read, when it checked them and what changed.</p>
   <p>An ontology IRI identifies an ontology. A version IRI identifies a particular version of it.</p>
-  {_run_summary(run, practice)}
-  <div class="links"><a href="#submit">How to submit an ontology</a>
+  <div class="links"><a href="#listings">Browse listings</a>
+    <a href="#submit">How to submit an ontology</a>
     <a href="api/v1/index.json">View the catalog as JSON</a></div>
+  {_run_summary(run, practice)}
 </div>
 <section class="flow">
   <div class="row-heading">
-    <h2>Listed ontologies</h2>
+    <h2 id="listings">Listed ontologies</h2>
     <span class="count">{count} {"listing" if count == 1 else "listings"}</span>
   </div>
   {cards}
@@ -2456,7 +2706,7 @@ def home(rows, run=None, submit_url=None):
   <p>Enter the public address of the ontology file once. Leave out passwords and access tokens.
   Keep the GitHub issue number to follow the check.</p>
 </section>"""
-    return _frame("Browse", "", body, "Catalog")
+    return _frame("Browse" if grouped else "Submission order", "", body, "Catalog")
 
 
 def about(*, preview=False):
@@ -2572,7 +2822,21 @@ def about(*, preview=False):
   or that the ontology is consistent.</p>
 </section>
 <section class="flow">
+  <h2>Which files go together?</h2>
+  <p>The main file and the files it imports, directly or through other files, form its import closure.
+  Each file keeps its own name and identifiers. The catalog follows up to five import steps and checks
+  up to 100 files, including the main file. It shows a known import even when a check stops short of it.</p>
+  <p>For each listing, look under “Files in the listed reading”. The catalog compares the exact ontology
+  IRIs in the two files. It reports matching file digests as “Same bytes”. Otherwise it compares version
+  IRIs when both are available. Different IRIs alone cannot tell us whether releases differ.</p>
+  <p>The count of confirmed importers includes each listing once, whether it imports the file directly
+  or through another file. Its reader must have loaded the file. The catalog must also match the bytes
+  or compare both version IRIs. Practice entries link only to each other.</p>
+  <p>Under Versions, “Imported by” shows where the catalog saw a file as an import.
+  It can include checks that did not confirm loading the files together.</p>
+</section>
+<section class="flow">
   <h2>What is still missing</h2>
-  <p>The site and API do not yet offer comparisons, ontology family information,
+  <p>The site and API do not yet offer comparisons,
   statistics beyond basic axiom counts, term search, classification or reasoning.</p>
 </section>""", "About")

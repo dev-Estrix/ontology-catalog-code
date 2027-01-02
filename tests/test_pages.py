@@ -131,6 +131,7 @@ class PageTests(unittest.TestCase):
         item = row()
         files = {
             "index.html": pages.home([item]),
+            "submission-order.html": pages.home([item], grouped=False),
             "about/index.html": pages.about(),
             "submissions/12/index.html": pages.submission(item),
             "ontologies/oc-qw234567/index.html": pages.listing(item),
@@ -409,7 +410,8 @@ class PageTests(unittest.TestCase):
 
     def test_about_covers_what_remains_outside_the_checks(self):
         text = Markup(pages.about()).text
-        for phrase in ("family information", "classification", "reasoning", "Request a correction or removal",
+        self.assertNotIn("family", text)
+        for phrase in ("classification", "reasoning", "Request a correction or removal",
                        "National Center for Ontological Research (NCOR)",
                        "one ontology header", "Guessed declarations", "term search", "comparisons",
                        "The catalog ties each claim to the files it read", "It never edits a file",

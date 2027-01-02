@@ -97,9 +97,10 @@ def intake(n, address, data, transport):
 
 def _visible(row):
     """A waiting submission shows identifiers, never text quoted from the file."""
-    # Derive both fields from the verified listing decisions at build time.
-    if "identity_notice" in row or "move" in row:
-        row = {key: value for key, value in row.items() if key not in ("identity_notice", "move")}
+    # Build navigation only from verified listings in this edition.
+    derived = {"identity_notice", "move", "connections"}
+    if derived.intersection(row):
+        row = {key: value for key, value in row.items() if key not in derived}
     if row["key"]:
         return row
     public = deepcopy(row)
@@ -178,11 +179,11 @@ def _with_versions(row, book, links):
 
 
 def _render(rows, site, run, base_url, preview, records=None, submitted=None):
-    from . import exchange, pages
+    from . import exchange, groups, pages
     from .register import frees_its_address, identity_notice
 
     def emit(route, html, record):
-        if preview and route in ("", "about"):
+        if preview and route in ("", "about", "submission-order.html"):
             banner = ('<p class="notice"><strong>Practice preview</strong> · '
                       'The ontologies, addresses, dates and check scenarios are invented. '
                       'The header reader ran on the example files. It looks for identifiers and imports. '
@@ -191,6 +192,9 @@ def _render(rows, site, run, base_url, preview, records=None, submitted=None):
                       'The preview shows selected days. It skips some daily checks. '
                       'The run count excludes submissions awaiting review and entries listed after that run.</p>')
             html = html.replace('<main class="wrap" id="main">', '<main class="wrap" id="main">' + banner, 1)
+        if route == "submission-order.html":
+            (site / route).write_text(html, encoding="utf-8")
+            return
         page = site / route / "index.html"
         page.parent.mkdir(parents=True, exist_ok=True)
         page.write_text(html, encoding="utf-8")
@@ -240,7 +244,8 @@ def _render(rows, site, run, base_url, preview, records=None, submitted=None):
             if key:
                 row = _with_versions(row, book, import_keys)
                 row["import_keys"] = import_keys
-                record, detail = exchange.listing(row), pages.listing(row)
+                # Exclude unavailable records before building links in either direction.
+                pages.listing(row)
                 exchange.index([row], None, base_url)
                 pages.home([row])
         except (ValueError, TypeError, KeyError, AttributeError, IndexError, OverflowError, RecursionError):
@@ -255,17 +260,22 @@ def _render(rows, site, run, base_url, preview, records=None, submitted=None):
         emit(route, submission, submission_record)
         if key:
             listed.append(row)
-            emit(f"ontologies/{key}", detail, record)
-    # The home page and API index share submission order, independent of filenames.
+    # Keep submission order in the index and within each group.
     listed.sort(key=lambda row: row["number"])
+    groups.attach(listed)
+    for row in listed:
+        emit(f'ontologies/{row["key"]}', pages.listing(row), exchange.listing(row))
     index = exchange.index(listed, run, base_url)
     index["unavailable_submissions"] = unavailable
     project = repository()
     url = project + "/issues/new?template=add-an-ontology.yml" if project else None
     home = pages.home(listed, run, submit_url=url)
+    ordered = None
+    if any(not row["practice"] and "connections" in row for row in listed):
+        ordered = pages.home(listed, run, submit_url=url, grouped=False)
+    warning = hub = ""
     if unavailable:
         warning = f'<p class="notice">The catalog could not display {len(unavailable)} records. Counts exclude them.</p>'
-        home = home.replace('<main class="wrap" id="main">', '<main class="wrap" id="main">' + warning)
     if preview:
         links = []
         for row in sorted(rows, key=lambda r: r["number"]):
@@ -299,8 +309,14 @@ def _render(rows, site, run, base_url, preview, records=None, submitted=None):
             links.append(f'<li><a href="submissions/{n}/index.html">{label} · submission #{n}</a></li>')
         hub = ('<section class="notice"><h2>Try the examples</h2>'
                f'<ul>{"".join(links)}</ul></section>')
-        home = home.replace('<section class="flow">', hub + '<section class="flow">', 1)
-    emit("", home, index)
+
+    def annotated(page):
+        page = page.replace('<main class="wrap" id="main">', '<main class="wrap" id="main">' + warning)
+        return page.replace('<section class="flow">', hub + '<section class="flow">', 1)
+
+    if ordered:
+        emit("submission-order.html", annotated(ordered), None)
+    emit("", annotated(home), index)
     emit("about", pages.about(preview=preview), exchange.about())
     return unavailable
 

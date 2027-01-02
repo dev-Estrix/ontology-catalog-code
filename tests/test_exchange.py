@@ -394,7 +394,10 @@ class ExchangeTests(unittest.TestCase):
         for record in (index, item, info):
             self.assertEqual(record["non_endorsement"], record["notice"])
             self.assertIn("endorsement", record["notice"])
-        for label in ("checks", "indicators", "family", "receipt", "license"):
+        self.assertNotIn("family", str(info))
+        for field in ("import_closure", "imported_by", "imported_by_closure"):
+            self.assertNotIn(field, info["not_yet_provided"]["entry"])
+        for label in ("checks", "indicators", "receipt", "license"):
             self.assertNotIn(label, item)
             self.assertIn(label, info["not_yet_provided"]["entry"])
         self.assertNotIn("schema_version", info["not_yet_provided"]["index"])
