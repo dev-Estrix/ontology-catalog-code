@@ -114,8 +114,15 @@ class ClosurePages(Forest, TestCase):
 
         self.assertEqual(index["unavailable_submissions"], [])
         self.assertEqual(index["counts"]["by_ontology_iri_host"], {})  # All three are practice entries.
-        self.assertEqual([item["import_count"] for item in index["ontologies"]], [0, 1, 2])
-        self.assertEqual([item["imported_by_count"] for item in index["ontologies"]], [2, 1, 0])
+        fields = ("import_closure", "imported_by", "imported_by_closure")
+        for item, expected in zip(index["ontologies"], [(0, 1, 1), (1, 1, 0), (2, 0, 0)], strict=True):
+            self.assertNotIn("import_count", item)
+            record = entry(item["id"])
+            for field, length in zip(fields, expected, strict=True):
+                count = item[field + "_count"]
+                self.assertIs(type(count), int)
+                self.assertEqual(count, length)
+                self.assertEqual(count, len(record[field]))
         self.assertEqual(entry(grove)["ontology_iri_host"], "example.org")
         a, b = entry(grove)["import_closure"]
         self.assertEqual((a["catalog_id"], a["link"]["level"], a["imported_by"]), (leaf, "same-bytes", None))
@@ -141,6 +148,9 @@ class ClosurePages(Forest, TestCase):
 
         register.withdraw(leaf, "retired", self.records, self.data)
         later = self.site("retired") / "api/v1/ontologies"
+        retired, = [r for r in load(later.parent / "index.json")["ontologies"] if r["id"] == leaf]
+        for field in fields:
+            self.assertNotIn(field + "_count", retired)
         self.assertEqual(load(later / f"{forest}.json")["imported_by"], [])
         self.assertEqual(load(later / f"{forest}.json")["imported_by_closure"][0]["id"], grove)
         self.assertIsNone(load(later / f"{grove}.json")["import_closure"][0]["catalog_id"])

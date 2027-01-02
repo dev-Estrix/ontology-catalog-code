@@ -204,8 +204,9 @@ def _summary(item, base):
     return {
         "id": key, "name": item["name"]["value"],
         **({"ontology_iri_host": item["ontology_iri_host"]} if "ontology_iri_host" in item else {}),
-        **({"import_count": len(item["import_closure"]),
-            "imported_by_count": len(item["imported_by"]) + len(item["imported_by_closure"])}
+        **({"import_closure_count": len(item["import_closure"]),
+            "imported_by_count": len(item["imported_by"]),
+            "imported_by_closure_count": len(item["imported_by_closure"])}
            if "import_closure" in item else {}),
         "ontology_iri": (item["ontology_iri"] or {}).get("value"),
         "version_iri": (item["version_iri"] or {}).get("value"),
@@ -368,9 +369,9 @@ def about():
             "The field is absent without a host. counts.by_ontology_iri_host counts active listings with a host "
             "and excludes practice entries.",
             "In active listings, import_closure gives the direct and indirect imports of the listed reading. "
-            "The main file is listed.documents[0]. import_count counts distinct import targets other than the main "
-            "file, even where a request failed or the check stopped before it. A zero count cannot rule out "
-            "imports in an unread header.",
+            "The main file is listed.documents[0]. import_closure_count counts distinct import targets other "
+            "than the main file, even where a request failed or the check stopped before it. A zero count cannot "
+            "rule out imports in an unread header.",
             "Each target keeps its first recorded iri, including any fragment. A query can be withheld as in "
             "listed.documents. depth counts import steps. imported_by is null for direct imports and otherwise "
             "gives the first parent address. loaded is true for a confirmed load, false for a missing or unread "
@@ -385,8 +386,8 @@ def about():
             "A null level gives no stronger evidence than "
             "the ontology IRI, if a match exists.",
             "At the top of an entry, imported_by lists confirmed direct importers. imported_by_closure lists "
-            "confirmed indirect importers without a confirmed direct link. imported_by_count counts the two "
-            "lists together. A name alone does not count. iri is the import IRI in the importing reading. "
+            "confirmed indirect importers without a confirmed direct link. Each count gives the length of the "
+            "list with the same name. A name alone does not count. iri is the import IRI in the importing reading. "
             "If several files qualify in one list, the catalog prefers matching bytes, then matching "
             "version IRIs, then different version IRIs.",
             "A reported load stands even when the readers disagree on an identifier. A reverse link requires "
