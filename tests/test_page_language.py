@@ -121,7 +121,8 @@ class PageLanguage(unittest.TestCase):
         self.assertIn("No real ontologies are listed yet.", text)
         self.assertIn("4 attempted · 3 read · 1 not received", text)
         self.assertNotIn("4 checked", text)
-        self.assertIn("kept for the National Center", Markup(pages.about()).text)
+        self.assertIn("a service to the ontology community", Markup(pages.about()).text)
+        self.assertNotIn("kept for", Markup(pages.about()).text)
 
     def test_xml_stop_index_follows_the_sparse_report(self):
         check = reading(3, None, "incomplete")

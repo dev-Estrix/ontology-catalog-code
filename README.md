@@ -1,6 +1,6 @@
 # Ontology Catalog
 
-The Ontology Catalog is a public list of ontologies, kept for the National Center for Ontological Research (NCOR). For each ontology it says where the ontology's file was found, what the file states about itself, and whether the file and the files that it imports could be retrieved and read on a given day. Each listing’s page shows the latest result recorded for it.
+The Ontology Catalog is a public list of ontologies, kept as a service to the ontology community. For each ontology it says where the ontology's file was found, what the file states about itself, and whether the file and the files that it imports could be retrieved and read on a given day. Each listing’s page shows the latest result recorded for it.
 
 GitHub schedules an automatic check at 05:17 UTC each day, with two more chances at 11:43 and 18:29 UTC. GitHub can delay or miss a start. Once the day’s scheduled check is complete, later starts skip it. If the catalog could not check every listing, the next start tries those still due. A server pause that prevented a request, a damaged result or a catalog fault leaves a listing due. If the catalog cannot verify its progress, it checks all listings again. A manual check runs independently.
 

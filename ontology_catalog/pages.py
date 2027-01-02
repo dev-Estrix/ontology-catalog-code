@@ -3481,7 +3481,8 @@ def about(*, preview=False):
     return _frame("About", "../", f"""
 <div class="flow">
   <h1>About the catalog</h1>
-  <p class="intro">This catalog is kept for the National Center for Ontological Research (NCOR).
+  <p class="intro">This catalog is a service to the ontology community.
+  Inclusion in it does not imply endorsement or certification by the National Center for Ontological Research (NCOR).
   Each reading describes an ontology file at the time of a check. A publisher can change that file later.</p>
   <a href="../api/v1/about.json">View the catalog information as JSON</a>
 </div>
