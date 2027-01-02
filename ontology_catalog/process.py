@@ -1,6 +1,6 @@
 """Work area of the read-only job. It never writes catalog decisions."""
 
-from contextlib import nullcontext
+from contextlib import contextmanager, ExitStack, nullcontext
 from datetime import datetime
 import shutil
 import subprocess
@@ -8,7 +8,7 @@ from time import monotonic, sleep
 
 from . import evidence
 from .disclosure import protect
-from .axioms import StructuralReader, check_isolation
+from .axioms import StepFault, StructuralReader, check_isolation
 from .evidence import digest, load, require
 from .files import save
 from .fetch import check_address
@@ -19,6 +19,8 @@ from .stops import explain, place
 RUN_SECONDS = 100 * 60
 # No record of a run is public before its end. Never let one server's pauses hold back all the others for long.
 PAUSE_SECONDS = 10 * 60
+# What a failed axiom step can add to both readings of a record. So the header's facts stay, however many they are.
+RESERVE = 8 * 1024
 
 
 def _stopped(code, rule=None):
@@ -88,7 +90,7 @@ def fetch(job, work, transport):
         folder = work / str(i)
         try:
             header = _transfer(folder, item, job["kind"] == "intake", transport, blocked)
-            require(len(evidence.packed(header)) + 1 <= evidence.MAX_RESULT)
+            require(_fits(header, RESERVE))
         except Exception as error:
             header = {"submitted": evidence.fault(), "alternate": None}
             faults[str(item["ref"])] = place(error)
@@ -122,20 +124,83 @@ def fetch(job, work, transport):
     return report
 
 
-def _read(folder, headers, reader):
-    if headers is None or not headers["documents"]:
-        return headers
-    docs = [doc for doc in headers["documents"] if doc["syntax"]]
-    if not docs:
-        return headers
-    try:
-        result = evidence.combine(headers, reader(folder, headers["documents"]))
-    except subprocess.TimeoutExpired:
-        result = evidence.reader_limit(headers, "axiom-time")
-    except MemoryError:
-        result = evidence.reader_limit(headers, "axiom-memory")
-    result.pop("withheld_values", None)
-    return protect(dict(result, checked_at=utc_now()))
+def _fits(result, reserve=0):
+    return len(evidence.packed(result)) + 1 + reserve <= evidence.MAX_RESULT
+
+
+class _Part:
+    """One address of a submission or a listing. What its header reader found stays, whatever then fails."""
+
+    def __init__(self, folder, headers, reader):
+        self.headers, self.report, self.failure, self.faults = headers, None, None, []
+        self.read = bool(headers) and any(doc["syntax"] for doc in headers["documents"])
+        if self.read:
+            try:
+                self.report = reader(folder, headers["documents"])
+            except subprocess.TimeoutExpired:
+                self.failure = "axiom-time", None
+            except MemoryError:
+                self.failure = "axiom-memory", None
+            except Exception as error:
+                self.fail(error, error.args[0] if isinstance(error, StepFault) else None)
+            self.checked_at = utc_now()
+
+    def fail(self, error, fault):
+        self.faults.append(place(error))
+        self.report, self.failure = None, ("axiom-reader-stop", fault)
+
+    def _dated(self, result):
+        result.pop("withheld_values", None)
+        return protect(dict(result, checked_at=self.checked_at))
+
+    def reading(self):
+        if not self.read:
+            return self.headers
+        if self.report is not None:
+            try:
+                return self._dated(evidence.combine(self.headers, self.report))
+            except Exception as error:
+                self.fail(error, "report-refused")
+        return self._dated(evidence.step_failed(self.headers, *self.failure))
+
+    def shorten(self, examples):
+        """Give up the examples of the report, or all of it."""
+        if examples:
+            self.report = evidence.without_examples(self.report)
+        else:
+            self.report, self.failure = None, ("axiom-reader-stop", "record-too-large")
+
+
+def _readings(ref, parts):
+    """Both readings as one record. If it is too large, examples go first, and only then a report."""
+    while True:
+        result = {"ref": ref} | {name: part.reading() for name, part in parts.items()}
+        if _fits(result):
+            return result
+        reports = {name: result[name]["owl"] for name, part in parts.items() if part.report is not None}
+        wordy = [name for name, report in reports.items() if evidence.has_examples(report)]
+        # The larger one is shortened first. Then the other one can perhaps stay as it is.
+        longest = max(wordy or reports, key=lambda name: len(evidence.packed(reports[name])))
+        parts[longest].shorten(bool(wordy))
+
+
+@contextmanager
+def _prepared(robot):
+    """The axiom reader. Where it cannot be prepared, each file is told so, and the run still fails at its end."""
+    fault, failure = "not-isolated", None
+    with ExitStack() as stack:
+        try:
+            check_isolation()
+            fault = "not-started"
+            reader = stack.enter_context(StructuralReader(robot))
+        except Exception as error:
+            failure = error
+
+            def reader(folder, documents):
+                raise StepFault(fault)
+        yield reader
+    if failure:
+        raise failure
 
 
 def read(work, robot, *, fixture_reader=None):
@@ -147,23 +212,19 @@ def read(work, robot, *, fixture_reader=None):
     items = job["items"]
     completed, faults = 0, {}
     if items:
-        if fixture_reader is None:
-            check_isolation()
-        context = nullcontext(fixture_reader) if fixture_reader else StructuralReader(robot)
-        with context as reader:
+        with nullcontext(fixture_reader) if fixture_reader else _prepared(robot) as reader:
             for i, item in enumerate(items):
-                folder = work / str(i)
+                folder, parts, places = work / str(i), {}, []
                 if not (folder / "headers.json").exists():
                     break
                 try:
                     headers = load(folder / "headers.json")
-                    first = _read(folder / "source", headers["submitted"], reader)
-                    alternate = _read(folder / "alternate", headers["alternate"], reader)
-                    result = {"ref": item["ref"], "submitted": first, "alternate": alternate}
-                    require(len(evidence.packed(result)) + 1 <= evidence.MAX_RESULT)
+                    for name, files in (("submitted", "source"), ("alternate", "alternate")):
+                        parts[name] = _Part(folder / files, headers[name], reader)
+                    result = _readings(item["ref"], parts)
                 except Exception as error:
                     result = {"ref": item["ref"], "submitted": evidence.fault(), "alternate": None}
-                    faults[str(item["ref"])] = place(error)
+                    places.append(place(error))
                 finally:
                     # Paths are ordinal numbers in this job's temporary directory.
                     for name in ("source", "alternate"):
@@ -171,6 +232,8 @@ def read(work, robot, *, fixture_reader=None):
                         if path.is_dir() and not path.is_symlink():
                             shutil.rmtree(path)
                 save(out / f"result-{i}.json", result)
+                if places := places or [found for part in parts.values() for found in part.faults]:
+                    faults[str(item["ref"])] = places[0]
                 completed += 1
     save(out / "summary.json", summary)
     return _report("checked", completed, items, faults)

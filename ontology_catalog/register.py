@@ -7,7 +7,8 @@ from urllib.parse import unquote, urlsplit
 from . import earlier, history, keys
 from .catalog import number, submissions
 from .disclosure import WITHHELD
-from .evidence import MAX_RESULT, digest, has_file, load, packed, require, same_ontology, successful, utc, validate
+from .evidence import MAX_RESULT, digest, has_file, load, packed, require, same_ontology, step_lost
+from .evidence import successful, utc, validate
 from .files import comment, replace, save
 from .pages import NOTICE, november_notice
 from .reading import target, utc_now, repository
@@ -72,6 +73,11 @@ def pending(n, address, submitted, alternate=None):
     }
 
 
+def _beside(row):
+    """The latest attempt at a submission did not replace its earlier readings, and no label lets it replace them."""
+    return not row["key"] and row["latest"] not in (row.get("submitted", row["latest"]), row.get("alternate"))
+
+
 def at_entered(row):
     """Give an unlisted submission as it stands at the address entered, whatever the file's own ontology IRI returned.
 
@@ -82,6 +88,8 @@ def at_entered(row):
     if row.get("retry_submitted"):
         # At the last check the ontology IRI alone stopped. The newer reading waits beside the pair that was kept.
         row = dict(row, submitted=row["retry_submitted"], alternate=latest)
+    elif _beside(row):
+        return dict(row, listed_address=row["address"])
     elif not alternate or latest != alternate:
         row = dict(row, submitted=latest)
     row = dict(row, latest=row["submitted"], listed_address=row["address"])
@@ -96,7 +104,7 @@ def can_be_listed(row):
     A row that still waits for its second request at the chosen ontology IRI has no settled address.
     """
     latest = row["latest"]
-    return (has_file(latest) and not row.get("retry_submitted")
+    return (has_file(latest) and not row.get("retry_submitted") and not _beside(row)
             and latest["documents"][0]["asked"] == target(row.get("listed_address") or row["address"]))
 
 
@@ -502,14 +510,16 @@ def approve(n, address, records, data, answer, marker, *, decided_at=None, said=
     if key and repair:
         save(ref, before)
         return finish(f"The record for {key} is in place. No new key was issued and no newer reading was selected.", key)
-    ready = can_be_listed(row)
+    # Nor does such an attempt replace the listed reading of a listing, if that one has its report.
+    ready = can_be_listed(row) and not (key and step_lost(row["latest"]) and "owl" in row["listed"])
     if decided_at is not None and _recorded(row) > decided_at:
         advice = ("review it, then set the label again." if ready else
                   "see there why it cannot be listed yet, and the next step.")
         return finish(f"The check of {row['latest']['checked_at']} was recorded after the curator’s decision. "
                       f"No listing changed. When the page shows that check, {advice}")
     if not ready:
-        why = ("The catalog’s own program stopped at the latest check." if row["latest"]["outcome"] == "error" else
+        why = ("The catalog’s own program stopped at the latest check."
+               if row["latest"]["outcome"] == "error" or step_lost(row["latest"]) else
                "The address entered gave no complete ontology file at the latest check."
                if as_entered and not has_file(row["latest"]) else
                "The latest check received no complete ontology file." if not has_file(row["latest"]) else

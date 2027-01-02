@@ -57,6 +57,10 @@ _STOPS = {
     "axiom-memory": (
         "The axiom reader reached its memory limit.",
         "Review the reader’s memory limit.", _MAINTAINER),
+    "axiom-reader-stop": (
+        "The header reader read the main file. The axiom step gave no result that the catalog could use, so nothing is "
+        "said here of the file’s statements. The cause is not established.",
+        "No change to the file is asked for.", _MAINTAINER),
     "host-not-found": (
         "The catalog could not obtain a network address for this host name.", "Check the host name and try again later.", _MAINTAINER),
     "host-not-public": (
@@ -227,6 +231,31 @@ _NETWORK = {
     "reserved": "an address outside the ranges the catalog treats as public",
 }
 
+# How the axiom step can fail through the catalog's own doing, where the program knows it: where it stopped, and why.
+STEP_FAULTS = {
+    "not-isolated": (
+        "The check stopped before the axiom reader started.",
+        "The catalog could not confirm that the reader was isolated."),
+    "not-started": (
+        "The check stopped before the axiom reader started.",
+        "The catalog could not start the reader."),
+    "copy-lost": (
+        "The check stopped before the axiom reader started.",
+        "The catalog lost access to its own copy of a file."),
+    "input-refused": (
+        "The check stopped before the axiom reader read a file.",
+        "The reader could not use the catalog’s own list of the files."),
+    "report-refused": (
+        "The check stopped at the axiom reader’s report.",
+        "The report did not pass the catalog’s own test."),
+    "report-too-large": (
+        "The check stopped at the axiom reader’s report.",
+        "The report exceeded the catalog’s size limit for one report."),
+    "record-too-large": (
+        "The check stopped at the record of its result.",
+        "The axiom reader gave its report. With it, the record of this check would have exceeded the catalog’s size "
+        "limit."),
+}
 _DETAILS = {
     ("host-not-found", "no-address"): (
         "The host name lookup returned no network address.",
@@ -449,6 +478,12 @@ def explain(code, *, imported=False, status=None, detail=None, redirected=False,
                      else "The catalog received no ontology file.")
     elif code == "catalog-error":
         where = "The catalog could not record a reliable reading."
+    elif code == "axiom-reader-stop":
+        where = "The check stopped in the axiom step."
+        if type(detail) is dict and detail.get("fault") in STEP_FAULTS:
+            where, cause = STEP_FAULTS[detail["fault"]]
+            cause = "The header reader read the main file. " + cause
+            remedy = "This step calls for no change to the file."
     else:
         where = f"The check stopped while examining {what}."
     return dict(code=code, where=where, cause=cause, remedy=remedy, actor=actor)

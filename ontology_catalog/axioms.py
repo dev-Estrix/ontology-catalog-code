@@ -10,10 +10,16 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 
-from .evidence import MAX_RESULT, READER, READER_SHA256, decode, require, load
+from .evidence import MAX_RESULT, READER, READER_SHA256, decode, load, packed, require
 from .fetch import shown
 
 SOURCE = Path(__file__).with_name("ReadAxioms.java")
+# More than a report can hold: 100 files, with 60 examples each. The record has a limit of its own.
+MAX_REPORT = 16 * MAX_RESULT
+
+
+class StepFault(Exception):
+    """The axiom step failed through the catalog's own doing. The word of stops.STEP_FAULTS says how."""
 
 
 def check_isolation():
@@ -85,19 +91,42 @@ class StructuralReader:
         self.workspace.cleanup()
 
     def __call__(self, directory, documents):
-        check_isolation()
-        result = subprocess.run(
-            ["java", "-Xmx1500m", "-XX:+ExitOnOutOfMemoryError", "-XX:-UsePerfData", "-Djava.awt.headless=true",
-             "-cp", self.classpath, "ReadAxioms"],
-            input=payload(directory, documents), cwd=self.workspace.name,
-            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=self.environment,
-            timeout=READER["timeout_seconds"], check=False,
-        )
+        try:
+            check_isolation()
+        except Exception:
+            raise StepFault("not-isolated") from None
+        try:
+            files = payload(directory, documents)
+        except Exception:
+            raise StepFault("copy-lost") from None
+        try:
+            result = subprocess.run(
+                ["java", "-Xmx1500m", "-XX:+ExitOnOutOfMemoryError", "-XX:-UsePerfData", "-Djava.awt.headless=true",
+                 "-cp", self.classpath, "ReadAxioms"],
+                input=files, cwd=self.workspace.name,
+                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=self.environment,
+                timeout=READER["timeout_seconds"], check=False,
+            )
+        except OSError:
+            raise StepFault("not-started") from None
         if result.returncode == 3:
             raise MemoryError
         require(result.returncode == 0)
-        require(0 < len(result.stdout) <= MAX_RESULT)
+        if len(result.stdout) > MAX_REPORT:
+            raise StepFault("report-too-large")
         report = decode(result.stdout)
+        if report.get("code") == "axiom-input":
+            raise StepFault("input-refused")
+        # Its own word for a fault that it cannot name.
+        require(report.get("code") != "axiom-reader")
+        try:
+            return self._checked(report)
+        except Exception:
+            raise StepFault("report-refused") from None
+
+    def _checked(self, report):
+        # This fails for half of a sign, which no record can hold.
+        packed(report)
         for row in report["documents"]:
             # It reports the imports of every header in a file. Two of them can differ in their queries alone.
             row["imports"] = sorted({shown(name) for name in row["imports"]})

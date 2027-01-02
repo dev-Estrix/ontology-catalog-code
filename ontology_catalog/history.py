@@ -52,6 +52,9 @@ def read_otherwise(row):
     before, after = ({reader["name"]: reader for reader in reading["readers"]} for reading in (listed, latest))
     pairs = [(before[name], after[name]) for name in before.keys() & after.keys()]
     first, second = _facts(listed), _facts(latest)
+    if not (listed.get("owl") and latest.get("owl")):
+        # Without a report nothing was read otherwise. Only the header's facts can differ here.
+        first, second = ({file: facts[:2] for file, facts in found.items()} for found in (first, second))
     if (all(one == other for one, other in pairs)
             or all(first[file] == second[file] for file in first.keys() & second.keys())):
         return ""
@@ -150,10 +153,12 @@ MOST_IMPORT_BYTES = 64 * 1024
 def reason(row):
     """Say why a check stopped. A line keeps the code and no sentence, so that a sentence can be corrected later.
 
-    Nor does it keep the detail of a stop, so it cannot say on which side a broken connection broke.
+    Nor does it keep the detail of a stop, so it cannot say on which side a broken connection broke. It does say how
+    the axiom step failed through the catalog's own doing.
     """
     try:
-        words = explain(row["code"], status=row["status"], imported=row["imported"])
+        words = explain(row["code"], status=row["status"], imported=row["imported"],
+                        detail={"fault": row.get("axiom_fault")})
     except KeyError:
         # No stop, or a code that the program has retired since.
         return None
@@ -211,6 +216,9 @@ def _event(reading, earlier, recorded_at):
         **({"recorded_at": recorded_at} if recorded_at else {}),
         "status": status, "imported": imported,
         "received": received, "read": read,
+        # The stop of the axiom step has a place of its own, since an import can have stopped the same check.
+        **({"axiom_code": reading["axiom_stop"]["code"]} if "axiom_stop" in reading else {}),
+        **({"axiom_fault": reading["axiom_fault"]} if "axiom_fault" in reading else {}),
         **kept,
         "fingerprint": None if reading["stop"] else reading["fingerprint"],
         "answered_sha256": finals(docs),
@@ -287,12 +295,17 @@ def _verify(row, earlier):
     require(row["received"] is (None if row["outcome"] == "error" else bool(row["root_sha256"])))
     require(not row["read"] or row["received"] and row["outcome"] in ("complete", "incomplete"))
     require(row["outcome"] != "complete" or row["read"])
+    for field in ("axiom_code", "axiom_fault"):
+        require(field not in row or row["outcome"] == "refused" and type(row[field]) is str
+                and re.fullmatch("[a-z][a-z0-9-]+", row[field]))
+    require("axiom_fault" not in row or "axiom_code" in row)
     require(row["event_sha256"] == digest({k: v for k, v in row.items() if k != "event_sha256"}))
 
 
 def load_history(history_file: Path) -> list[dict]:
-    """Give each line of the checked chain with the present sentence for its stop."""
-    return [dict(row, reason=reason(row)) for row in _stored(history_file)]
+    """Give each line of the checked chain with the present sentence for its stop, and for that of the axiom step."""
+    return [dict(row, reason=reason(row), **({"axiom_reason": reason(dict(row, code=row["axiom_code"]))}
+                                             if "axiom_code" in row else {})) for row in _stored(history_file)]
 
 
 def _stored(history_file):

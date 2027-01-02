@@ -9,7 +9,7 @@ from . import keys
 from .reading import MAX_TOTAL, MAX_BYTES, header_settings, reading, target
 from .checks import _name, validate_documents
 from .disclosure import counted
-from .stops import ONLY_TOGETHER, TOGETHER_REMEDY, explain
+from .stops import ONLY_TOGETHER, STEP_FAULTS, TOGETHER_REMEDY, explain
 from .fetch import WORDS, RULES
 
 READER_SHA256 = "16a73c074f3df359a7338a84b4e0788785fe06117f931bb9796e9619ea776105"
@@ -109,6 +109,9 @@ def _compare(report, docs):
     if report.get("code") in XML_STOPS:
         fields.add("xml_stop_index")
         require(count(xml_stop) and xml_stop < len(docs) and docs[xml_stop]["syntax"] in ("RDF/XML", "OWL/XML"))
+    if "examples_left_out" in report:
+        fields.add("examples_left_out")
+        require(report["examples_left_out"] is True and without_examples(report) == report)
     require(set(report) == fields)
     require(report["owlapi_version"] == "4.5.29")
     require(type(report["root_alone"]) is bool and type(report["with_imports"]) is bool)
@@ -202,6 +205,19 @@ def successful(value, identity):
                         for r, d in zip(report["documents"], value["documents"])))
 
 
+_EXAMPLES = ("guessed_examples", "unparsed_examples", "undeclared_examples")
+
+
+def has_examples(report):
+    return any(row[key] for row in report["documents"] for key in _EXAMPLES)
+
+
+def without_examples(report):
+    """The report where it is too large for a record. Its counts say what was found, and its examples only show it."""
+    return dict(report, examples_left_out=True,
+                documents=[row | {key: [] for key in _EXAMPLES} for row in report["documents"]])
+
+
 def combine(headers, report):
     """Keep file claims apart from process faults and proposed identity decisions."""
     require(headers["outcome"] in ("header-only", "refused"))
@@ -268,12 +284,35 @@ def _reader_stop(code, report, docs):
 
 
 def reader_limit(headers, code):
+    """How earlier readings recorded a limit of the axiom reader. It covered a stop that the header reader had found."""
     require(code in ("axiom-time", "axiom-memory"))
     reason = explain(code)
     if len(headers["documents"]) > 1:
         reason["where"] = "The axiom reader stopped while checking the submitted file and its imports."
     return dict(headers, readers=[HEADER, READER], outcome="refused", stop=reason,
                 fingerprint=None, previous_stop=headers["stop"])
+
+
+def step_lost(reading):
+    """The axiom step failed by the catalog's own fault, or for a cause that nobody has established."""
+    return reading.get("axiom_stop", {}).get("code") == "axiom-reader-stop"
+
+
+def step_failed(headers, code, fault=None):
+    """The reading holds no report of the axiom step. What the header reader found does not depend on it, and its own
+    stop stays."""
+    require(code in ("axiom-time", "axiom-memory", "axiom-reader-stop"))
+    require(fault is None or code == "axiom-reader-stop" and fault in STEP_FAULTS)
+    reason = explain(code, detail={"fault": fault})
+    if code != "axiom-reader-stop":
+        # Only the files with a header that could be read were given to it.
+        imported = sum(bool(doc["syntax"]) for doc in headers["documents"][1:])
+        files = f" and {imported} imported file{'s' if imported > 1 else ''}" if imported else ""
+        reason["where"] = f"The axiom reader stopped while checking the main file{files}."
+    # A reader that never started has read nothing, under none of its settings.
+    readers = [HEADER] if fault in ("not-isolated", "not-started", "copy-lost") else [HEADER, READER]
+    return dict(headers, readers=readers, outcome="refused", stop=headers["stop"] or reason, fingerprint=None,
+                previous_stop=headers["stop"], axiom_stop=reason, **({"axiom_fault": fault} if fault else {}))
 
 
 def fault():
@@ -331,7 +370,10 @@ def validate(value, address, *, headers_allowed=False):
         headers = counted(reading(docs, stop=value["previous_stop"], reader=HEADER))
         headers["checked_at"] = stamp
         validate(headers, address, headers_allowed=True)
-        result = reader_limit(headers, value["stop"]["code"])
+        if "axiom_stop" in value:
+            result = step_failed(headers, value["axiom_stop"]["code"], value.get("axiom_fault"))
+        else:
+            result = reader_limit(headers, value["stop"]["code"])
     elif not docs:
         code = value["stop"]["code"]
         require(code in ("address-not-accepted", "address-query", "open-limit", "retry-later", "run-limit",

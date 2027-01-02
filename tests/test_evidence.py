@@ -380,8 +380,9 @@ class EvidenceTests(TestCase):
         with TemporaryDirectory() as temp, patch.object(axioms.subprocess, "run") as call:
             reader = axioms.StructuralReader(Path(temp) / "example.jar")
             with patch.object(axioms, "check_isolation", side_effect=PermissionError) as guard:
-                with self.assertRaises(PermissionError):
+                with self.assertRaises(axioms.StepFault) as stop:
                     reader(Path(temp), [])
+                self.assertEqual(stop.exception.args, ("not-isolated",))
                 guard.assert_called_once()
             call.assert_not_called()
 

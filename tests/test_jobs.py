@@ -1356,7 +1356,7 @@ class Jobs(TestCase):
         self.source.routes[ROOT] = 404, b""
         self.assertNotIn("refused", self.submit())
         self.assertEqual(catalog.submissions(self.data)[1]["latest"]["outcome"], "refused")
-        with patch.object(process, "_read", side_effect=ValueError("local fault")):
+        with patch.object(process, "_readings", side_effect=ValueError("local fault")):
             self.assertNotIn("refused", self.submit(2, LEAF))
         self.assertEqual(catalog.submissions(self.data)[2]["latest"]["outcome"], "error")
 
@@ -1551,9 +1551,12 @@ class Jobs(TestCase):
         def unable(folder, documents):
             raise ValueError("hidden words")
 
-        process.fetch(job, self.folder / "other", self.source)
-        report = process.read(self.folder / "other", None, fixture_reader=unable)
-        self.assertRegex(report["faults"]["7"], LINES)
+        for folder, reader in (("other", unable), ("third", simulated_reader)):
+            process.fetch(job, self.folder / folder, self.source)
+            with patch.object(process, "_readings", side_effect=ValueError("hidden words")) if folder == "third" else (
+                    patch.object(process, "RUN_SECONDS", process.RUN_SECONDS)):
+                report = process.read(self.folder / folder, None, fixture_reader=reader)
+            self.assertRegex(report["faults"]["7"], LINES)
 
         out = StringIO()
         with patch("ontology_catalog.__main__.run", side_effect=ValueError("hidden words")), redirect_stdout(out):
@@ -1941,8 +1944,8 @@ class Jobs(TestCase):
         from ontology_catalog.evidence import MAX_RESULT
         self.assertEqual(MAX_RESULT, 1024 * 1024)
         large = "x" * MAX_RESULT
-        for n, boundary in enumerate(("_transfer", "_read"), 1):
-            with self.subTest(boundary=boundary), patch.object(process, boundary, return_value={"field": large}):
+        for n, (where, boundary) in enumerate(((process, "_transfer"), (process._Part, "reading")), 1):
+            with self.subTest(boundary=boundary), patch.object(where, boundary, return_value={"field": large}):
                 self.submit(n)
                 reading = catalog.submissions(self.data)[n]["latest"]
                 self.assertEqual(reading["outcome"], "error")

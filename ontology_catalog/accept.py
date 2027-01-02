@@ -8,7 +8,7 @@ import re
 from .catalog import number, submissions, version_book
 from . import history, keys, waits
 from .disclosure import check_runner, protect
-from .evidence import MAX_RESULT, fault, has_file, load, packed, require, utc, validate
+from .evidence import MAX_RESULT, fault, has_file, load, packed, require, step_lost, utc, validate
 from .files import comment, save
 from .jobs import address_stop, binding, check_plan, next_check, plan, secondary
 from .reading import target, utc_now
@@ -242,24 +242,27 @@ def _pending_attempt(number, address, first, alternate, previous):
     require(not previous["key"] and not previous.get("duplicate_of"))
     # Only retry_submitted identifies latest as a stop at the chosen IRI.
     failed_at = previous.get("pending_iri_stop_at")
-    if previous.get("retry_submitted") and not _main_paused(previous["latest"]):
+    if previous.get("retry_submitted") and not (_main_paused(previous["latest"]) or step_lost(previous["latest"])):
         failed_at = previous["latest"]["checked_at"]
-    if _missing_main(first) and not has_file(first):
+    # An attempt that failed in the axiom step, but not for a cause in the file, replaces no reading with its report.
+    lost = step_lost(first) and "owl" in previous["submitted"]
+    if lost or _missing_main(first) and not has_file(first):
         # A failed retry must not authorize listing either older reading.
         kept = dict(previous, latest=first)
         kept.pop("retry_submitted", None)
-        if failed_at and (_main_paused(first) or first["outcome"] == "error"):
+        if failed_at and (_main_paused(first) or first["outcome"] == "error" or lost):
             kept["pending_iri_stop_at"] = failed_at
         else:
             kept.pop("pending_iri_stop_at", None)
         return kept
     iri = first["ontology_iri"]
     chosen = previous.get("alternate")
-    if (alternate and _missing_main(alternate) and chosen and iri
+    lost = bool(alternate and chosen) and step_lost(alternate) and "owl" in chosen
+    if (alternate and (_missing_main(alternate) or lost) and chosen and iri
             and iri == previous["listed_address"] == candidate(previous["submitted"], chosen)[0]):
-        # Keep the latest stop to block approval. A pause neither counts as
-        # a failure nor erases the date of an earlier one.
-        if _main_paused(alternate) or not failed_at:
+        # Keep the latest stop to block approval. Neither a pause nor a failed axiom step counts as a failure at the
+        # ontology IRI, and neither erases the date of an earlier one.
+        if _main_paused(alternate) or lost or not failed_at:
             kept = dict(previous, retry_submitted=first, latest=alternate)
             if failed_at:
                 kept["pending_iri_stop_at"] = failed_at
@@ -377,7 +380,7 @@ def accept(args):
             comment(args.comment, _intake(args, expected, results))
     else:
         rows = active(args.records, args.data)
-        report["catalog_errors"] = sum(first["outcome"] == "error" for _, first, _ in results)
+        report["catalog_errors"] = sum(first["outcome"] == "error" or step_lost(first) for _, first, _ in results)
         for item, first, _ in results:
             recheck(args.data, rows[item["ref"]], first, utc_now())
         # If the next run could not read what this one recorded, stop here, and nothing is published.

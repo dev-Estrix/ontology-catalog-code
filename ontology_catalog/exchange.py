@@ -268,7 +268,7 @@ def about():
             "ontology IRI that led to a change of candidate address. The later check, recorded in alternate, "
             "changed the candidate address to the entered address. Listing still requires a curator’s decision.",
             "A curator can list a file in any format once it arrives, even when the check stops. "
-            "The outcome refused means the check read no axioms. The listing still shows the evidence.",
+            "The outcome refused means that the reading holds no axiom counts. The listing still shows the evidence.",
             "In history, received is true when the catalog recorded a digest of the main response body, "
             "even for a web page or an empty response. It is false without a digest and null on a catalog error. "
             "When imported is false, the codes web-page and empty-body mean no main file arrived. "
@@ -307,6 +307,21 @@ def about():
             "Older records lack it.",
             "Each full reading records the files it checked in documents. For an import, look there for its own "
             "version_iri and sha256.",
+            "If axiom_stop is present in a reading, the reading holds no report of the axiom step, and axiom_stop says "
+            "why. It has the fields of stop. The stop of the reading is then what the header reader met, such as an "
+            "import that did not arrive, or else the same as axiom_stop. Older readings can have previous_stop without "
+            "axiom_stop. Their stop is that of the axiom step.",
+            "If axiom_fault is present beside axiom_stop, the failure was the catalog’s own: not-isolated, "
+            "not-started, copy-lost, input-refused, report-refused, report-too-large, or record-too-large. Without it, "
+            "the cause of an axiom-reader-stop is not established.",
+            "An unlisted submission keeps its earlier readings in submitted and alternate if a later attempt ends with "
+            "the code axiom-reader-stop in axiom_stop. See latest for that attempt. The next check that ends otherwise "
+            "replaces them.",
+            "In a history event, axiom_code is the code of axiom_stop, if that check had one. The code of the event "
+            "can then be that of an import. axiom_reason gives the current explanation, and axiom_fault stands as in "
+            "the reading. Older events lack them.",
+            "If examples_left_out is true in owl, the report was too large for the record. The catalog kept its counts "
+            "and left out its examples.",
             "If local_names is present on a document, the file has a reference that looks like a path on one computer. "
             "The catalog keeps the counts of its axiom reading and leaves out the examples.",
             "If encoding is present on a document, the file is in that encoding and not in UTF-8. Beside the stop "
@@ -374,7 +389,7 @@ def about():
             "An absent import load result gives no evidence that the import loaded.",
             "The catalog never edits an ontology. It records requests, responses, dates and digests.",
             "Complete means both readers read the full scope without a reported gap.",
-            "Incomplete means some axioms were read but a gap remains. Refused means no axioms were read.",
+            "Incomplete means some axioms were read but a gap remains. Refused means that no axiom count is recorded.",
             "As read limits a claim to the stated files, readers and caveats.",
             "A file check cannot establish logical consistency.",
         ],

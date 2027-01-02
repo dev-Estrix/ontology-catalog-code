@@ -268,7 +268,7 @@ class Courses(TestCase):
             self.submit(n, address)
             self.assertIsNone(self.approve(n, address))
             self.assertIn("received no complete ontology file. Nothing is listed yet.", self.reply.read_text())
-        with patch.object(process, "_read", side_effect=RuntimeError):
+        with patch.object(process, "_readings", side_effect=RuntimeError):
             self.submit(4, ROOT)
         self.assertIsNone(self.approve(4, ROOT))
         self.assertIn("own program stopped at the latest check", self.reply.read_text())
