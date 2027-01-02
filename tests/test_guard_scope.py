@@ -18,7 +18,7 @@ def stopped(code):
     doc = report["documents"][0]
     doc.update(axioms=None, logical_axioms=None, file_names=None, undeclared_annotations=None)
     doc["unparsed_covers_file"] = code == "axiom-depth"
-    doc.pop("names_resolved_otherwise")
+    doc.pop("name_uses_resolved_otherwise")
     return check
 
 
@@ -95,7 +95,7 @@ class GuardScope(TestCase):
     def test_a_different_name_need_not_have_been_relative(self):
         # Surrounding blanks on an absolute name can also change the reading.
         check = limited()
-        check["owl"]["documents"][0]["names_resolved_otherwise"] = 1
+        check["owl"]["documents"][0]["name_uses_resolved_otherwise"] = 1
         html = pages._owl_evidence(check["owl"], True, originals=check["documents"])
         text = Markup(html).text
         self.assertIn("OWL API alone", text)

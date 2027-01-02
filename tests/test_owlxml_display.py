@@ -14,7 +14,7 @@ def limited():
     report["code"] = "axiom-unparsed"
     report["documents"][0].update(unparsed=1, guessed=None, guessed_annotations=None,
                                   undeclared_annotations=1, unparsed_examples=["<SubclassOf>"],
-                                  names_resolved_otherwise=2, unparsed_covers_file=True,
+                                  name_uses_resolved_otherwise=2, unparsed_covers_file=True,
                                   unparsed_includes_opening_tag=False)
     check["owl"] = report
     return check
@@ -56,7 +56,7 @@ class OwlXmlDisplay(TestCase):
     def test_names_and_counts_even_when_loading_failed(self):
         report = limited()["owl"]
         doc = report["documents"][0]
-        doc.update(axioms=None, unparsed=0, names_resolved_otherwise=1)
+        doc.update(axioms=None, unparsed=0, name_uses_resolved_otherwise=1)
         text = Markup(pages._owl_evidence(report, False, originals=[{"syntax": "OWL/XML"}])).text
         self.assertIn("0 statements", text)
         self.assertIn("In one place ", text)
@@ -69,7 +69,7 @@ class OwlXmlDisplay(TestCase):
         check["stop"] = explain("axiom-parse")
         check["documents"][0]["imports"] = ["https://example.org/leaf"]
         report["documents"][0].update(axioms=None, logical_axioms=None, file_names=None,
-                                      names_resolved_otherwise=None)
+                                      name_uses_resolved_otherwise=None)
         note, = [n for n in pages.limitations(check) if n["code"] == "axiom-unparsed"]
         self.assertIn("covers the whole file", note["cause"])
         self.assertIn("1 OWL/XML statement", note["cause"])

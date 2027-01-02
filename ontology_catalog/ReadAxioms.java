@@ -695,7 +695,7 @@ public final class ReadAxioms {
             doc.put("unparsed_examples", examples);
             doc.put("unparsed_covers_file", whole);
             doc.put("unparsed_includes_opening_tag", opening);
-            if (read && otherwise > 0) doc.put("names_resolved_otherwise", otherwise);
+            if (read && otherwise > 0) doc.put("name_uses_resolved_otherwise", otherwise);
         }
     }
 

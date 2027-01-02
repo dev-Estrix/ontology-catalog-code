@@ -122,8 +122,8 @@ def _compare(report, docs):
     require(reason in {None, "axiom-parse", "axiom-unparsed", "axiom-guessed", "axiom-scope", "axiom-cycle", "axiom-depth", *XML_STOPS})
     for i, (row, original) in enumerate(zip(report["documents"], docs, strict=True)):
         # Only the names of an OWL/XML file are told apart, and only where there are any.
-        otherwise = row.get("names_resolved_otherwise", 1)
-        require(count(otherwise) and otherwise and ("names_resolved_otherwise" not in row
+        otherwise = row.get("name_uses_resolved_otherwise", 1)
+        require(count(otherwise) and otherwise and ("name_uses_resolved_otherwise" not in row
                                                     or original["syntax"] == "OWL/XML"))
         told = [row[key] for key in ("unparsed_covers_file", "unparsed_includes_opening_tag") if key in row]
         if told:
@@ -132,7 +132,7 @@ def _compare(report, docs):
             require(original["syntax"] == "OWL/XML" and count(row["unparsed"]) and type(covers) is type(tag) is bool)
             require(row["axioms"] is None or covers)
             require(tag <= row["unparsed"] and not (covers and i == xml_stop))
-        require(set(row) - {"names_resolved_otherwise", "unparsed_covers_file", "unparsed_includes_opening_tag"} == {
+        require(set(row) - {"name_uses_resolved_otherwise", "unparsed_covers_file", "unparsed_includes_opening_tag"} == {
             "ontology_iri", "version_iri", "imports", "axioms", "unparsed", "guessed", "logical_axioms",
             "guessed_annotations", "unparsed_examples", "guessed_examples", "file_names", "undeclared_annotations",
             "undeclared_examples"})

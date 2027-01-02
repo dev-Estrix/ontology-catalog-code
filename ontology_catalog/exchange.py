@@ -394,7 +394,7 @@ def about():
             "the file. If it is false, the check stopped before, and the count holds nothing of what follows that "
             "place. unparsed_includes_opening_tag is true if the opening tag of the file is one of those counted, "
             "since an attribute of it is not as OWL/XML has it. A reading that lacks these two did not record them.",
-            "If names_resolved_otherwise is present on a file in OWL/XML in owl.documents, it counts how often, in "
+            "If name_uses_resolved_otherwise is present on a file in OWL/XML in owl.documents, it counts how often, in "
             "what was read, OWL API by itself would have taken a name for another one. The catalog completes "
             "a relative name by XML Base and RFC 3986. OWL API puts it behind its base as text, and where it meets the "
             "same letters again, it takes the same name. It takes the ontology IRI and the version IRI as they are "

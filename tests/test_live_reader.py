@@ -681,7 +681,7 @@ class LiveReader(TestCase):
                 count = len(names)
                 row = self.complete({ROOT: body.encode()}, [(count, 0)], count)["owl"]["documents"][0]
                 others = sum(full not in (name, base + name) for name, full in names.items())
-                self.assertEqual(row.get("names_resolved_otherwise", 0), others)
+                self.assertEqual(row.get("name_uses_resolved_otherwise", 0), others)
 
     def test_names_are_counted_that_owl_api_would_read_as_others(self):
         """It keeps its own stack of bases, and it remembers a relative name by its letters. Each count here was held
@@ -712,7 +712,7 @@ class LiveReader(TestCase):
         ):
             with self.subTest(statements=statements):
                 row = self.inspect({ROOT: self.owl_xml(*statements)})["owl"]["documents"][0]
-                self.assertEqual((row["unparsed"], row.get("names_resolved_otherwise", 0)), (0, count))
+                self.assertEqual((row["unparsed"], row.get("name_uses_resolved_otherwise", 0)), (0, count))
         # It takes a prefix from every element of that name that has both attributes, and remembers each name it meets.
         for faulty, name, count in (
             ('<Prefix name="x" iri="urn:example:y#"/>', short.format("Tree"), 0), ('<Prefix name="x"/>', tree, 0),
@@ -722,7 +722,7 @@ class LiveReader(TestCase):
         ):
             with self.subTest(faulty=faulty):
                 row = self.inspect({ROOT: self.owl_xml(known, faulty, note(name))})["owl"]["documents"][0]
-                self.assertEqual((row["unparsed"], row["axioms"], row.get("names_resolved_otherwise", 0)),
+                self.assertEqual((row["unparsed"], row["axioms"], row.get("name_uses_resolved_otherwise", 0)),
                                  (1, 1, count))
         # Also one that the catalog gives up: of a prefix with two meanings, with a slash, or behind a long base.
         loose, used = '<Prefix name="z" IRI="#"/>', "<AbbreviatedIRI>z:{}</AbbreviatedIRI>"
@@ -748,7 +748,7 @@ class LiveReader(TestCase):
         ):
             with self.subTest(faulty=faulty[:120]):
                 row = self.inspect({ROOT: self.owl_xml(faulty, note(name))})["owl"]["documents"][0]
-                self.assertEqual((row["unparsed"], row["axioms"], row.get("names_resolved_otherwise", 0)),
+                self.assertEqual((row["unparsed"], row["axioms"], row.get("name_uses_resolved_otherwise", 0)),
                                  (unread, 1, count))
 
     def test_names_of_the_root_reach_owl_api_whatever_stands_there(self):
@@ -771,7 +771,7 @@ class LiveReader(TestCase):
                     "documents"][0]
                 self.assertEqual((row["ontology_iri"], row["version_iri"], row["axioms"], row["unparsed_examples"]),
                                  (ROOT, f"{ROOT}/1", 1, told))
-                self.assertEqual(row.get("names_resolved_otherwise", 0), others)
+                self.assertEqual(row.get("name_uses_resolved_otherwise", 0), others)
 
     def test_name_of_an_ontology_that_java_would_not_take_for_an_address(self):
         """OWL API asks more of a name in a statement, and of an import."""
@@ -827,7 +827,7 @@ class LiveReader(TestCase):
             with self.subTest(base=base), patch.object(Discreet, "fetch", moved):
                 row = self.inspect({ROOT: body.encode()})["owl"]["documents"][0]
                 # OWL API would join the two as text, without a slash between them.
-                self.assertEqual((row["axioms"], row["names_resolved_otherwise"]), (1, 1))
+                self.assertEqual((row["axioms"], row["name_uses_resolved_otherwise"]), (1, 1))
 
     def test_blanks_in_a_literal_count_whatever_the_file_says_of_its_own_types(self):
         body = '<!DOCTYPE Ontology [<!ELEMENT Literal (Class)>]>'.encode() + self.owl_xml(*(
@@ -886,7 +886,7 @@ class LiveReader(TestCase):
         for before, count in (([known.replace("/>", f' xml:base="x{slashes}"/>')], 0),
                               ([known, f'<Prefix name="x" IRI="x{slashes}"/>'], 1)):
             row = self.inspect({ROOT: self.owl_xml(*before, *trees, *short)})["owl"]["documents"][0]
-            self.assertEqual((row["axioms"], row["unparsed"], row["names_resolved_otherwise"]), (400, count, 400))
+            self.assertEqual((row["axioms"], row["unparsed"], row["name_uses_resolved_otherwise"]), (400, count, 400))
         # A language may have any number of parts.
         language = "a" + "-b" * 100_000
         for literal in (f'<Literal xml:lang="{language}">Green</Literal>',
@@ -1144,7 +1144,7 @@ rdf:about="{ROOT}">{"".join(f"<e:girth {text}e:girth>" for text in typed)}</owl:
             row = result["owl"]["documents"][0]
             self.assertEqual((result["stop"]["code"], row["axioms"], row["unparsed"]), ("axiom-xml-limit", None, count))
             # That one speaks of statements that were read.
-            self.assertNotIn("names_resolved_otherwise", row)
+            self.assertNotIn("name_uses_resolved_otherwise", row)
 
     def test_report_says_what_the_count_of_unread_statements_covers(self):
         """A check that stops inside the file counts nothing behind that place, whatever stopped it."""

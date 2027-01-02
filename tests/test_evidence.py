@@ -208,10 +208,10 @@ class EvidenceTests(TestCase):
                                      ("OWL/XML", True, False), ("OWL/XML", None, False), ("Turtle", 3, False)):
             with self.subTest(syntax=syntax, value=value):
                 self.headers["documents"][0]["syntax"] = syntax
-                row["names_resolved_otherwise"] = value
+                row["name_uses_resolved_otherwise"] = value
                 if valid:
                     result = evidence.combine(self.headers, self.report)
-                    self.assertEqual(result["owl"]["documents"][0]["names_resolved_otherwise"], value)
+                    self.assertEqual(result["owl"]["documents"][0]["name_uses_resolved_otherwise"], value)
                 else:
                     with self.assertRaises(ValueError):
                         evidence.combine(self.headers, self.report)

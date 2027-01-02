@@ -2110,7 +2110,7 @@ def _owl_evidence(report, show_examples, document_indices=None, originals=(), *,
                     facts.append(_fact("Count limit", "The count covers only what the catalog reached before it stopped."))
                 elif doc.get("unparsed_covers_file") is True:
                     facts.append(_fact("Count scope", _WHOLE_XML))
-            if count := doc.get("names_resolved_otherwise"):
+            if count := doc.get("name_uses_resolved_otherwise"):
                 where = "one place" if count == 1 else f"{count} places"
                 facts.append(_fact("Names read differently",
                                    f"In {_text(where)} OWL API alone would have given a different name. "
