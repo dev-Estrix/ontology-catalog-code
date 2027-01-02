@@ -1092,6 +1092,12 @@ def _stop_words(stop, row, reading, doc, limitation=False):
             and (_address_not_requested(reading) or (code == "scope-time" and not repeated)
                  or (row.get("key") and _separate_stop(row)))):
         remedy, actor = _separate_advice(reading, doc)
+    if code == "axiom-unparsed" and any(
+            documents[i].get("syntax") == "OWL/XML" and report.get("unparsed")
+            for i, report in _file_limits(reading)):
+        # The saved generic step is for RDF. Each affected file gets its
+        # own step alongside the count.
+        remedy, actor = "", ""
     return where, cause, prior, remedy, actor
 
 
@@ -1292,7 +1298,10 @@ _RECHECK = "Check which imports were available and repeat the check with the ful
 _MAINTAINERS = "The catalog maintainers can do this."
 
 
-def _file_action(publisher, statements, count):
+def _file_action(publisher, statements, count, *, xml=False):
+    if xml:
+        return (f"{publisher} can check the OWL/XML spelling and structure. "
+                "The catalog maintainers can check how the reader handled the statements it left unread.")
     if statements:
         return (f"{publisher} can check the unread statements and the declarations they depend on. "
                 "The catalog maintainers can check how the reader interpreted the file.")
@@ -1302,13 +1311,36 @@ def _file_action(publisher, statements, count):
             f"or import a file that declares {pronoun}.")
 
 
+_XML_UNIT = "An unread OWL/XML statement is one the catalog could not read as written."
+
+
+def _tag_count(report):
+    return " The count includes the opening tag once." if report.get("unparsed_includes_opening_tag") is True else ""
+
+
+_WHOLE_XML = ("The statement count covers the whole file. "
+              "The axiom reader then stopped without recording an axiom count.")
+
+
 def _count_sentences(doc, report, together):
     parts = []
     if count := report.get("unparsed"):
         axioms = report["axioms"]
-        read = "1 axiom" if axioms == 1 else f"{axioms} axioms"
-        left = "1 RDF statement" if count == 1 else f"{count} RDF statements"
-        parts.append(f"The axiom reader counted {read} in this file and left {left} unread.")
+        unit = "OWL/XML" if doc.get("syntax") == "OWL/XML" else "RDF"
+        left = f"1 {unit} statement" if count == 1 else f"{count} {unit} statements"
+        if axioms is None and report.get("unparsed_covers_file") is False:
+            text = f"Before it stopped, the catalog left {left} unread. The count covers only that part of the file."
+        elif axioms is None:
+            text = f"The catalog left {left} unread."
+            if report.get("unparsed_covers_file") is True:
+                text += " " + _WHOLE_XML
+        else:
+            read = "1 axiom" if axioms == 1 else f"{axioms} axioms"
+            if unit == "OWL/XML":
+                text = f"The axiom reader counted {read} in this file. The XML check left {left} unread."
+            else:
+                text = f"The axiom reader counted {read} in this file and left {left} unread."
+        parts.append(text + (_tag_count(report) if unit == "OWL/XML" else ""))
     missing = report.get("undeclared_annotations") or 0
     guesses = report.get("guessed_annotations") or 0
     if guesses:
@@ -1331,9 +1363,10 @@ def _limitation_opening(row, *, issue=False, page=""):
     return _report_limits(row, reading, issue=issue, page=page, primary=True)
 
 
-def _counted_whole(owl, doc, report):
-    # An unrelated failure can force separate counts even for a self-contained file.
-    return bool(owl.get("with_imports")) or not (doc.get("imports") or report.get("imports"))
+def _counted_alone(owl, doc, report):
+    # A partial OWL/XML check can report unread statements before it has any axiom count.
+    return (report.get("axioms") is not None and not owl.get("with_imports")
+            and bool(doc.get("imports") or report.get("imports")))
 
 
 def _recheck(owl, docs, indices):
@@ -1350,14 +1383,28 @@ def _recheck(owl, docs, indices):
     return _RECHECK
 
 
-def _report_limits(row, reading, *, issue=False, page="", primary=False, inline=False):
-    docs = reading["documents"]
+def _file_limits(reading):
+    """Pair each report with its own file. A stopped OWL/XML check can still record unread statements."""
+    docs = reading.get("documents") or []
     reports = (reading.get("owl") or {}).get("documents", [])
     indices = reading.get("document_indices", range(len(reports)))
-    affected = [(i, report) for i, report in zip(indices, reports, strict=True)
-                if i < len(docs) and report.get("axioms") is not None and docs[i].get("syntax") != "OWL/XML" and (
-                    report.get("unparsed") or report.get("undeclared_annotations") or report.get("guessed_annotations"))]
-    unread = any(report.get("unparsed") for _, report in affected)
+    for i, report in zip(indices, reports, strict=True):
+        if i >= len(docs):
+            continue
+        if docs[i].get("syntax") == "OWL/XML":
+            # Property types are explicit even without a separate declaration.
+            report = dict(report, undeclared_annotations=None, guessed_annotations=None)
+        elif report.get("axioms") is None:
+            continue
+        if report.get("unparsed") or _properties(report):
+            yield i, report
+
+
+def _report_limits(row, reading, *, issue=False, page="", primary=False, inline=False):
+    docs = reading["documents"]
+    affected = list(_file_limits(reading))
+    unread = {"OWL/XML" if docs[i].get("syntax") == "OWL/XML" else "RDF"
+              for i, report in affected if report.get("unparsed")}
     if not affected or (reading["stop"]["code"] == "axiom-unparsed" and not unread):
         return ""
     listed = not issue and row.get("key") and reading == row.get("listed")
@@ -1372,15 +1419,19 @@ def _report_limits(row, reading, *, issue=False, page="", primary=False, inline=
     parts = [lead] if primary else []
     # Keep the issue and the home card short even when many imports share the same property.
     limit = 3 if issue or page else len(affected)
+    explain_xml = True
     for i, report in affected[:limit]:
         doc = docs[i]
         parts.append(_limitation_file(doc, i, issue=issue, listed=listed, page=page if primary else None))
-        together = _counted_whole(reading["owl"], doc, report)
+        together = not _counted_alone(reading["owl"], doc, report)
         if not together:
             parts.append(_ALONE)
         parts.extend(_count_sentences(doc, report, together))
+        if explain_xml and doc.get("syntax") == "OWL/XML":
+            parts.append(_XML_UNIT)
+            explain_xml = False
         missing, guesses = report.get("undeclared_annotations") or 0, report.get("guessed_annotations") or 0
-        if listed and not doc.get("local_names"):
+        if listed and (missing or guesses) and not doc.get("local_names"):
             names = list(_property_names(report))
             if names:
                 caption = "Property IRI" if missing + guesses == 1 else "Property IRIs from this reading"
@@ -1390,21 +1441,24 @@ def _report_limits(row, reading, *, issue=False, page="", primary=False, inline=
     if len(affected) > limit:
         parts.append("The submission’s evidence gives the counts for the remaining files.")
     properties = [(i, r) for i, r in affected if _properties(r)]
-    if unread:
+    if "RDF" in unread:
         parts.append("An RDF statement is a triple (subject, property, value). "
                      "It can take several triples to express one axiom.")
     if properties:
         parts.append("An annotation property records information such as a title or note.")
-        if unread:
+        if "RDF" in unread:
             parts.append("The counts do not tell us whether a missing declaration explains an unread statement.")
     for selected, statements in (([(i, r) for i, r in affected if r.get("unparsed")], True), (properties, False)):
-        whole = [(i, r) for i, r in selected if _counted_whole(reading["owl"], docs[i], r)]
+        # XML statements are checked in each file even if its imports cannot be loaded.
+        whole = [(i, r) for i, r in selected if docs[i].get("syntax") == "OWL/XML"
+                 or not _counted_alone(reading["owl"], docs[i], r)]
         if not whole:
             continue
-        if len(whole) != len(selected):
+        if len(whole) != len(selected) or any(docs[i].get("syntax") == "OWL/XML" for i, _ in whole):
             for i, r in whole:
                 label = f"imported file {i}" if i else "the main file"
-                parts.append(_file_action(f"The publisher of {label}", statements, _properties(r)))
+                parts.append(_file_action(f"The publisher of {label}", statements, _properties(r),
+                                          xml=docs[i].get("syntax") == "OWL/XML"))
             continue
         if len(selected) == 1:
             index, item = selected[0]
@@ -1414,10 +1468,13 @@ def _report_limits(row, reading, *, issue=False, page="", primary=False, inline=
         else:
             publisher = "The publisher of each file with an annotation property in question"
         parts.append(_file_action(publisher, statements, sum(_properties(r) for _, r in selected)))
-    if any(not _counted_whole(reading["owl"], docs[i], r) for i, r in affected):
+    alone = [docs[i].get("syntax") for i, r in affected if _counted_alone(reading["owl"], docs[i], r)]
+    if alone:
         remedy = _recheck(reading["owl"], docs, reading.get("document_indices"))
-        parts.append("For files counted without their imports, " + remedy[0].lower() + remedy[1:]
-                     + " " + _MAINTAINERS)
+        # Only XML statements have been checked independently of the imports.
+        scope = ("the next step concerns the axiom count. " + remedy
+                 if all(syntax == "OWL/XML" for syntax in alone) else remedy[0].lower() + remedy[1:])
+        parts.append("For files counted without their imports, " + scope + " " + _MAINTAINERS)
     if inline:
         return " ".join(parts)
     if not primary:
@@ -1437,15 +1494,24 @@ def _reviewable(row):
 
 
 def _review_step(row, invitation):
-    """Approval checks the original reading. Compare only the public stop words, never the redacted file text."""
+    """Approval checks the original reading. Compare the readers and public stop words, never redacted text."""
+    from . import evidence
+
+    readers = row["latest"].get("readers")
     stop = row["latest"].get("stop") or {}
     changed = (stop.get("code") == "axiom-parse" and stop.get("cause") == ONLY_TOGETHER
                and stop.get("remedy") != TOGETHER_REMEDY)
     if stop.get("code") == "axiom-guessed":
         current = explain("axiom-guessed")
         changed = any(stop.get(field) != current[field] for field in ("cause", "remedy", "actor"))
-    if changed:
-        return ("The catalog has changed how it explains this limitation. A curator needs a new check "
+    if readers is not None and readers not in ([evidence.HEADER], [evidence.HEADER, evidence.READER]):
+        reason = "The recorded reader settings differ from those required for a new listing."
+    elif changed:
+        reason = "The catalog has changed how it explains this limitation."
+    else:
+        reason = ""
+    if reason:
+        return (f"{reason} A curator needs a new check "
                 "before listing this submission. Once six hours have passed since the check shown here, "
                 "close and reopen the same GitHub issue. A maintainer can also run Intake by hand "
                 "with the issue number.")
@@ -1519,12 +1585,14 @@ def _stop_text(stop, *, row, reading, doc=None, limitation=False, recorded=False
         # A saved instruction can refer to a different address or an old
         # schedule. Only show it here when still applicable to this file.
         recorded_advice = " ".join((stop["remedy"], stop["actor"]))
-        if _has_counted_step(reading, stop) or (stop["remedy"], stop["actor"]) == (remedy, actor):
+        if (remedy or actor) and (_has_counted_step(reading, stop) or (stop["remedy"], stop["actor"]) == (remedy, actor)):
             text += f'<p><strong>Advice recorded at this check</strong> · {_text(recorded_advice)}</p>'
         return text
     if _has_counted_step(reading, stop):
         return text
     action = " ".join(filter(None, (remedy, actor)))
+    if not action:
+        return text
     optional = (stop.get("code") == "web-page" and not doc.get("depth")
                 and _at_ontology_iri(row, reading) and not prior)
     label = "Optional for the publisher" if optional else "Next step"
@@ -1747,25 +1815,27 @@ def limitations(reading, row=None):
             add(i, at_document(advice(doc["stop"], doc), doc, i))
 
     owl = reading.get("owl") or {}
-    reports = owl.get("documents", [])
-    indices = reading.get("document_indices", range(len(reports)))
-    for i, report in zip(indices, reports, strict=True):
-        if i >= len(docs) or report.get("axioms") is None or docs[i].get("syntax") == "OWL/XML":
-            continue
+    explain_xml = True
+    for i, report in _file_limits(reading):
         for code, count in (("axiom-unparsed", report.get("unparsed")), ("axiom-guessed", _properties(report))):
             if not count:
                 continue
             statements = code == "axiom-unparsed"
-            together = _counted_whole(owl, docs[i], report)
+            together = not _counted_alone(owl, docs[i], report)
             details = _count_sentences(docs[i], report, together)
             if report.get("unparsed"):
                 details = details[:1] if statements else details[1:]
             publisher = f"The publisher of imported file {i}" if i else "The publisher of the main file"
-            if together:
-                remedy = _file_action(publisher, statements, count)
+            if not together:
+                details.insert(0, _ALONE)
+            xml = docs[i].get("syntax") == "OWL/XML"
+            if xml and explain_xml:
+                details.append(_XML_UNIT)
+                explain_xml = False
+            if together or xml:
+                remedy = _file_action(publisher, statements, count, xml=xml)
                 actor = (publisher + " and the catalog maintainers." if statements else publisher + ".")
             else:
-                details.insert(0, _ALONE)
                 remedy, actor = _recheck(owl, docs, reading.get("document_indices")), _MAINTAINERS
             add(i, dict(code=code, where=f"The reader reported a limitation in {file_role(i, docs[i])}.",
                         cause=" ".join(details), remedy=remedy, actor=actor))
@@ -1981,14 +2051,19 @@ def _owl_evidence(report, show_examples, document_indices=None, originals=(), *,
     version = report.get("owlapi_version")
     source = reader if simulated or not version else f"{reader} {_text(version)}"
 
-    def amount(count, unit):
+    def amount(count, unit, *, catalog=False):
         if count is None:
             return "Not recorded"
         plural = "properties" if unit == "property" else unit + "s"
-        suffix = " (simulated)" if simulated else f", as read by the {source}"
+        by = "the catalog" if catalog else f"the {source}"
+        suffix = " (simulated)" if simulated else f", as read by {by}"
         return f"{_value(count)} {unit if count == 1 else plural}{suffix}"
 
-
+    docs = report.get("documents", [])
+    indices = list(range(len(docs)) if document_indices is None else document_indices)
+    if any(type(i) is not int or i < 0 for i in indices):
+        raise ValueError("Invalid document index")
+    rdf = any(i >= len(originals) or originals[i].get("syntax") != "OWL/XML" for i in indices)
     overview = [
         _fact("Main file alone", _load(report.get("root_alone"))),
         _fact("With imports", _load(report.get("with_imports"))),
@@ -1998,20 +2073,18 @@ def _owl_evidence(report, show_examples, document_indices=None, originals=(), *,
         f'<h3>{source}</h3>' if simulated else f'<h3>{source} · Axioms as read</h3>',
         '<p>Loading files does not establish consistency. File counts below exclude imported axioms. '
         'A missing count means the reader did not report one.</p>',
-        '<p>Logical axioms make assertions or set constraints. The count excludes declarations and annotations.</p>'
-        '<p>Guessed declarations count the entity types the reader inferred from RDF. '
-        'Unparsed triples count the RDF statements it left unread.</p>',
-        '<p>Annotation properties mark information such as titles and notes. Additional undeclared properties '
-        'exclude built-in properties and guesses already counted. The reader looks for declarations in the imports '
-        'only when it loads the files together.</p>',
+        '<p>Logical axioms make assertions or set constraints. The count excludes declarations and annotations.</p>',
+        ('<p>Guessed declarations count the entity types the reader inferred from RDF. '
+         'Unparsed triples count the RDF statements it left unread.</p>' if rdf else ''),
+        ('<p>Annotation properties mark information such as titles and notes. Additional undeclared properties '
+         'exclude built-in properties and guesses already counted. The reader looks for declarations in the imports '
+         'only when it loads the files together.</p>' if rdf else ''),
+        (f'<p>{_XML_UNIT}</p>' if any(i < len(originals) and originals[i].get("syntax") == "OWL/XML"
+                                     and item.get("unparsed") is not None
+                                     for i, item in zip(indices, docs, strict=True)) else ''),
         f'<dl>{"".join(overview)}</dl>',
     ]
-    docs = report.get("documents", [])
-    if document_indices is None:
-        document_indices = range(len(docs))
-    for i, doc in zip(document_indices, docs, strict=True):
-        if type(i) is not int or i < 0:
-            raise ValueError("Invalid document index")
+    for i, doc in zip(indices, docs, strict=True):
         heading = "Main file" if i == 0 else f"Imported file {i}"
         original = originals[i] if i < len(originals) else {}
         parsed = doc.get("axioms") is not None
@@ -2026,19 +2099,36 @@ def _owl_evidence(report, show_examples, document_indices=None, originals=(), *,
             _fact("Guessed declarations", amount(doc.get("guessed"), "declaration")),
             _fact("Additional undeclared annotation properties",
                   amount(doc.get("undeclared_annotations"), "property")),
-            _fact("Unparsed triples", amount(doc.get("unparsed"), "triple")),
         ]
+        xml = original.get("syntax") == "OWL/XML"
+        if xml:
+            total = amount(doc.get("unparsed"), "statement", catalog=True)
+            tag = _tag_count(doc)
+            facts.append(_fact("Unread OWL/XML statements", total + ("." + tag if tag else "")))
+            if not parsed and doc.get("unparsed") is not None:
+                if doc.get("unparsed_covers_file") is False:
+                    facts.append(_fact("Count limit", "The count covers only what the catalog reached before it stopped."))
+                elif doc.get("unparsed_covers_file") is True:
+                    facts.append(_fact("Count scope", _WHOLE_XML))
+            if count := doc.get("names_resolved_otherwise"):
+                where = "one place" if count == 1 else f"{count} places"
+                facts.append(_fact("Names read differently",
+                                   f"In {_text(where)} OWL API alone would have given a different name. "
+                                   "The catalog follows XML Base and RFC 3986 when resolving relative names. "
+                                   "This counts uses of names, including the ontology IRI and version IRI."))
+        else:
+            facts.append(_fact("Unparsed triples", amount(doc.get("unparsed"), "triple")))
         if doc.get("file_names"):
             facts.append(_fact("Local file names", amount(doc["file_names"], "name")
                                + ". The report omits these names because a path on a computer can reveal private information."))
-        if original.get("syntax") == "OWL/XML" and parsed:
+        if xml and parsed:
             if doc.get("unparsed") is None:
                 facts.append(_fact("Reading limit", "For OWL/XML the reader reports no count of statements "
-                                   "left unread. That question remains open."))
+                                   "left unread in this reading. That question remains open."))
             if doc.get("undeclared_annotations"):
                 facts.append(_fact("Property types", "OWL/XML names the type of each annotation property "
                                    "even when it has no separate declaration."))
-        if parsed and original.get("syntax") != "OWL/XML" and (doc.get("unparsed") or _properties(doc)):
+        if parsed and not xml and (doc.get("unparsed") or _properties(doc)):
             facts.append(_fact("Requested", _requested(original)))
         if show_examples:
             for field, label in (("guessed_examples", "Names used without a declaration"),
@@ -2047,7 +2137,8 @@ def _owl_evidence(report, show_examples, document_indices=None, originals=(), *,
                 examples = doc.get(field)
                 if examples:
                     items = "".join(f"<li><code>{_value(s)}</code></li>" for s in examples[:20])
-                    facts.append(_fact(label, f"<p>Examples as read</p><ul>{items}</ul>"))
+                    caption = "Element and attribute names" if xml and field == "unparsed_examples" else "Examples as read"
+                    facts.append(_fact(label, f"<p>{caption}</p><ul>{items}</ul>"))
         marker = f' id="{anchor}-file-{i}"' if anchor else ""
         sections.append(f'<h4{marker}>{reader} · {heading}</h4><dl>{"".join(facts)}</dl>')
     return "".join(sections)
@@ -3488,9 +3579,20 @@ def about(*, preview=False):
   the reader chooses by address, then version identifier, then number of statements, then identifier order.</p>
   <p>{reporting} Guessed declarations and statements left unread
   can limit that reading. The evidence shows available counts and up to twenty examples per group
-  from the listed reading. A missing count leaves that question open. For OWL/XML the reader
-  reports no count of statements left unread. OWL/XML names annotation property types directly,
+  from the listed reading. A missing count leaves that question open.</p>
+  <p>For OWL/XML the catalog counts statements it leaves unread. An opening tag with one or more
+  unread attributes counts once. If the XML check stops, the count covers only the part it reached.
+  If the XML check finishes and the axiom reader then stops, the statement count covers the whole file
+  even though the reader recorded no axiom count.
+  Earlier checks may have no count. OWL/XML gives annotation properties their type directly,
   even when the file omits a separate declaration.</p>
+  <p>The catalog accepts two spellings that go beyond the OWL/XML schema. It reads a prefix
+  written <code>x:</code> as <code>x</code>. Within one file, <code>nodeID="a"</code> and
+  <code>nodeID="_:a"</code> identify the same anonymous individual. The name after
+  <code>_:</code> must still meet the schema’s rule.</p>
+  <p>The catalog does not check whether a literal’s text has a form allowed by its datatype.
+  The allowed forms make up the datatype’s lexical space. For example, counting a statement
+  does not establish that a value marked as an integer is written as one.</p>
   <p>A header alone cannot establish that every import was read, that every axiom was understood
   or that the ontology is consistent.</p>
 </section>

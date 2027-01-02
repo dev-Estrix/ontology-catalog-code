@@ -293,11 +293,28 @@ class ChangedReaders(TestCase):
         newer = deepcopy(row["latest"])
         newer["owl"]["documents"][0]["axioms"] += 1
         self.assertEqual(history.read_otherwise(dict(row, latest=newer)), "unnamed")
-        self.assertEqual(load(self.site("later") / "api/v1/index.json")["unavailable_submissions"], [])
+        site = self.site("later")
+        self.assertEqual(load(site / "api/v1/index.json")["unavailable_submissions"], [])
+        page = (site / "submissions/2/index.html").read_text()
+        self.assertNotIn("A curator can now review", page)
+        self.assertIn("A curator needs a new check", page)
         self.assertEqual(self.approve(), key)
         # A new listing still needs a reading by the present readers.
         self.assertIsNone(self.approve(2, LEAF))
         self.assertIn("Start a new check", self.reply.read_text())
+
+    def test_a_waiting_submission_needs_the_readers_in_use_for_new_listings(self):
+        self.submit()
+        for name in ("HEADER", "READER"):
+            with self.subTest(name=name), patch.dict(getattr(evidence, name), reader_version=100):
+                page = (self.site(name) / "submissions/1/index.html").read_text()
+                self.assertNotIn("A curator can now review", page)
+                self.assertIn("A curator needs a new check", page)
+                self.assertIn("close and reopen", page)
+                self.assertIsNone(self.approve())
+                self.assertIn("Start a new check", self.reply.read_text())
+        self.assertIn("A curator can now review", (self.site("current") / "submissions/1/index.html").read_text())
+        self.assertIsNotNone(self.approve())
 
     def test_a_changed_reader_is_not_told_as_a_changed_file(self):
         self.submit()
