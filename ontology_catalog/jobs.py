@@ -7,7 +7,7 @@ import re
 from .catalog import number, submissions
 from .checks import _address, _iri
 from .evidence import digest, require, utc
-from . import waits
+from . import daily, waits
 from .fetch import check_address
 from .reading import form_first, target, utc_now
 from .register import active, frees_its_address
@@ -141,7 +141,11 @@ def intake_plan(data, n, address, over=False):
     }
 
 
-def check_plan(records, data, only="", *, allow_missing=False):
+def approval(row):
+    return digest([row["number"], row["listed_address"], row["listed"]])
+
+
+def check_plan(records, data, only="", *, allow_missing=False, include_covered=False):
     current, waiting = active(records, data), waits.current(data)
     require(allow_missing or not only or only in current)
 
@@ -157,13 +161,17 @@ def check_plan(records, data, only="", *, allow_missing=False):
         return not hosts[row["key"]].isdisjoint(waiting), next(asked, ""), row["key"]
 
     rows = sorted(current.values(), key=turn)
-    return {"execution": execution(), "kind": "check", "only": only, "wait": waiting, "items": [
+    items = [
         {"ref": row["key"], "address": row["listed_address"], "stop": None, "hosts": sorted(hosts[row["key"]]),
          "before": row["history"][-1]["event_sha256"], "latest": row["latest"]["checked_at"],
-         "listed": digest([row["number"], row["listed_address"], row["listed"]]),
+         "listed": approval(row),
          "forms": {doc["asked"]: form for doc in row["listed"]["documents"] if (form := form_first(doc))}}
         for row in rows if row.get("status") != "withdrawn" and (not only or row["key"] == only)
-    ]}
+    ]
+    if not include_covered:
+        items = daily.remaining(items, daily.progress(data, only))
+    return {"execution": execution(), "kind": "check", "only": only, "wait": waiting,
+            "items": items}
 
 
 def plan(args, *, over=False):

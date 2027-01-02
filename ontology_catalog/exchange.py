@@ -243,7 +243,7 @@ def _summary(item, base):
     }
 
 
-def index(rows, run, base_url):
+def index(rows, run, base_url, *, daily_check=None):
     """Summarize the documents in site order. Count only non-practice entries."""
     base = (base_url or "").rstrip("/") + "/"
     parsed = urlsplit(base)
@@ -273,7 +273,8 @@ def index(rows, run, base_url):
         },
         "practice_count": sum(entry["practice"] for entry in ontologies),
         "simulated": any(row.get("simulated") for row in rows),
-        "run": deepcopy(run), "ontologies": ontologies, "scope": dict(_SCOPE),
+        "run": deepcopy(run), "daily_check": deepcopy(daily_check),
+        "ontologies": ontologies, "scope": dict(_SCOPE),
     }
 
 
@@ -312,7 +313,22 @@ def about():
             "When imported is true, the code concerns an import. The read field tells whether the check "
             "can support a comparison of all the files. A false value can accompany a partial reading. "
             "The run totals include practice entries. In run.read, a reading can support comparison "
-            "even when its outcome is incomplete.",
+            "even when its outcome is incomplete. When a newer check is already on record, a scheduled "
+            "attempt can be in run.other with the reason same-or-newer-check in run.skipped. "
+            "If every result was superseded, the newer run stays in the index. A superseded attempt "
+            "counts towards daily coverage only if the newer check also qualifies as an attempt and "
+            "took place on the UTC date when the catalog recorded the scheduled run. "
+            "In run.skipped, already-checked-today means "
+            "another scheduled run had already covered that listing for the day.",
+            "In the index, run describes the latest run. daily_check is null until the first scheduled "
+            "check is recorded or if neither daily record can be used. Its date is the day in UTC. "
+            "Its run_count gives the number of scheduled "
+            "runs recorded for that day. At the last such recording, total counts all listings due that day "
+            "and covered counts those with a valid attempt. Both include practice entries, which count "
+            "excludes. A listing added after completion is outside that total. A server pause that prevented "
+            "a request or a catalog fault leaves the listing due. The complete flag means that the scheduled "
+            "checks covered every listing due that day. It says nothing about their outcomes. Manual checks "
+            "leave these figures unchanged.",
             "After listing, last_successful stays null until a check supports comparison of all the files "
             "for this identity. It can be older than the listed reading. "
             "The code axiom-guessed means the axiom reader inferred an annotation property type "

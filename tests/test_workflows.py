@@ -213,6 +213,17 @@ class WorkflowCommands(unittest.TestCase):
         import inspect
         self.assertIn('report["catalog_errors"]', inspect.getsource(accept))
 
+    def test_a_failure_before_or_during_the_daily_step_does_not_imply_missing_results(self):
+        # A later checkout can fail even on a completed day. The gate may have failed or never run.
+        text = workflow("check")
+        fault = text[text.index("\n  fault:\n"):]
+        self.assertIn("          DAILY_GATE: ${{ needs.read.outputs.gate }}\n", fault)
+        message = fault[fault.index('if [ "$RECORDED" != "success" ]'):fault.index('elif [ "$READ" != "success" ]')]
+        self.assertIn("The read job ended with '$READ'. The record job ended with '$RECORDED'.", message)
+        self.assertIn('if [ "$GITHUB_EVENT_NAME" = "schedule" ] && [ "${DAILY_GATE:-skipped}" != "success" ]; then\n'
+                      '              text="$text This run could not tell whether the scheduled check was already complete."', message)
+        self.assertNotIn("stopped before it had recorded all its results", fault)
+
     def test_an_open_fault_page_hides_no_later_fault(self):
         # One page for each kind of fault. A later fault is added to the open page, and only the catalog's own page counts.
         for name in ("check", "intake", "list", "withdraw"):

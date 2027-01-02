@@ -3,6 +3,8 @@ name: Check
 on:
   schedule:
     - cron: "17 5 * * *"
+    - cron: "43 11 * * *"
+    - cron: "29 18 * * *"
   workflow_dispatch:
     inputs:
       only:
@@ -26,6 +28,9 @@ jobs:
   read:
     runs-on: ubuntu-24.04
     timeout-minutes: 190
+    outputs:
+      done: ${{ steps.daily.outcome == 'success' && steps.daily.outputs.done == 'true' }}
+      gate: ${{ steps.daily.outcome }}
     permissions:
       contents: read
     steps:
@@ -53,32 +58,46 @@ jobs:
           git -C "$main" reset --quiet --hard refs/remotes/tip/main
           git -C "$data" fetch --quiet --update-shallow "$main" "+refs/remotes/tip/data:refs/remotes/tip/data"
           git -C "$data" reset --quiet --hard refs/remotes/tip/data
+      - name: Check the scheduled results on the current data branch
+        id: daily
+        continue-on-error: true
+        if: github.event_name == 'schedule'
+        run: python3 -m ontology_catalog.daily
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        if: (steps.daily.outcome != 'success' || steps.daily.outputs.done != 'true')
         with:
           python-version: "3.12"
       - name: Install the pinned packages
+        if: (steps.daily.outcome != 'success' || steps.daily.outputs.done != 'true')
         run: python -m pip install --require-hashes --no-deps -r requirements.txt
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        if: (steps.daily.outcome != 'success' || steps.daily.outputs.done != 'true')
         with:
           distribution: temurin
           java-version: "21"
       - name: Get the axiom reader and hold it to its sum
+        if: (steps.daily.outcome != 'success' || steps.daily.outputs.done != 'true')
         run: |
           curl --fail --location --silent --show-error --output "$RUNNER_TEMP/robot.jar" "$ROBOT_URL"
           echo "$ROBOT_SHA256  $RUNNER_TEMP/robot.jar" | sha256sum --check --strict
       - name: Decide what this run checks
+        if: (steps.daily.outcome != 'success' || steps.daily.outputs.done != 'true')
+        env:
+          DAILY_GATE: ${{ steps.daily.outcome }}
         run: python -m ontology_catalog plan check --only "$ONLY" --records catalog --data data --out "$RUNNER_TEMP/job.json"
       - name: Fetch the documents and read their headers
+        if: (steps.daily.outcome != 'success' || steps.daily.outputs.done != 'true')
         timeout-minutes: 130
         run: python -m ontology_catalog fetch --job "$RUNNER_TEMP/job.json" --work "$RUNNER_TEMP/work"
       - name: Read the axioms, in a step that has no network and can gain no privilege
+        if: (steps.daily.outcome != 'success' || steps.daily.outputs.done != 'true')
         timeout-minutes: 40
         run: |
           sudo unshare --net -- setpriv --reuid="$(id -u)" --regid="$(id -g)" --clear-groups --no-new-privs \
             env "PATH=$PATH" "HOME=$HOME" "LANG=C.UTF-8" "JAVA_HOME=$JAVA_HOME" "LD_LIBRARY_PATH=${LD_LIBRARY_PATH:-}" \
             python -m ontology_catalog read --work "$RUNNER_TEMP/work" --robot "$RUNNER_TEMP/robot.jar"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: always()
+        if: always() && (steps.daily.outcome != 'success' || steps.daily.outputs.done != 'true')
         with:
           name: out
           path: ${{ runner.temp }}/work/out
@@ -87,7 +106,7 @@ jobs:
 
   record:
     needs: read
-    if: always() && needs.read.result != 'cancelled'
+    if: always() && needs.read.result != 'cancelled' && needs.read.outputs.done != 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -117,6 +136,7 @@ jobs:
         id: place
         timeout-minutes: 12
         env:
+          DAILY_GATE: ${{ needs.read.outputs.gate }}
           GITHUB_TOKEN: ${{ github.token }}
         run: |
           day="$(date --utc +%Y-%m-%d)"
@@ -208,6 +228,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           READ: ${{ needs.read.result }}
+          DAILY_GATE: ${{ needs.read.outputs.gate }}
           RECORDED: ${{ needs.record.result }}
           PUBLISHED: ${{ needs.publish.result }}
           FAULTS: ${{ needs.record.outputs.faults }}
@@ -242,7 +263,11 @@ jobs:
             more=" Listings among the recorded results that need a maintainer to check the run: $FAULTS. $shown"
           fi
           if [ "$RECORDED" != "success" ]; then
-            text="A check of the listed ontologies stopped before it had recorded all its results. The dates on the listings' pages show the last check that finished.$own"
+            text="The read job ended with '$READ'. The record job ended with '$RECORDED'."
+            if [ "$GITHUB_EVENT_NAME" = "schedule" ] && [ "${DAILY_GATE:-skipped}" != "success" ]; then
+              text="$text This run could not tell whether the scheduled check was already complete."
+            fi
+            text="$text Each listing's page shows the date of its latest published attempt.$own"
           elif [ "$READ" != "success" ]; then
             pages="The pages follow with the next publication."
             if [ "$PUBLISHED" = "success" ]; then pages="The pages show them."; fi

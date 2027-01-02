@@ -7,6 +7,7 @@ from pathlib import Path
 from shutil import copyfile
 from tempfile import NamedTemporaryFile, TemporaryDirectory
 
+from . import daily
 from .reading import inspect, reading, repository, target
 from .stops import explain
 from .evidence import load, MAX_RESULT
@@ -178,7 +179,7 @@ def _with_versions(row, book, links):
     return dict(row, versions=files, unreviewed_submissions=len(pending), ontology_iri_check=book.returned(row))
 
 
-def _render(rows, site, run, base_url, preview, records=None, submitted=None):
+def _render(rows, site, run, base_url, preview, records=None, submitted=None, daily_check=None):
     from . import exchange, groups, pages
     from .register import frees_its_address, identity_notice
 
@@ -265,14 +266,15 @@ def _render(rows, site, run, base_url, preview, records=None, submitted=None):
     groups.attach(listed)
     for row in listed:
         emit(f'ontologies/{row["key"]}', pages.listing(row), exchange.listing(row))
-    index = exchange.index(listed, run, base_url)
+    index = exchange.index(listed, run, base_url, daily_check=daily_check)
     index["unavailable_submissions"] = unavailable
     project = repository()
     url = project + "/issues/new?template=add-an-ontology.yml" if project else None
-    home = pages.home(listed, run, submit_url=url, run_records=assigned.values())
+    options = dict(submit_url=url, run_records=assigned.values(), daily_check=daily_check)
+    home = pages.home(listed, run, **options)
     ordered = None
     if any(not row["practice"] and "connections" in row for row in listed):
-        ordered = pages.home(listed, run, submit_url=url, grouped=False, run_records=assigned.values())
+        ordered = pages.home(listed, run, grouped=False, **options)
     warning = hub = ""
     if unavailable:
         missing = "1 record" if len(unavailable) == 1 else f"{len(unavailable)} records"
@@ -347,7 +349,7 @@ def build(data, out, *, records=None, base_url="", preview=False):
     with TemporaryDirectory(dir=out.parent) as staging:
         site = Path(staging) / "site"
         site.mkdir()
-        unavailable = _render(rows, site, run, base_url, preview, records, submitted)
+        unavailable = _render(rows, site, run, base_url, preview, records, submitted, daily.summary(data))
         site.rename(out)
     return {"submissions": len(rows), "listings": sum(bool(r["key"]) for r in rows),
             "unavailable_submissions": unavailable}

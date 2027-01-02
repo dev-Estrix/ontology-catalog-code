@@ -6,11 +6,11 @@ from pathlib import Path
 import re
 
 from .catalog import number, submissions, version_book
-from . import history, keys, waits
+from . import daily, history, keys, waits
 from .disclosure import check_runner, protect
-from .evidence import MAX_RESULT, fault, has_file, load, packed, require, step_lost, utc, validate
+from .evidence import MAX_RESULT, digest, fault, has_file, load, packed, require, step_lost, utc, validate
 from .files import comment, save
-from .jobs import address_stop, binding, check_plan, next_check, plan, secondary
+from .jobs import address_stop, approval, binding, check_plan, next_check, plan, secondary, unasked
 from .reading import target, utc_now
 from .register import active, can_be_listed, candidate, pending, recheck, site_url
 from .pages import REVIEW, address_change, attempt_outcome, header_notice, issue_stop, november_notice, separate_result
@@ -94,7 +94,23 @@ def _writer_result(item):
     return fault()
 
 
-def _package(args):
+def _no_attempt(first):
+    code = (first["stop"] or {}).get("code")
+    return code == "run-limit" or unasked(first) or (not first["documents"] and code in {
+        "address-not-accepted", "address-query", "open-limit", "retry-later", "scope-time", "scope-bytes"})
+
+
+def _catalog_fault(first):
+    return first["outcome"] == "error" or step_lost(first)
+
+
+def _counts_for_day(reading, *, refused=False):
+    # A refused check result is stored as a catalog fault. Use the full
+    # reading for an earlier placement too, including its axiom step.
+    return not refused and not _no_attempt(reading) and not _catalog_fault(reading)
+
+
+def _package(args, scheduled):
     folder = args.results
     require(folder.is_dir() and not folder.is_symlink())
     summary = load(folder / "summary.json")
@@ -110,7 +126,11 @@ def _package(args):
     if args.kind == "check":
         if age > timedelta(minutes=190):
             raise CheckBatchTooOld
-        expected = check_plan(args.records, args.data, args.only, allow_missing=True)
+        # A retry can find a current listing already covered by a later start.
+        expected = check_plan(args.records, args.data, args.only, allow_missing=True, include_covered=True)
+        current = {item["ref"]: item for item in expected["items"]}
+        expected["items"] = daily.remaining(expected["items"], scheduled)
+        due = {item["ref"] for item in expected["items"]}
     else:
         expected = plan(args, over=submitted_count > 25)
     wanted = binding(expected)
@@ -169,14 +189,16 @@ def _package(args):
     require(indices == set(range(len(indices))) and len(indices) <= len(planned))
     report = {}
     applied = 0
-    current = {item["ref"]: item for item in expected["items"]}
-    results, faults = [], {}
+    results, faults, overtaken = [], {}, []
     for i in range(len(indices)):
         if args.kind == "check":
             ref, listed, before = planned[i]
             item = current.get(ref)
             if item is None or item["listed"] != listed:
                 changed[ref] = "listing-changed" if item else "no-longer-current"
+                continue
+            if ref not in due:
+                changed[ref] = "already-checked-today"
                 continue
         elif changed or discard:
             continue
@@ -192,6 +214,10 @@ def _package(args):
         if args.kind == "check" and (first["checked_at"] < item["latest"] or
                 (before != item["before"] and first["checked_at"] == item["latest"])):
             changed[ref] = "same-or-newer-check"
+            # Keep the newer history. A sound scheduled attempt for this exact
+            # approval still happened, even if every result lost this race.
+            if scheduled is not None and _counts_for_day(first, refused=ref in faults):
+                overtaken.append(ref)
             continue
         results.append((item, first, alternate))
         if str(item["ref"]) not in faults:
@@ -209,7 +235,8 @@ def _package(args):
     # Never trust a wait in a refused, superseded or unopened result.
     if len(indices) > applied:
         report["results_excluded_from_waits"] = len(indices) - applied
-    return expected, results, changed, report
+    batch = digest(summary) if scheduled is not None else None
+    return expected, results, changed, report, overtaken, batch
 
 
 def _link(n):
@@ -359,7 +386,15 @@ def _intake(args, expected, results):
 
 
 def accept(args):
-    expected, results, changed, report = _package(args)
+    # Each push retry starts a fresh writer on a fresh pair of branch tips.
+    scheduled = daily.progress(args.data, args.only) if args.kind == "check" else None
+    if scheduled and scheduled["complete"]:
+        return {"checked": 0, "not_checked": 0, "scheduled": "already recorded"}
+    expected, results, changed, report, overtaken, batch = _package(args, scheduled)
+    # Replaying the same validated read job is not a second scheduled run.
+    # In particular, yesterday's results cannot complete today's check.
+    if batch and daily.already_placed(args.data, batch):
+        return {"checked": 0, "not_checked": 0, "scheduled": "already recorded"}
     if expected["kind"] == "none":
         comment(args.comment, "This issue does not match the submission form, so nothing was checked. "
                               "Please submit a new form with just one address.")
@@ -380,17 +415,31 @@ def accept(args):
             comment(args.comment, _intake(args, expected, results))
     else:
         rows = active(args.records, args.data)
-        report["catalog_errors"] = sum(first["outcome"] == "error" or step_lost(first) for _, first, _ in results)
+        report["catalog_errors"] = sum(_catalog_fault(first) for _, first, _ in results)
         for item, first, _ in results:
             recheck(args.data, rows[item["ref"]], first, utc_now())
         # If the next run could not read what this one recorded, stop here, and nothing is published.
         active(args.records, args.data)
         note = dict(checked_at=utc_now(), checked=[], read=[], not_received=[], other=[])
+        # A superseded attempt contributes no finding to this run. Its newer
+        # result is already recorded. The skipped map below gives the reason.
+        note["checked"].extend(overtaken)
+        note["other"].extend(overtaken)
+        # A replay can arrive after midnight with no surviving batch record.
+        # The latest reading matches the last history line. Its date alone
+        # cannot tell whether the newer run reached the listing.
+        day = note["checked_at"][:10]
+        same_day = [key for key in overtaken
+                    if rows[key]["history"][-1]["checked_at"][:10] == day
+                    and _counts_for_day(rows[key]["latest"])]
+        credit = set(same_day)
         for item, first, _ in results:
-            # A listing set aside until the run ended has a history entry but no attempt.
-            if first["stop"] and first["stop"]["code"] == "run-limit":
+            if _no_attempt(first):
                 continue
-            note["checked"].append(item["ref"])
+            ref = item["ref"]
+            if _counts_for_day(first, refused=ref in report.get("faults", {})):
+                credit.add(ref)
+            note["checked"].append(ref)
             received, read = history.progress(first)
             category = "read" if read else "not_received" if received is False else "other"
             note[category].append(item["ref"])
@@ -399,8 +448,18 @@ def accept(args):
         note["not_checked"] = [item["ref"] for item in expected["items"] if item["ref"] not in checked]
         if changed:
             note["skipped"] = changed
-        if not (changed and not results):
+        # A run with no surviving results cannot replace the later run it lost to.
+        if results or not changed:
             save(args.data / "runs" / "latest.json", note)
+        if scheduled is not None:
+            if scheduled["day"] != day:
+                scheduled = daily.start(day)
+            # Recount against every approval, including the ones an earlier
+            # scheduled run covered. At midnight only this batch gains credit.
+            all_items = [{"ref": key, "listed": approval(row)} for key, row in rows.items()
+                         if row.get("status") != "withdrawn"]
+            if not daily.record(args.data, scheduled, all_items, credit, batch, same_day):
+                report["scheduled"] = "Could not save daily progress. The next start may repeat checks."
     for item, first, second in results:
         # Only the writer's own plan can say whose pause an unlisted submission may tell.
         submitted = (item["address"] or "") if args.kind == "intake" else None

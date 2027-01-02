@@ -3236,6 +3236,16 @@ def _host_groups(listings):
     return "".join(sections)
 
 
+def _daily_summary(check):
+    if not check:
+        return ""
+    runs = "1 scheduled run" if check["run_count"] == 1 else f'{check["run_count"]} scheduled runs'
+    status = "Complete" if check["complete"] else "Incomplete"
+    return (f'<p class="muted">Daily check · {check["date"]} UTC · {status} · '
+            f'{check["covered"]} of {check["total"]} covered in {runs}. '
+            'These totals include practice entries. Coverage counts attempts, even when a file did not arrive.</p>')
+
+
 def _run_summary(run, records):
     if not run:
         return '<p class="muted">No catalog run recorded yet.</p>'
@@ -3254,8 +3264,14 @@ def _run_summary(run, records):
     attempts = "attempted"
     if not mixed and checked and identified(checked) and all(kinds[k] for k in checked):
         attempts = "practice entry attempted" if len(checked) == 1 else "practice entries attempted"
+    other, skipped = run.get("other"), run.get("skipped")
+    if isinstance(other, list) and isinstance(skipped, dict) and all(isinstance(k, str) for k in other):
+        newer = {key for key, reason in skipped.items() if reason == "same-or-newer-check"}
+        run = dict(run, other=[k for k in other if k not in newer],
+                   superseded=[k for k in other if k in newer])
     for field, label in (("checked", attempts), ("read", "read"),
                          ("not_received", "not received"), ("other", "other attempts"),
+                         ("superseded", "superseded by a newer check"),
                          ("not_checked", "not attempted")):
         value = run.get(field)
         split = ""
@@ -3270,7 +3286,7 @@ def _run_summary(run, records):
                     parts.append(f'{n} practice {"entry" if n == 1 else "entries"}')
                 split = f' ({" and ".join(parts)})'
             value = len(value)
-        if type(value) is int and value >= 0 and (value or field not in ("other", "not_checked")):
+        if type(value) is int and value >= 0 and (value or field not in ("other", "superseded", "not_checked")):
             if field == "other" and value == 1:
                 label = "other attempt"
             values.append(f"{value} {label}{split}")
@@ -3291,7 +3307,7 @@ def _submission_form(url):
     return f'<p><a href="{escape(url)}">Open the submission form on GitHub</a></p>'
 
 
-def home(rows, run=None, submit_url=None, *, grouped=True, run_records=None):
+def home(rows, run=None, submit_url=None, *, grouped=True, run_records=None, daily_check=None):
     listings, withdrawn, practice = [], [], []
     for row in rows:
         if row.get("key") and row.get("duplicate_of") is None:
@@ -3342,7 +3358,7 @@ def home(rows, run=None, submit_url=None, *, grouped=True, run_records=None):
   <div class="links"><a href="#listings">Browse listings</a>
     <a href="#submit">How to submit an ontology</a>
     <a href="api/v1/index.json">View the catalog as JSON</a></div>
-  {_run_summary(run, rows if run_records is None else run_records)}
+  {_run_summary(run, rows if run_records is None else run_records)}{_daily_summary(daily_check)}
 </div>
 <section class="flow">
   <div class="row-heading">
