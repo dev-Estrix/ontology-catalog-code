@@ -3,7 +3,7 @@
 from collections import defaultdict, deque
 
 from . import keys
-from .evidence import has_file, headers_disagree
+from .evidence import XML_STOPS, has_file, headers_disagree, parse_failures
 from .reading import target
 
 
@@ -39,6 +39,24 @@ def _agreed_paths(documents, conflicts):
     return reached
 
 
+def load_result(reading, doc):
+    """Use the same evidence for a direct import and for a target in the full import graph."""
+    if not doc or not doc.get("syntax"):
+        return False
+    report = reading.get("owl") or {}
+    if report.get("with_imports") is True and doc.get("sha256"):
+        return True
+    # The report skips files whose headers could not be read. Its positions can differ from the file numbers.
+    indices = reading.get("document_indices", range(len(report.get("documents", []))))
+    failed = parse_failures(report)
+    if report.get("code") in XML_STOPS:
+        # This XML document failed. Files after it may never have been tried.
+        failed.append(report["xml_stop_index"])
+    if any(reading["documents"][indices[i]] == doc for i in failed):
+        return False
+    return None
+
+
 def _members(reading):
     """Keep the first recorded spelling and parent. A shared target counts once.
 
@@ -52,7 +70,6 @@ def _members(reading):
     seen = {documents[0]["asked"]}
     conflicts = _conflicts(reading)
     agreed = _agreed_paths(documents, conflicts)
-    combined = (reading.get("owl") or {}).get("with_imports") is True
     for parent in documents:
         for iri in parent.get("imports") or ():
             address = target(iri)
@@ -64,11 +81,7 @@ def _members(reading):
             # Collection refuses two different requests with the same displayed address.
             # A withheld query limits a name-only comparison, not a recorded file load.
             masked = doc.get("query_omitted", bool(parent.get("imports_query_omitted")))
-            loaded = None
-            if not doc.get("syntax"):
-                loaded = False
-            elif combined and doc.get("sha256"):
-                loaded = True
+            loaded = load_result(reading, doc)
             yield (iri, doc, depth, parent["asked"] if depth > 1 else None, loaded,
                    i in conflicts, masked, address in agreed)
 

@@ -320,7 +320,7 @@ class VisitorFollowup(unittest.TestCase):
         other.update(outcome="incomplete", stop=doc["stop"])
         item = register.pending(12, "https://example.org/input", self.first, other)
         page = text(pages.submission(item))
-        self.assertIn("examining an imported file", page)
+        self.assertIn("examining imported file 1", page)
         self.assertNotIn("the ontology's publisher can say whether", page)
 
     def test_what_the_http_codes_mean(self):

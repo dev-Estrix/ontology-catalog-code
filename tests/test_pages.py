@@ -358,7 +358,7 @@ class PageTests(unittest.TestCase):
         self.assertNotIn("spans", text.tags)
         self.assertIn(item["name"], Markup(pages.home([item])).text)
         for phrase in ("92 logical axioms, as read by the OWL API 4.5.29", "Name taken from the title",
-                       "Logical axioms make assertions", "excluding built-in properties and guesses already counted",
+                       "Logical axioms make assertions", "exclude built-in properties and guesses already counted",
                        "https://example.org/acorn", "Statement 20 <span>"):
             self.assertIn(phrase, text.text)
         self.assertNotIn("Statement 21", text.text)
@@ -553,7 +553,7 @@ class PageTests(unittest.TestCase):
         ])
         page = Markup(pages.listing(item))
         first, rest = page.text.split("Imported file 1 Requested", 1)[1].split("Imported file 2 Requested", 1)
-        for fact in failure().values():
+        for fact in dict(failure(), where="The catalog did not receive imported file 1.").values():
             self.assertIn(fact, first)
             self.assertNotIn(fact, rest)
         self.assertIn("Import stopped No response <yet>.", rest)
@@ -622,7 +622,8 @@ class PageTests(unittest.TestCase):
         page = Markup(pages.listing(item)).text
         first = page.split("Evidence as read", 1)[0]
         self.assertIn("Imported file 1 · https://example.org/seeds", first)
-        self.assertIn("The check stopped for 2 files", first)
+        self.assertIn("Imported file 2 · https://example.org/rain", first)
+        self.assertEqual(first.count("The server returned HTTP 404."), 2)
         self.assertIn("Imports not requested in this check https://example.org/other", page)
 
     def test_report_from_the_combined_readers_locates_the_import(self):
@@ -736,7 +737,10 @@ class PageTests(unittest.TestCase):
             page = Markup(pages.submission(item)).text.split("Evidence as read")[0]
             self.assertIn("Main file · " + ROOT if check is old else "Imported file 1 · " + LEAF, page)
             for text in (pages.issue_stop(item), page):
-                self.assertIn(check["stop"]["where"], text)
+                place = "the main file and imported file 1" if check is old else "imported file 1"
+                self.assertIn("found this in " + place, text)
+                self.assertIn(LEAF, text)
+                self.assertEqual(ROOT in check["stop"]["where"], check is old)
                 self.assertIn("resolved a relative name differently", text)
                 self.assertEqual("may have used different headers" in text, check is old)
                 self.assertIn("A curator can now review", text)
@@ -787,10 +791,11 @@ class PageTests(unittest.TestCase):
             self.assertIn("Imported file 1 · " + LEAF if index else "Main file · " + ROOT, opening)
             self.assertNotIn("problem in 2 files", opening)
             for text in (opening, pages.issue_stop(item)):
-                self.assertIn("found this in " + ("an imported file." if index else "the submitted file."), text)
+                self.assertIn("found this in " + ("imported file 1." if index else "the main file."), text)
                 self.assertNotIn(check["stop"]["where"], text)
                 self.assertIn("catalog maintainers", text)
-                self.assertNotIn("publisher", text)
+                self.assertIn("publisher of the main file" if index else "publisher of imported file 1", text)
+                self.assertIn("declare the property" if index else "1 RDF statement unread", text)
             self.assertEqual(check["stop"]["code"], code)
 
     def test_annotation_counts_belong_to_each_file_and_distinguish_guesses(self):
@@ -816,7 +821,7 @@ class PageTests(unittest.TestCase):
             self.assertIn("limitation in 2 files", text)
             self.assertIn("guessed that 1 property", text)
             self.assertIn("2 annotation properties", text)
-            self.assertIn("publisher of each affected file", text)
+            self.assertIn("publisher of each file with an annotation property in question", text)
             self.assertNotIn("3 annotation properties", text)
         self.assertIn("Leaf & Stem", opening)
         self.assertIn("urn:test:label", opening)

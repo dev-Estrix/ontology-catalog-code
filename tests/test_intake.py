@@ -39,8 +39,9 @@ class IntakeTests(unittest.TestCase):
         self.assertEqual(self.source.asked, [ROOT, LEAF])
         self.assertTrue(all(not path.exists() for path in self.source.bodies))
         saved = (self.data / "submissions/17.json").read_bytes()
-        self.assertEqual(saved, (self.out / "api/v1/submissions/17.json").read_bytes())
-        record = json.loads(saved)
+        record = json.loads((self.out / "api/v1/submissions/17.json").read_bytes())
+        self.assertEqual(record["latest"].pop("limitations"), [])
+        self.assertEqual(saved, catalog.encode(record).encode())
         self.assertTrue(record["practice"])
         self.assertIsNone(record["key"])
         self.assertIsNone(record["listed"])
@@ -80,9 +81,11 @@ class IntakeTests(unittest.TestCase):
         self.assertIsNone(latest["fingerprint"])
         self.assertEqual(latest["documents"][-1]["status"], 404)
         page = (self.out / "submissions/17/index.html").read_text()
-        for k in ("where", "cause", "remedy", "actor"):
+        for k in ("cause", "remedy", "actor"):
             self.assertIn(latest["stop"][k], page)
-        self.assertIn("an imported file", page)
+        self.assertIn(f"imported file 1 ({LEAF})", latest["stop"]["where"])
+        self.assertIn("did not receive imported file 1", page)
+        self.assertIn(LEAF, page)
         self.assertIn("HTTP 404", page)
 
     def test_no_submission_secret(self):

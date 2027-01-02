@@ -19,7 +19,7 @@ from ontology_catalog import accept, catalog, history, jobs, process, reading, r
 from ontology_catalog.evidence import HEADER, digest, load
 from ontology_catalog.files import save
 from ontology_catalog.reading import utc_now
-from ontology_catalog.stops import explain
+from ontology_catalog.stops import at_document, explain
 from tests.practice import Practice, ROOT, LEAF, ORIGIN, turtle
 from tests.test_evidence import simulated_reader
 from tests.test_pages import Markup
@@ -690,13 +690,14 @@ class Jobs(TestCase):
         path = self.out / "result-0.json"
         result = load(path)
         docs = result["submitted"]["documents"]
-        for doc in docs[1:]:
+        for i, doc in enumerate(docs[1:], 1):
             doc.update(status=429, stage="status", retry_after_seconds=604800, answered=doc["asked"], media_type=None,
                        hops=[{"address": doc["asked"], "scheme": "http", "status": 429, "location": None}],
                        plain_http=True, sha256=None, bytes=None)
             doc.pop("detail", None)
-            doc["stop"] = explain("too-many-requests", imported=True, status=429,
-                                  detail={"retry_after_seconds": 604800})
+            why = explain("too-many-requests", imported=True, status=429,
+                          detail={"retry_after_seconds": 604800})
+            doc["stop"] = at_document(why, doc, i)
         made_up = reading.reading(docs, stop=docs[1]["stop"], reader=HEADER)
         result["submitted"] = dict(made_up, checked_at=result["submitted"]["checked_at"])
         save(path, result)
@@ -1724,9 +1725,11 @@ class Jobs(TestCase):
             self.assertEqual(latest["stop"]["code"], "reader-disagreement")
             self.assertIn("maintainers", latest["stop"]["actor"])
             opening = Markup((site / f"submissions/{n}/index.html").read_text().split('id="evidence"')[0]).text
-            expected = "an imported file" if index else "the submitted file"
+            expected = "imported file 1" if index else "the main file"
             for text in (opening, self.reply.read_text(), latest["stop"]["where"]):
-                self.assertIn("found this in " + expected + ".", text)
+                self.assertIn("found this in " + expected, text)
+                self.assertIn(LEAF if index else ROOT, text)
+            self.assertIn("declare the property" if index else "1 RDF statement unread", opening)
             self.assertIn("Imported file 1 · " + LEAF if index else "Main file · " + ROOT, opening)
             self.assertNotIn("problem in 2 files", opening)
 
@@ -1805,6 +1808,9 @@ class Jobs(TestCase):
             site = self.site("older")
         record = load(site / f"api/v1/ontologies/{key}.json")
         self.assertEqual(record["listed"]["stop"]["cause"], old[0])
+        note, = record["listed"].pop("limitations")
+        self.assertEqual(note["code"], "axiom-guessed")
+        self.assertNotEqual(note["cause"], old[0])
         self.assertEqual(record["history"][0]["reading_sha256"], digest(record["listed"]))
         self.assertEqual(record["history"][0]["reason"], explain("axiom-guessed")["cause"])
         listed = (site / f"ontologies/{key}/index.html").read_text()
@@ -1929,7 +1935,10 @@ class Jobs(TestCase):
         check(None, "later")
         record = api("later", f"ontologies/{key}.json")
         for reading, event in zip(("listed", "latest"), record["history"], strict=True):
-            plain = json.dumps(record[reading], sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+            saved = dict(record[reading])
+            note, = saved.pop("limitations")
+            self.assertEqual((note["code"], note["document_index"]), ("axiom-guessed", 0))
+            plain = json.dumps(saved, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
             self.assertEqual(sha256(plain.encode()).hexdigest(), event["reading_sha256"])
         self.assertIn("urn:test:later", str(record["latest"]["owl"]))
 

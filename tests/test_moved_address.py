@@ -35,5 +35,5 @@ class MovedAddress(Forest, TestCase):
         self.on(4, self.submit, None)
         page = self.site("import") / listing
         text = Markup(page.read_text()).text
-        self.assertIn("while examining an imported file", text)
+        self.assertIn("while examining imported file 1", text)
         self.assertNotIn("while examining the file at the listing address", text)

@@ -28,7 +28,7 @@ class ChoiceOutcomes(Forest, TestCase):
             first = text.split("File at the submitted address · Incomplete as read", 1)[1]
             entered, other = first.split("File at the ontology IRI · Complete as read", 1)
             self.assertIn(NEW, entered)
-            self.assertIn("did not receive an imported file", entered)
+            self.assertIn("did not receive imported file 1", entered)
             self.assertIn("HTTP 404", entered)
             self.assertIn(OLD, other)
             self.assertNotIn("Every file was retrieved and read", text)
@@ -70,7 +70,7 @@ class ChoiceOutcomes(Forest, TestCase):
         self.on(1, lambda: self.submit(1, NEW, reader=reader))
         for text in self.messages(1):
             entered, other = text.split("File at the ontology IRI · Complete as read", 1)
-            self.assertIn("stopped while examining the submitted file", entered)
+            self.assertIn("stopped while examining the main file", entered)
             self.assertIn("the axiom reader could not load it", entered)
             self.assertIn("Check the reader’s format support and XML limits", entered)
             self.assertIn("The catalog maintainers can investigate", entered)
@@ -91,7 +91,7 @@ class ChoiceOutcomes(Forest, TestCase):
         text = Markup(page.read_text()).text
         place = "ontology IRI" if at_iri else "submitted address"
         stopped = text.split(f"File at the {place} · Incomplete as read", 1)[1]
-        self.assertIn("did not receive an imported file", stopped)
+        self.assertIn("did not receive imported file 1", stopped)
         self.assertIn("HTTP 404", stopped)
         self.assertIn("its publisher can restore it", stopped)
         self.assertIn("the publisher can correct the import declaration", stopped)

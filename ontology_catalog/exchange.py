@@ -77,19 +77,17 @@ def _name(row):
 
 
 def _imports(reading, import_keys=None):
+    from .groups import load_result
     from .keys import normalized
 
     by_address = {d["asked"].partition("#")[0]: d for d in reading.get("documents") or []}
     entries = []
     for iri in reading.get("imports") or []:
         doc = by_address.get(iri.partition("#")[0])
-        item = {"iri": iri, "loaded": None, "status": None, "sha256": None, "received": None}
+        item = {"iri": iri, "loaded": load_result(reading, doc), "status": None, "sha256": None, "received": None}
         if doc:
             item["status"] = doc.get("status")
             item["sha256"] = doc.get("sha256")
-            loaded = (reading.get("owl") or {}).get("with_imports")
-            if loaded is True and doc.get("sha256") and doc.get("syntax"):
-                item["loaded"] = True
             item["received"] = {
                 "status": item["status"], "sha256": item["sha256"], "size": doc.get("bytes"),
                 "format": doc.get("syntax"), "final_url": doc.get("answered"),
@@ -135,6 +133,29 @@ def _primary(row):
         "format": _sourced(row["listed"].get("syntax"), "pipeline"),
         "source": source, "copy": None,
     }
+
+
+def public_readings(row):
+    """Clarify old locations on a copy. Keep the data behind history digests unchanged."""
+    from .evidence import public_reading
+    from .pages import _set_stop, limitations
+
+    result = dict(row)
+    for field in (*_READINGS, "retry_submitted"):
+        if reading := row.get(field):
+            # With no request recorded, use the address chosen for that check.
+            checked = row.get("address")
+            if field == "alternate":
+                checked = (row.get("submitted") or {}).get("ontology_iri")
+            elif field in ("listed", "last_successful") or (
+                    field == "latest" and (row.get("key") or row.get("retry_submitted"))):
+                checked = row.get("listed_address")
+            group = _set_stop(reading, (reading.get("stop") or {}).get("code"))
+            public = public_reading(reading, row.get("address"), checked,
+                                    group_where=group[1]["where"] if group else None)
+            public["limitations"] = limitations(reading, row)
+            result[field] = public
+    return result
 
 
 def listing(row):
@@ -185,7 +206,7 @@ def listing(row):
             submitted = place["how"] in ("submission", "submitted-import")
             place["submissions"] = sources if submitted else []
             place["listings"] = [] if submitted else sources
-    return result
+    return public_readings(result)
 
 
 def _summary(item, base):
@@ -377,7 +398,8 @@ def about():
             "rule out imports in an unread header.",
             "Each target keeps its first recorded iri, including any fragment. A query can be withheld as in "
             "listed.documents. depth counts import steps. imported_by is null for direct imports and otherwise "
-            "gives the first parent address. loaded is true for a confirmed load, false for a missing or unread "
+            "gives the first parent address. In both imports and import_closure, including received, "
+            "loaded is true for a confirmed load, false for a missing or unread "
             "file and null when loading together is unconfirmed.",
             "In import_closure, received is null only when listed.documents has no record for the target, "
             "as when the check reached its depth or file limit. A refused or postponed request has a record "
@@ -424,7 +446,13 @@ def about():
             "The field ontology_iri_check.code gives the stop code recorded for the check that requested this "
             "address, or null if none was recorded. The stop can be in an imported file. "
             "When the reading is available, see stop.where for the location.",
-            "In a reading, stop keeps the explanation recorded at the time of the check. An earlier reading with "
+            "In a reading, stop keeps the recorded explanation except for a location that names the wrong file. "
+            "In that case where gives the corrected location and where_as_recorded keeps the saved sentence. "
+            "The build derives limitations from that reading, including any stops. Each item gives the code, "
+            "where, cause, remedy and actor. document_index is the position in documents, zero for the main file. "
+            "Imported file N is documents[N]. asked gives the requested address without its query. "
+            "Both document_index and asked are null when no single file accounts for the limitation, "
+            "including a limit of the whole check or a problem with several files. An earlier reading with "
             "code axiom-guessed or axiom-unparsed can also contain a disagreement between the readers. "
             "Use document_indices to match each entry in owl.documents to its file in documents, counting from zero. "
             "If document_indices is absent, the entries follow the file order. For files with an axiom count, "
@@ -432,9 +460,12 @@ def about():
             "If the header reader chose an ontology_iri and the axiom reader’s ontology_iri is in that file’s "
             "other_headers, the catalog compares only the imports. The chosen identifier and version then rest "
             "on the header reader alone. An earlier check recorded as reader-disagreement keeps that result.",
-            "A listing gives each of its readings as recorded, also one that no curator has reviewed yet. In history, "
-            "reading_sha256 is the SHA-256 of that reading as JSON in UTF-8, with sorted keys, no spaces between "
-            "its parts, and letters beyond ASCII written as they are.",
+            "A listing includes readings a curator has yet to review. To recover a saved reading, remove limitations. "
+            "Wherever a stop has where_as_recorded, move its text back to where and remove where_as_recorded. "
+            "This also applies to documents[].stop. In history, reading_sha256 is the SHA-256 of that saved reading "
+            "as JSON in UTF-8, with sorted keys, no spaces between its parts, and letters beyond ASCII written as they are. "
+            "The data branch keeps the three listing positions at readings/<key>/<position>.json. Positions are "
+            "listed, latest and last-successful. The last is absent until a check supports comparison.",
             "Until a submission is listed, its readings leave out titles and the axiom reader’s examples.",
             "The listed reading supplies formats, distributions, imports and available axiom counts as read.",
             "For identifiers, not_read means the header reader could not read or choose a header. "

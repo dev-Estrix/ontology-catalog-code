@@ -239,7 +239,7 @@ def _render(rows, site, run, base_url, preview, records=None, submitted=None):
             submission = pages.submission(row, other=other, records=records, assigned=assigned,
                                           book=book, import_keys=import_keys)
             move = submission_move(row, assigned)
-            submission_record = dict(row, move=move) if move else row
+            submission_record = exchange.public_readings(dict(row, move=move) if move else row)
             encode(submission_record).encode()
             if key:
                 row = _with_versions(row, book, import_keys)

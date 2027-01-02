@@ -9,7 +9,8 @@ from . import keys
 from .reading import MAX_TOTAL, MAX_BYTES, header_settings, reading, target
 from .checks import _name, validate_documents
 from .disclosure import counted
-from .stops import ONLY_TOGETHER, STEP_FAULTS, TOGETHER_REMEDY, explain
+from .stops import (ONLY_TOGETHER, STEP_FAULTS, TOGETHER_REMEDY, at_document, collection_stop, explain,
+                    file_role)
 from .fetch import WORDS, RULES
 
 READER_SHA256 = "16a73c074f3df359a7338a84b4e0788785fe06117f931bb9796e9619ea776105"
@@ -88,7 +89,7 @@ def count(value):
 
 def _missing_annotation_type(row, doc):
     # OWL/XML states the property type explicitly, even without a Declaration.
-    return doc["syntax"] != "OWL/XML" and (row["guessed_annotations"] or row["undeclared_annotations"])
+    return doc.get("syntax") != "OWL/XML" and (row.get("guessed_annotations") or row.get("undeclared_annotations"))
 
 
 def headers_disagree(row, doc):
@@ -218,7 +219,7 @@ def without_examples(report):
                 documents=[row | {key: [] for key in _EXAMPLES} for row in report["documents"]])
 
 
-def combine(headers, report):
+def combine(headers, report, *, earlier=False):
     """Keep file claims apart from process faults and proposed identity decisions."""
     require(headers["outcome"] in ("header-only", "refused"))
     docs = [d for d in headers["documents"] if d["syntax"]]
@@ -237,12 +238,12 @@ def combine(headers, report):
     if headers["stop"] or code:
         read_some = any(d["axioms"] for d in report["documents"])
         result.update(outcome="incomplete" if read_some else "refused",
-                      stop=headers["stop"] or _reader_stop(code, report, docs))
+                      stop=headers["stop"] or _reader_stop(code, report, docs, earlier=earlier))
     return result
 
 
 def disagreement_where(indices, *, all_read):
-    """Locate a disagreement, including when explaining a reading saved under an earlier stop code."""
+    """Exact earlier wording. It also distinguishes older rules for multiple headers."""
     imports = sum(i != 0 for i in indices)
     files = ["the submitted file"] if 0 in indices else []
     if imports:
@@ -253,21 +254,71 @@ def disagreement_where(indices, *, all_read):
     return f"The check stopped while examining {subject}."
 
 
-def _reader_stop(code, report, docs):
+def finding_where(indices, docs, *, all_read, addresses=True, uncertain=False):
+    """A document number always refers to the original file list, even if some headers failed."""
+    places = [file_role(i, docs[i] if addresses else None) for i in sorted(indices)]
+    subject = " and ".join(places) if len(places) <= 2 else ", ".join(places[:-1]) + " and " + places[-1]
+    if uncertain:
+        return (f"The axiom reader gave no count for {subject}. "
+                "The record does not identify the file where the reader reached its nesting limit.")
+    if all_read:
+        return f"The check read every file and found this in {subject}."
+    return f"The check stopped while examining {subject}."
+
+
+def _after_last_count(report):
+    return 1 + max((i for i, row in enumerate(report["documents"]) if row["axioms"] is not None), default=-1)
+
+
+def parse_failures(report):
+    """The isolated pass continues after a parse error, but ends on an XML or nesting limit."""
+    code = report.get("code")
+    if code == "axiom-parse":
+        end = len(report["documents"])
+    elif code == "axiom-depth":
+        end = _after_last_count(report)
+    elif code in XML_STOPS:
+        end = report["xml_stop_index"]
+    else:
+        return []
+    return [i for i, row in enumerate(report["documents"][:end]) if row["axioms"] is None]
+
+
+def affected(code, report, docs):
     if code in XML_STOPS:
-        return explain(code, imported=bool(report["xml_stop_index"]))
+        return [report["xml_stop_index"]]
+    if code == "axiom-parse":
+        return parse_failures(report)
+    if code == "axiom-depth":
+        # Only trailing blanks can include the file at which the pass ended.
+        return list(range(_after_last_count(report), len(report["documents"])))
     where = []
     for i, (row, doc) in enumerate(zip(report["documents"], docs)):
-        if ((code == "axiom-unparsed" and row["unparsed"])
+        if ((code == "axiom-unparsed" and row.get("unparsed"))
                 or (code == "axiom-guessed" and _missing_annotation_type(row, doc))
-                or (code == "reader-disagreement" and headers_disagree(row, doc))
-                or (code in ("axiom-parse", "axiom-depth") and row["axioms"] is None)):
+                or (code == "reader-disagreement" and headers_disagree(row, doc))):
             where.append(i)
-            if code == "axiom-depth":
-                break
+    return where
+
+
+def _reader_stop(code, report, docs, *, earlier=False):
+    where = affected(code, report, docs)
+    if earlier and code == "axiom-depth":
+        # Old readings attributed the limit to the first blank, even before a later count.
+        where = [i for i, row in enumerate(report["documents"]) if row["axioms"] is None][:1]
     stop = explain(code, imported=bool(where and where[0]))
     combined = len(docs) > 1 and (not where or (0 in where and len(where) > 1))
     all_read = len(report["documents"]) == len(docs) and all(r["axioms"] is not None for r in report["documents"])
+    if combined and code == "axiom-parse" and all_read:
+        stop["cause"] = ONLY_TOGETHER
+        stop["remedy"] = TOGETHER_REMEDY
+    if not earlier:
+        finding = code in ("reader-disagreement", "axiom-unparsed", "axiom-guessed", "empty-ontology")
+        stop["where"] = finding_where(where or range(len(docs)), docs, all_read=all_read and finding,
+                                      uncertain=code == "axiom-depth" and len(where) > 1)
+        return stop
+    # Reproduce the exact old location for verification of saved readings only.
+    stop["where"] = stop["where"].replace("the main file", "the submitted file")
     if code == "reader-disagreement":
         stop["where"] = disagreement_where(where, all_read=all_read)
     elif code in ("axiom-unparsed", "axiom-guessed", "empty-ontology") and all_read:
@@ -277,16 +328,92 @@ def _reader_stop(code, report, docs):
         stop["where"] = f"The check read every file and found this in {subject}."
     elif combined:
         stop["where"] = "The check stopped while examining the submitted file and its imports."
-        if code == "axiom-parse" and all_read:
-            stop["cause"] = ONLY_TOGETHER
-            stop["remedy"] = TOGETHER_REMEDY
     return stop
+
+
+def conflicts_in(reading):
+    """Older records could count a different choice of header as a disagreement."""
+    docs = reading["documents"]
+    reports = (reading.get("owl") or {}).get("documents", [])
+    indices = reading.get("document_indices", range(len(reports)))
+    pairs = [(i, r) for i, r in zip(indices, reports, strict=True) if type(i) is int and 0 <= i < len(docs)]
+    conflicts = {i for i, r in pairs if headers_disagree(r, docs[i])}
+    stop = reading.get("stop") or {}
+    if stop.get("code") != "reader-disagreement":
+        return conflicts
+    earlier = conflicts | {i for i, r in pairs if r.get("axioms") is not None
+                           and r.get("ontology_iri") in (docs[i].get("other_headers") or ())}
+    where = stop.get("where", "")
+    read = where.startswith("The check read every file")
+    if not conflicts or where in (disagreement_where(earlier, all_read=read),
+                                  finding_where(earlier, docs, all_read=read)):
+        return earlier
+    return conflicts
+
+
+def report_location(reading, *, addresses):
+    """Locate the recorded finding. A page formats the addresses separately from the sentence."""
+    stop = reading["stop"]
+    code = stop["code"]
+    docs = reading.get("documents", [])
+    report = reading.get("owl") or {}
+    if code in ("import-limit", "scope-time", "scope-bytes") and not any(d.get("stop") == stop for d in docs):
+        return collection_stop(stop, docs, addresses=addresses)["where"]
+    if not docs or not report or code not in (
+            "reader-disagreement", "axiom-unparsed", "axiom-guessed", "empty-ontology", "axiom-parse",
+            "axiom-depth", "axiom-cycle", "axiom-scope", *XML_STOPS):
+        return None
+    indices = reading.get("document_indices", range(len(report["documents"])))
+    if code == "reader-disagreement":
+        where = conflicts_in(reading)
+    else:
+        selected = [docs[i] for i in indices]
+        where = [indices[j] for j in affected(code, report, selected)]
+    read = stop.get("where", "").startswith("The check read every file")
+    return finding_where(where or indices, docs, all_read=read, addresses=addresses,
+                         uncertain=code == "axiom-depth" and len(where) > 1)
+
+
+def public_reading(reading, submitted_address, checked_address=None, *, group_where=None):
+    """Correct only a false reference to the submitted file. Keep the exact saved words beside it."""
+    result = dict(reading)
+    docs = reading.get("documents") or []
+    # A collection budget can expire before any request. The intended address
+    # then tells us which check this was, never that it reached a server.
+    asked = docs[0].get("asked") if docs else checked_address
+    if not asked or not submitted_address or target(asked) == target(submitted_address):
+        return result
+
+    def corrected(stop, i):
+        saved = stop.get("where") if isinstance(stop, dict) else None
+        if saved and "the submitted file" in saved and "where_as_recorded" not in stop:
+            # An earlier failure in the main file need not be where the reader
+            # reached its nesting limit. Locate the stop from the counts.
+            where = None
+            if stop is reading.get("stop"):
+                where = group_where or report_location(reading, addresses=True)
+            if not where:
+                where = saved.replace("the submitted file", file_role(i, docs[i] if docs else None))
+            return dict(stop, where=where, where_as_recorded=saved)
+        return stop
+
+    for field in ("stop", "previous_stop", "axiom_stop"):
+        if field in reading:
+            result[field] = corrected(reading[field], 0)
+    for i, doc in enumerate(docs):
+        stop = corrected(doc.get("stop"), i)
+        if stop is not doc.get("stop"):
+            if result["documents"] is docs:
+                result["documents"] = list(docs)
+            result["documents"][i] = dict(doc, stop=stop)
+    return result
 
 
 def reader_limit(headers, code):
     """How earlier readings recorded a limit of the axiom reader. It covered a stop that the header reader had found."""
     require(code in ("axiom-time", "axiom-memory"))
     reason = explain(code)
+    reason["where"] = reason["where"].replace("the main file", "the submitted file")
     if len(headers["documents"]) > 1:
         reason["where"] = "The axiom reader stopped while checking the submitted file and its imports."
     return dict(headers, readers=[HEADER, READER], outcome="refused", stop=reason,
@@ -319,7 +446,7 @@ def fault():
     return reading([], stop=explain("catalog-error"), fault=True)
 
 
-def _document_stop(last, total_limit=False):
+def _document_stop(last, index, total_limit, stored):
     require(type(last.get("stop")) is dict)
     code = last["stop"]["code"]
     if code in FETCH_STOPS:
@@ -354,11 +481,16 @@ def _document_stop(last, total_limit=False):
         detail = {key: last[key] for key in ("encoding", "xml_declaration", "html_tags") if key in last}
     reason = explain(code, imported=last["depth"] > 0, status=last["status"], detail=detail,
                      redirected=bool(last["hops"] and not last["answered"]), total_limit=total_limit)
+    located = at_document(reason, last, index)
+    if located == last["stop"]:
+        return located
+    require(stored)
+    reason["where"] = reason["where"].replace("examining the main file", "examining the submitted file")
     require(reason == last["stop"])
     return reason
 
 
-def validate(value, address, *, headers_allowed=False):
+def validate(value, address, *, headers_allowed=False, stored=True):
     """Check every derived field again before a result can enter the data branch."""
     require(isinstance(value, dict))
     docs = value["documents"]
@@ -369,17 +501,23 @@ def validate(value, address, *, headers_allowed=False):
         require(docs and docs[0]["syntax"] and address)
         headers = counted(reading(docs, stop=value["previous_stop"], reader=HEADER))
         headers["checked_at"] = stamp
-        validate(headers, address, headers_allowed=True)
+        validate(headers, address, headers_allowed=True, stored=stored)
         if "axiom_stop" in value:
             result = step_failed(headers, value["axiom_stop"]["code"], value.get("axiom_fault"))
         else:
+            require(stored)
             result = reader_limit(headers, value["stop"]["code"])
     elif not docs:
         code = value["stop"]["code"]
         require(code in ("address-not-accepted", "address-query", "open-limit", "retry-later", "run-limit",
                          "scope-time", "scope-bytes"))
         rule = value.get("address_rule")
-        result = reading([], stop=explain(code, detail={"rule": rule}), reader=HEADER if value["readers"] else None)
+        reason = explain(code, detail={"rule": rule})
+        if stored and code in ("scope-time", "scope-bytes"):
+            reason["where"] = "The check stopped while examining the submitted file."
+        if not stored or reason != value["stop"]:
+            reason = collection_stop(reason, docs)
+        result = reading([], stop=reason, reader=HEADER if value["readers"] else None)
         if rule:
             require(code == "address-not-accepted" and rule in RULES)
             result["address_rule"] = rule
@@ -388,16 +526,19 @@ def validate(value, address, *, headers_allowed=False):
         validate_documents(docs, target(address))
         result = reading(docs, reader=HEADER)
         if "owl" in value:
-            result = combine(result, value["owl"])
+            headers = result
+            result = combine(headers, value["owl"])
+            if result["stop"] != value["stop"] and stored:
+                result = combine(headers, value["owl"], earlier=True)
         else:
             require(headers_allowed)
     else:
         require(address is not None)
         scope = validate_documents(docs, target(address), partial=True)
         reasons, remaining = [], MAX_TOTAL
-        for doc in docs:
+        for i, doc in enumerate(docs):
             if not doc["syntax"]:
-                reasons.append(_document_stop(doc, remaining < MAX_BYTES))
+                reasons.append(_document_stop(doc, i, remaining < MAX_BYTES, stored))
             remaining -= doc["bytes"] or 0
         if scope == "complete":
             require(reasons)
@@ -407,6 +548,8 @@ def validate(value, address, *, headers_allowed=False):
             require(code == "import-limit" if scope == "limit" else
                     code in ("address-not-accepted", "retry-later", "scope-bytes", "scope-time"))
             reason = explain(code, imported=True)
+            if not stored or reason != value["stop"]:
+                reason = collection_stop(reason, docs)
         result = reading(docs, stop=reason, reader=HEADER)
         if "owl" in value:
             result = combine(result, value["owl"])

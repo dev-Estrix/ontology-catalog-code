@@ -4,7 +4,7 @@ from pathlib import Path
 import re
 from traceback import walk_tb
 
-from .fetch import CODES, WORDS
+from .fetch import CODES, WORDS, shown
 
 # Each entry contains the observed cause, the next action and the responsible role.
 _PUBLISHER = "The publisher can make this change."
@@ -407,7 +407,7 @@ TOGETHER_REMEDY = ("Compare how the files use the same names and how the reader 
 def explain(code, *, imported=False, status=None, detail=None, redirected=False, total_limit=None):
     """Explain a known stop without copying server text or private diagnostics."""
     cause, remedy, actor = _STOPS[code]
-    what = "an imported file" if imported else "the submitted file"
+    what = "an imported file" if imported else "the main file"
     if type(detail) is dict and code in WORDS:
         field, allowed = WORDS[code]
         word = detail.get(field)
@@ -487,3 +487,43 @@ def explain(code, *, imported=False, status=None, detail=None, redirected=False,
     else:
         where = f"The check stopped while examining {what}."
     return dict(code=code, where=where, cause=cause, remedy=remedy, actor=actor)
+
+
+def file_role(i, doc=None):
+    """Only the recorded request can identify a file. Never copy a query or a redirect destination."""
+    role = f"imported file {i}" if i else "the main file"
+    if doc and doc.get("asked"):
+        address = shown(doc["asked"])
+        caution = ", query omitted" if doc.get("query_omitted") or address != doc["asked"] else ""
+        role += f" ({address}{caution})"
+    return role
+
+
+def collection_stop(stop, docs, *, addresses=True):
+    """The limit interrupted collection, before any request for the next import."""
+    if stop["code"] == "import-limit" and docs:
+        role = file_role(len(docs) - 1, docs[-1] if addresses else None)
+        return dict(stop, where=f"The check reached the limit while listing the imports of {role}.")
+    if stop["code"] in ("scope-time", "scope-bytes"):
+        step = "the next import" if docs else "the main file"
+        return dict(stop, where=f"The check stopped before requesting {step}.")
+    return stop
+
+
+IMPORT_WEB = "The publisher can check the import declaration and correct the address if it is wrong."
+IMPORT_SERVICE = "If the address is right, the server operator can provide a readable ontology file there."
+
+
+def at_document(stop, doc, i, *, addresses=True):
+    """Locate a stop during retrieval or header reading. The rest of the check can continue."""
+    role = file_role(i, doc if addresses else None)
+    if stop["code"] in CODES:
+        if stop["code"] in ("body-cut", "too-large", "answer-not-read"):
+            where = f"The check stopped while requesting {role}."
+        else:
+            where = f"The catalog did not receive {role}."
+    else:
+        where = f"The check stopped while examining {role}."
+    if i and stop["code"] == "web-page":
+        return dict(stop, where=where, remedy=IMPORT_WEB, actor=IMPORT_SERVICE)
+    return dict(stop, where=where)

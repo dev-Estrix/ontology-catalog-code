@@ -53,7 +53,7 @@ def _could_have_skipped(previous, data, origin, start, form_changed):
 
 
 def _checked(value, address, start):
-    result = validate(protect(value), address)
+    result = validate(protect(value), address, stored=False)
     require(start <= result["checked_at"] <= utc_now())
     require(not result["documents"] or start <= result["documents"][0]["started"])
     return result

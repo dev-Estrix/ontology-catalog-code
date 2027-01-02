@@ -11,7 +11,7 @@ from tempfile import TemporaryDirectory
 from time import monotonic
 from urllib.parse import urlsplit
 
-from .stops import explain
+from .stops import at_document, collection_stop, explain
 from .fetch import shown, WORDS
 
 # The forms of a file that the catalog reads, in the order in which it asks for them.
@@ -245,9 +245,9 @@ def collect(address, folder, transport, budget=None, forms=None):
     omitted = {shown(address): address}
     reason = None
 
-    def stopped(code, status=None, detail=None):
-        return reading(documents, reader=reader,
-                       stop=explain(code, imported=depth > 0, status=status, detail=detail))
+    def stopped(code):
+        reason = explain(code, imported=bool(documents))
+        return reading(documents, reader=reader, stop=collection_stop(reason, documents))
 
     while queue:
         url, depth, parent = queue.popleft()
@@ -266,11 +266,12 @@ def collect(address, folder, transport, budget=None, forms=None):
             detail = document.get("detail")
             if code == "too-many-requests":
                 detail = {"retry_after_seconds": document.get("retry_after_seconds")}
-            document["stop"] = explain(
+            why = explain(
                 code, imported=depth > 0, status=document["status"], detail=detail,
                 redirected=bool(document["hops"] and not document["answered"]),
                 total_limit=budget.remaining < MAX_BYTES,
             )
+            document["stop"] = at_document(why, document, len(documents) - 1)
             reason = reason or document["stop"]
             continue
         seconds = max(1, min(30, int(budget.deadline - monotonic())))
@@ -296,7 +297,8 @@ def collect(address, folder, transport, budget=None, forms=None):
         except HeaderError as error:
             code = "scope-time" if error.code == "header-time" and seconds < 30 else error.code
             document.update(error.facts)
-            document["stop"] = explain(code, imported=depth > 0, detail=error.facts)
+            why = explain(code, imported=depth > 0, detail=error.facts)
+            document["stop"] = at_document(why, document, len(documents) - 1)
             reason = reason or document["stop"]
             continue
         if depth and shown(url) not in {target(n) for n in (document["ontology_iri"], document["version_iri"]) if n}:
@@ -306,7 +308,7 @@ def collect(address, folder, transport, budget=None, forms=None):
             if dependency in seen:
                 continue
             if depth >= MAX_DEPTH or len(seen) >= MAX_DOCUMENTS:
-                return reading(documents, reader=reader, stop=explain("import-limit", imported=True))
+                return stopped("import-limit")
             seen.add(dependency)
             queue.append((dependency, depth + 1, shown(url)))
     return reading(documents, reader=reader, stop=reason)

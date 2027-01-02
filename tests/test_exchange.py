@@ -30,7 +30,7 @@ def entry():
     later["documents"][0]["sha256"] = "c" * 64
     stopped = {
         "checked_at": "2026-01-04T08:00:00Z", "outcome": "refused",
-        "stop": {"code": "status-not-200"}, "documents": [],
+        "stop": explain("status-not-200", status=404), "documents": [],
     }
     return {
         "key": "oc-hjm34571", "number": 8, "name": title, "former_ids": ["marsh"],
@@ -94,7 +94,14 @@ class ExchangeTests(unittest.TestCase):
         self.assertEqual(item["inspected_at"], row["latest"]["checked_at"])
         for field in ("listed", "last_successful", "latest", "submitted", "alternate",
                       "history", "change", "compared_at", "address", "listed_address", "number"):
-            self.assertEqual(item[field], row[field])
+            if field in ("listed", "last_successful", "latest", "submitted"):
+                public = dict(item[field])
+                limits = public.pop("limitations")
+                self.assertEqual([part["code"] for part in limits],
+                                 ["status-not-200"] if field == "latest" else [])
+                self.assertEqual(public, row[field])
+            else:
+                self.assertEqual(item[field], row[field])
         item["history"].clear()
         self.assertEqual(len(row["history"]), 1)
 
@@ -197,10 +204,13 @@ class ExchangeTests(unittest.TestCase):
         row.update(last_successful=None, change="main-unchanged", latest=check, compared_at=check["checked_at"])
         item = exchange.listing(row)
         self.assertEqual(item["listed"]["stop"], stop)
+        self.assertEqual(item["listed"]["limitations"][0]["where"],
+                         "The catalog did not receive imported file 1 (https://example.org/water).")
         dependency, = item["imports"]
         self.assertEqual(dependency["status"], 404)
         self.assertIsNone(dependency["sha256"])
-        self.assertIsNone(dependency["loaded"])
+        self.assertIs(dependency["loaded"], False)
+        self.assertIs(dependency["received"]["loaded"], False)
         self.assertEqual(item["statistics"]["file"]["axioms"], 5)
         self.assertIsNone(item["statistics"]["closure"])
         summary, = exchange.index([row], None, "")["ontologies"]
@@ -215,7 +225,12 @@ class ExchangeTests(unittest.TestCase):
         report.update(ontology_iri=check["ontology_iri"], version_iri="urn:test:other", imports=check["imports"])
         row.update(last_successful=None, change="main-unchanged", latest=check, compared_at=check["checked_at"])
         item = exchange.listing(row)
-        self.assertEqual(item["listed"], check)
+        limited = item["listed"].copy()
+        problem, = limited.pop("limitations")
+        self.assertEqual(limited, check)
+        self.assertEqual(problem["code"], "reader-disagreement")
+        self.assertEqual(problem["document_index"], 0)
+        self.assertIn("https://example.org/marsh", problem["where"])
         self.assertEqual(item["version_iri"]["value"], check["version_iri"])
         self.assertTrue(item["version_iri"]["disagreement"])
         self.assertFalse(item["ontology_iri"]["disagreement"])
@@ -242,7 +257,7 @@ class ExchangeTests(unittest.TestCase):
         after = exchange.listing(row)
         for field in ("id", "name", "listed", "distributions", "not_read", "statistics"):
             self.assertEqual(after[field], before[field])
-        self.assertEqual(after["last_successful"], later)
+        self.assertEqual(after["last_successful"], dict(later, limitations=[]))
         self.assertEqual([event["read"] for event in after["history"]], [False, True])
         summary, = exchange.index([row], None, "")["ontologies"]
         self.assertEqual(summary["inspected_at"], later["checked_at"])
@@ -265,7 +280,7 @@ class ExchangeTests(unittest.TestCase):
                     self.assertEqual(data["change"], change)
                     self.assertEqual(data["compared_at"], "2026-01-03T08:00:00Z")
                     self.assertEqual(data["inspected_at"], row["latest"]["checked_at"])
-                self.assertEqual(exchange.listing(row)["last_successful"], older)
+                self.assertEqual(exchange.listing(row)["last_successful"], dict(older, limitations=[]))
 
     def test_later_full_reading_of_the_same_main_file_has_its_own_result(self):
         row = entry()
@@ -295,7 +310,8 @@ class ExchangeTests(unittest.TestCase):
         self.assertIsNone(exchange.listing(row)["imports"][0]["loaded"])
         row["listed"]["documents"].pop()
         result = exchange.listing(row)
-        self.assertIsNone(result["imports"][0]["loaded"])
+        self.assertIs(result["imports"][0]["loaded"], False)
+        self.assertIsNone(result["imports"][0]["received"])
         self.assertEqual(result["statistics"], {"file": None, "closure": None})
 
     def test_each_reading_keeps_its_own_import_version_and_digest(self):
@@ -315,7 +331,8 @@ class ExchangeTests(unittest.TestCase):
         received = result["imports"][0]["received"]
         self.assertEqual((received["declares"]["version_iri"], received["sha256"]), expected["listed"])
 
-        row["latest"].update(outcome="incomplete", stop={"code": "status-not-200"})
+        row["latest"].update(outcome="incomplete",
+                             stop=explain("status-not-200", status=404, imported=True))
         row["latest"]["owl"].update(with_imports=False, closure_axioms=None)
         failed = row["latest"]["documents"][1]
         failed.update(status=404, bytes=None, sha256=None, version_iri=None, syntax=None, ontology_iri=None)
@@ -362,7 +379,11 @@ class ExchangeTests(unittest.TestCase):
         self.assertIn("recorded no version IRI", limits)
         self.assertIn("skipped a header that declares one", limits)
         self.assertIn("reason gives the current explanation", limits)
-        self.assertIn("stop keeps the explanation recorded at the time of the check", limits)
+        self.assertIn("stop keeps the recorded explanation", limits)
+        self.assertIn("remove limitations", limits)
+        self.assertIn("remove where_as_recorded", limits)
+        self.assertIn("readings/<key>/<position>.json", limits)
+        self.assertIn("In both imports and import_closure", limits)
         self.assertIn("axiom-guessed or axiom-unparsed can also contain a disagreement", limits)
         self.assertIn("document_indices to match each entry in owl.documents", limits)
         self.assertIn("ontology_iri, version_iri and imports", limits)

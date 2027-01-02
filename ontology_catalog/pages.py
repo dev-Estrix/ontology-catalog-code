@@ -7,9 +7,11 @@ from urllib.parse import urlsplit
 
 from .checks import _name
 from .disclosure import WITHHELD
-from .evidence import digest, disagreement_where, has_file, headers_disagree, step_lost, successful
+from .evidence import (XML_STOPS, affected, conflicts_in, digest, finding_where, has_file, headers_disagree,
+                       parse_failures, report_location, step_lost, successful)
+from .fetch import shown
 from .reading import repository, target
-from .stops import ONLY_TOGETHER, TOGETHER_REMEDY, explain
+from .stops import IMPORT_SERVICE, IMPORT_WEB, ONLY_TOGETHER, TOGETHER_REMEDY, at_document, explain, file_role
 
 
 NAME = "Ontology Catalog"
@@ -513,6 +515,8 @@ def _separate_advice(reading, doc):
             return "The publisher can choose whether to serve the ontology file there."
         if code in _ADDRESS_STOPS or code in ("redirect-limit", "redirect-not-accepted"):
             return "The ontology’s publisher can say whether this address should lead to the ontology file."
+    elif code == "web-page":
+        return IMPORT_WEB + " " + IMPORT_SERVICE
     elif code == "status-not-200" and status != 404:
         return "The publisher can check the import declaration and the server’s response."
     if code == "retry-later":
@@ -813,21 +817,7 @@ def _disagreements(reading):
     code = (reading.get("stop") or {}).get("code")
     if code not in ("axiom-guessed", "axiom-unparsed", "reader-disagreement"):
         return set()
-    docs = reading["documents"]
-    reports = (reading.get("owl") or {}).get("documents", [])
-    indices = reading.get("document_indices", range(len(reports)))
-    conflicts = {i for i, report in zip(indices, reports, strict=True)
-                 if type(i) is int and 0 <= i < len(docs) and headers_disagree(report, docs[i])}
-    if code != "reader-disagreement":
-        return conflicts
-    # Earlier checks counted a different choice of header as a disagreement. The recorded
-    # location distinguishes the two rules even when another file disagrees under both.
-    earlier = conflicts | {i for i, report in zip(indices, reports, strict=True)
-                           if type(i) is int and 0 <= i < len(docs) and report.get("axioms") is not None
-                           and report.get("ontology_iri") in (docs[i].get("other_headers") or ())}
-    if not conflicts or reading["stop"]["where"] == disagreement_where(earlier, all_read=_all_read(reading)):
-        return earlier
-    return conflicts
+    return conflicts_in(reading)
 
 
 def _import_was_read(events, event, address):
@@ -903,6 +893,9 @@ def _stop_words(stop, row, reading, doc, limitation=False):
     """Give the page and issue a subject appropriate to the actual request."""
     code, status = stop.get("code"), doc.get("status")
     imported = bool(doc.get("depth"))
+    documents = reading.get("documents", [])
+    position = next((i for i, item in enumerate(documents) if item is doc), None)
+    primary = stop == reading.get("stop")
     if ((code == "status-not-200" and type(status) is int and status > 200)
             or code in _CONNECTION_STOPS or code in ("too-many-requests", "header-reader-stop", "retry-later",
                                                      "host-not-found", "host-not-public", "web-page")):
@@ -914,10 +907,17 @@ def _stop_words(stop, row, reading, doc, limitation=False):
         stop = dict(explain(code), where=stop["where"])
     where, cause = stop["where"], stop["cause"]
     remedy, actor = _remedy(stop), stop["actor"]
-    conflicts = _disagreements(reading)
+    conflicts = _disagreements(reading) if primary else set()
+    if primary and not doc:
+        where = report_location(reading, addresses=False) or where.replace("the submitted file", "the main file")
+        if group := _set_stop(reading, code, addresses=False):
+            detail = group[1]
+            where, cause = detail["where"], detail["cause"]
+            if code == "axiom-parse":
+                remedy = detail["remedy"]
     if code == "reader-disagreement" or conflicts:
-        if conflicts and code != "reader-disagreement":
-            where = disagreement_where(conflicts, all_read=_all_read(reading))
+        if conflicts:
+            where = finding_where(conflicts, documents, all_read=_all_read(reading), addresses=False)
         disagreement = _disagreement_advice(reading, conflicts)
         cause = disagreement["cause"]
         remedy, actor = disagreement["remedy"], disagreement["actor"]
@@ -929,6 +929,9 @@ def _stop_words(stop, row, reading, doc, limitation=False):
     if where in ("The check stopped before a file arrived.", "The check stopped before an imported file arrived."):
         where = ("The catalog did not receive an imported file." if imported
                  else "The catalog received no ontology file.")
+    if position is not None and doc.get("stop") and code not in ("run-limit", "catalog-error"):
+        # The address appears beside the file label. Keep it out of prose, especially on GitHub.
+        where = at_document(stop, doc, position, addresses=False)["where"]
     if limitation and not where.startswith("The check read every file"):
         where = "Both readers finished, with a limitation."
     if _address_not_requested(reading):
@@ -952,8 +955,9 @@ def _stop_words(stop, row, reading, doc, limitation=False):
     transient = (code == "host-not-found" and (doc.get("detail") or {}).get("reason") == "lookup-failed"
                  or code == "status-not-200" and type(status) is int and status >= 500)
     if not imported and _at_ontology_iri(row, reading):
-        where = where.replace("the submitted file", "the file at the ontology IRI")
-        if where == "The catalog received no ontology file.":
+        where = where.replace("examining the main file", "examining the file at the ontology IRI")
+        where = where.replace("found this in the main file", "found this in the file at the ontology IRI")
+        if where in ("The catalog received no ontology file.", "The catalog did not receive the main file."):
             where = "The catalog received no ontology file at the ontology IRI."
         elif code in ("body-cut", "too-large", "answer-not-read"):
             where = "The check stopped while requesting the file at the ontology IRI."
@@ -969,7 +973,14 @@ def _stop_words(stop, row, reading, doc, limitation=False):
     elif not imported and row.get("moves") and reading.get("documents"):
         main = reading["documents"][0]
         if not main.get("query_omitted") and main.get("asked") == target(row["listed_address"]):
-            where = where.replace("the submitted file", "the file at the listing address")
+            where = where.replace("examining the main file", "examining the file at the listing address")
+            where = where.replace("found this in the main file", "found this in the file at the listing address")
+    if (not imported and not transient and code in _ADDRESS_STOPS
+            and row.get("moves") and row.get("listed_address") != row.get("address")
+            and reading is not row.get("submitted") and reading is not row.get("retry_submitted")
+            and not _at_ontology_iri(row, reading)):
+        remedy = "The publisher can check whether this address should lead to the ontology file."
+        actor = ""
     prior = _prior_file(row, reading, doc) if code in _ADDRESS_STOPS else None
     # Reopening a duplicate cannot request another check. Keep the publisher's remedy.
     if prior and not transient and not row.get("duplicate_of"):
@@ -989,9 +1000,18 @@ def _stop_words(stop, row, reading, doc, limitation=False):
         else:
             when = "If this continues" if row.get("key") else "If another check also fails"
             remedy, actor = f"{when}, the catalog maintainers can check the response with the publisher.", ""
-    if (row.get("key") and _separate_stop(row) and reading is row.get("alternate")
+    if (primary and row.get("key") and _separate_stop(row) and reading is row.get("alternate")
             and not _iri_web_page(reading)):
         remedy, actor = _separate_advice(reading, doc), ""
+    if imported and code == "web-page":
+        remedy, actor = IMPORT_WEB, IMPORT_SERVICE
+    if code == "retry-later":
+        if _separate_stop(row) and reading is row.get("alternate"):
+            remedy, actor = "The server asked the catalog to wait.", "The catalog maintainers can review the pause."
+        else:
+            actor = "Nobody needs to act during the pause. The server asked the catalog to wait."
+            if row.get("key") and not _withdrawn(row) and reading is row.get("latest"):
+                remedy = "The catalog will check again after the pause."
     return where, cause, prior, remedy, actor
 
 
@@ -1059,18 +1079,28 @@ def _check_advice(row, reading, *, issue):
     parts = []
     # A duplicate has no evidence panel. Use the same file numbers as the waiting page.
     docs = reading.get("documents", [])
-    imports = sorted(i for i in _affected_indices(reading) if i and docs[i].get("asked"))
-    for i in imports[:3] if issue else imports:
+    affected = _affected_indices(reading)
+    if heading := _step_heading(reading):
+        parts.append(heading + " ·")
+    elif docs and (0 in affected or not affected) and docs[0].get("asked"):
+        parts.append("Main file · " + _requested(docs[0], issue=issue))
+    imports = sorted(i for i in affected if i and docs[i].get("asked"))
+    shorten = issue and len(imports) > 3 and not _set_stop(reading, stop["code"])
+    for i in imports[:3] if shorten else imports:
         address = _requested(docs[i], issue=issue)
         parts.append(f"Imported file {i} · {address.rstrip('.')}.")
-    if issue and len(imports) > 3:
+    if shorten:
         parts.append(f"Other affected imports · {len(imports) - 3}.")
     parts.extend((show(where), show(cause)))
     if prior:
         then = _text(prior["checked_at"]) if issue else _date(prior)
         now = _text(reading["checked_at"]) if issue else _date(reading)
         parts.append(f"This address returned a file on {then}. The result changed on {now}.")
-    parts.extend(show(word) for word in (remedy, actor, axiom_note(reading)) if word)
+    parts.extend(show(word) for word in (remedy, actor) if word)
+    if more := _other_findings(row, reading, issue=issue, inline=True):
+        parts.append(more)
+    if note := axiom_note(reading):
+        parts.append("Axiom check · " + show(note))
     return " ".join(parts)
 
 
@@ -1152,7 +1182,8 @@ def _limitation_file(doc, index, *, issue, listed, page):
         heading = label
         shown = f"`{filename}`" if filename else ""
     else:
-        heading = f'<a href="{page}#evidence-latest-attempt-file-{index}">{label}</a>'
+        heading = (f'<a href="{page}#evidence-latest-attempt-file-{index}">{label}</a>'
+                   if page is not None else f"<strong>{label}</strong>")
         shown = _value(title or filename) if title or filename else ""
     address = _requested(doc, issue=issue)
     if answered and answered != _without_query(doc["asked"]):
@@ -1162,16 +1193,65 @@ def _limitation_file(doc, index, *, issue, listed, page):
     return " · ".join(filter(None, (heading, shown, address)))
 
 
+def _properties(report):
+    return (report.get("undeclared_annotations") or 0) + (report.get("guessed_annotations") or 0)
+
+
+_ALONE = "The axiom reader counted this file alone, without its imports."
+_RECHECK = "Check which imports were available and repeat the check with the full set before asking for changes."
+_MAINTAINERS = "The catalog maintainers can do this."
+
+
+def _file_action(publisher, statements, count):
+    if statements:
+        return (f"{publisher} can check the unread statements and the declarations they depend on. "
+                "The catalog maintainers can check how the reader interpreted the file.")
+    noun, pronoun = ("the property", "it") if count == 1 else ("the properties", "them")
+    return (f"{publisher} can check the reader’s interpretation. "
+            f"If it is correct, the publisher can declare {noun} in that file "
+            f"or import a file that declares {pronoun}.")
+
+
+def _count_sentences(doc, report, together):
+    parts = []
+    if count := report.get("unparsed"):
+        axioms = report["axioms"]
+        read = "1 axiom" if axioms == 1 else f"{axioms} axioms"
+        left = "1 RDF statement" if count == 1 else f"{count} RDF statements"
+        parts.append(f"The axiom reader counted {read} in this file and left {left} unread.")
+    missing = report.get("undeclared_annotations") or 0
+    guesses = report.get("guessed_annotations") or 0
+    if guesses:
+        what = ("1 property is an annotation property" if guesses == 1
+                else f"{guesses} properties are annotation properties")
+        parts.append(f"The reader guessed that {what}.")
+    if missing:
+        what = "1 annotation property" if missing == 1 else f"{missing} annotation properties"
+        verb = "also identified" if guesses else "identified"
+        scope = "neither this file nor its imports declare" if together and doc.get("imports") else "this file does not declare"
+        parts.append(f"The reader {verb} {what} that {scope}.")
+    return parts
+
+
 def _limitation_opening(row, *, issue=False, page=""):
     """Report unread statements and annotation limits separately, with counts for each file."""
     reading = row["latest"]
     if not _limitation(reading) or _disagreements(reading):
         return ""
+    return _report_limits(row, reading, issue=issue, page=page, primary=True)
+
+
+def _counted_whole(owl, doc):
+    # An unrelated failure can force separate counts even for a self-contained file.
+    return bool(owl.get("with_imports")) or not doc.get("imports")
+
+
+def _report_limits(row, reading, *, issue=False, page="", primary=False, inline=False):
     docs = reading["documents"]
-    reports = reading["owl"]["documents"]
+    reports = (reading.get("owl") or {}).get("documents", [])
     indices = reading.get("document_indices", range(len(reports)))
     affected = [(i, report) for i, report in zip(indices, reports, strict=True)
-                if docs[i].get("syntax") != "OWL/XML" and (
+                if i < len(docs) and report.get("axioms") is not None and docs[i].get("syntax") != "OWL/XML" and (
                     report.get("unparsed") or report.get("undeclared_annotations") or report.get("guessed_annotations"))]
     unread = any(report.get("unparsed") for _, report in affected)
     if not affected or (reading["stop"]["code"] == "axiom-unparsed" and not unread):
@@ -1185,28 +1265,17 @@ def _limitation_opening(row, *, issue=False, page=""):
         affected.sort(key=lambda pair: not pair[1].get("unparsed"))
     if len(affected) > 1:
         lead += f" It found a limitation in {len(affected)} files. The counts apply to each file separately."
-    parts = [lead]
+    parts = [lead] if primary else []
     # Keep the issue and the home card short even when many imports share the same property.
     limit = 3 if issue or page else len(affected)
     for i, report in affected[:limit]:
         doc = docs[i]
-        parts.append(_limitation_file(doc, i, issue=issue, listed=listed, page=page))
-        if count := report.get("unparsed"):
-            axioms = report["axioms"]
-            read = "1 axiom" if axioms == 1 else f"{axioms} axioms"
-            left = "1 RDF statement" if count == 1 else f"{count} RDF statements"
-            parts.append(f"The axiom reader counted {read} in this file and left {left} unread.")
-        missing = report.get("undeclared_annotations") or 0
-        guesses = report.get("guessed_annotations") or 0
-        if guesses:
-            what = ("1 property is an annotation property" if guesses == 1
-                    else f"{guesses} properties are annotation properties")
-            parts.append(f"The reader guessed that {what}.")
-        if missing:
-            what = "1 annotation property" if missing == 1 else f"{missing} annotation properties"
-            verb = "also identified" if guesses else "identified"
-            scope = "neither this file nor its imports declare" if doc.get("imports") else "this file does not declare"
-            parts.append(f"The reader {verb} {what} that {scope}.")
+        parts.append(_limitation_file(doc, i, issue=issue, listed=listed, page=page if primary else None))
+        together = _counted_whole(reading["owl"], doc)
+        if not together:
+            parts.append(_ALONE)
+        parts.extend(_count_sentences(doc, report, together))
+        missing, guesses = report.get("undeclared_annotations") or 0, report.get("guessed_annotations") or 0
         if listed and not doc.get("local_names"):
             names = list(_property_names(report))
             if names:
@@ -1216,26 +1285,38 @@ def _limitation_opening(row, *, issue=False, page=""):
                 parts.append(f"{caption} · {shown}{more}")
     if len(affected) > limit:
         parts.append("The submission’s evidence gives the counts for the remaining files.")
-    if len(affected) == 1:
-        index, item = affected[0]
-        publisher = f"The publisher of imported file {index}" if index else "The publisher of the main file"
-        single = (item.get("undeclared_annotations") or 0) + (item.get("guessed_annotations") or 0) == 1
-    else:
-        publisher, single = "The publisher of each affected file", False
-    noun, pronoun = ("the property", "it") if single else ("the properties", "them")
+    properties = [(i, r) for i, r in affected if _properties(r)]
     if unread:
         parts.append("An RDF statement is a triple (subject, property, value). "
                      "It can take several triples to express one axiom.")
-        if any(r.get("undeclared_annotations") or r.get("guessed_annotations") for _, r in affected):
-            parts.append("An annotation property records information such as a title or note. "
-                         "The counts do not tell us whether a missing declaration explains an unread statement.")
-        parts.append(f"{publisher} can check the statements and the declarations they depend on. "
-                     "The catalog maintainers can check how the reader interpreted the file.")
-    else:
+    if properties:
         parts.append("An annotation property records information such as a title or note.")
-        parts.append(f"{publisher} can check the reader’s interpretation. "
-                     f"If it is correct, the publisher can declare {noun} in that file "
-                     f"or import a file that declares {pronoun}.")
+        if unread:
+            parts.append("The counts do not tell us whether a missing declaration explains an unread statement.")
+    for selected, statements in (([(i, r) for i, r in affected if r.get("unparsed")], True), (properties, False)):
+        whole = [(i, r) for i, r in selected if _counted_whole(reading["owl"], docs[i])]
+        if not whole:
+            continue
+        if len(whole) != len(selected):
+            for i, r in whole:
+                label = f"imported file {i}" if i else "the main file"
+                parts.append(_file_action(f"The publisher of {label}", statements, _properties(r)))
+            continue
+        if len(selected) == 1:
+            index, item = selected[0]
+            publisher = f"The publisher of imported file {index}" if index else "The publisher of the main file"
+        elif statements:
+            publisher = "The publisher of each file with unread statements"
+        else:
+            publisher = "The publisher of each file with an annotation property in question"
+        parts.append(_file_action(publisher, statements, sum(_properties(r) for _, r in selected)))
+    if any(not _counted_whole(reading["owl"], docs[i]) for i, _ in affected):
+        parts.append("For files counted without their imports, " + _RECHECK[0].lower() + _RECHECK[1:]
+                     + " " + _MAINTAINERS)
+    if inline:
+        return " ".join(parts)
+    if not primary:
+        return "\n\n".join(parts) if issue else "".join(f"<p>{part}</p>" for part in parts)
     if note := axiom_note(reading):
         parts.append(note)
     elif not listed:
@@ -1311,7 +1392,9 @@ def _stop_text(stop, *, row, reading, doc=None, limitation=False):
     if doc is None:
         doc = _stopped_document(reading, stop)
     where, cause, prior, remedy, actor = _stop_words(stop, row, reading, doc, limitation)
-    text = f'<p>{_text(where)} {_text(cause)}</p>'
+    heading = _step_heading(reading) if stop == reading.get("stop") and not doc else ""
+    prefix = f"<strong>{heading}</strong> · " if heading else ""
+    text = f'<p>{prefix}{_text(where)} {_text(cause)}</p>'
     if prior:
         text += (f'<p>This address returned a file on {_date(prior)}. '
                  f'The catalog cannot tell why the result changed on {_date(reading)}.</p>')
@@ -1338,60 +1421,351 @@ def _header_note(data):
     return ""
 
 
+def _step_heading(reading):
+    """Collection limits and reader faults do not belong to an earlier failed document."""
+    stop = reading.get("stop") or {}
+    if not stop or _stopped_document(reading, stop):
+        return ""
+    if stop["code"] in ("scope-time", "scope-bytes", "import-limit"):
+        return "Collecting the files"
+    if stop["code"] in ("axiom-time", "axiom-memory", "axiom-reader-stop"):
+        return "Axiom check"
+    if stop["code"] == "axiom-cycle" and not _cycle_files(reading):
+        return "Checking the files together"
+    return ""
+
+
 def _affected_indices(reading):
-    """Name documented stops without inferring who caused them."""
-    docs = reading.get("documents", [])
-    affected = {i for i, doc in enumerate(docs) if doc.get("stop")}
-    code = reading["stop"]["code"]
+    """Identify only the files of this finding. Additional stops get their own labels."""
+    stop, docs = reading["stop"], reading.get("documents", [])
+    code = stop["code"]
+    if primary := _stopped_document(reading, stop):
+        return {i for i, doc in enumerate(docs) if doc is primary}
+    if code == "import-limit" and docs:
+        return {len(docs) - 1}
+    if group := _set_stop(reading, code):
+        return set(group[0])
+    if _step_heading(reading):
+        return set()
+    if conflicts := _disagreements(reading):
+        return conflicts
     owl = reading.get("owl") or {}
     reports = owl.get("documents", [])
     indices = reading.get("document_indices", range(len(reports)))
-    for position, (i, report) in enumerate(zip(indices, reports, strict=True)):
-        if type(i) is not int or i < 0:
-            raise ValueError("Invalid document index")
-        if i >= len(docs):
-            continue
-        original = docs[i]
-        if code in ("axiom-xml-limit", "axiom-external-xml") and position == owl.get("xml_stop_index"):
-            affected.add(i)
-        if code in ("axiom-parse", "axiom-depth") and report.get("axioms") is None:
-            affected.add(i)
-            if code != "axiom-parse":
-                break
-        if code == "axiom-unparsed" and report.get("unparsed"):
-            affected.add(i)
-        if code == "axiom-guessed" and original.get("syntax") != "OWL/XML" and (
-            report.get("guessed_annotations") or report.get("undeclared_annotations")
-        ):
-            affected.add(i)
-    # Older checks recorded the axiom limitation even when another file caused a disagreement.
-    return _disagreements(reading) or affected
+    if not reports or any(type(i) is not int or not 0 <= i < len(docs) for i in indices):
+        return set()
+    return {indices[j] for j in affected(code, owl, [docs[i] for i in indices])}
 
 
 def _affected_files(reading, evidence_url="#evidence"):
     affected = _affected_indices(reading)
     if not affected:
         return ""
-    first = min(affected)
-    label = "Main file" if first == 0 else f"Imported file {first}"
-    address = _requested(reading["documents"][first])
+    lines = []
+    group = _set_stop(reading, reading["stop"]["code"])
+    for i in sorted(affected):
+        if evidence_url and evidence_url != "#evidence" and len(lines) >= 3 and not group:
+            break
+        label = "Main file" if i == 0 else f"Imported file {i}"
+        address = _requested(reading["documents"][i])
+        lines.append(f"<p><strong>{label}</strong> · {address}</p>")
     more = ""
-    if len(affected) > 1:
+    if len(affected) > 1 and not group:
         message = "The check stopped for"
-        if _limitation(reading):
+        if reading["stop"]["code"] == "axiom-depth":
+            message = "The axiom reader gave no count for"
+        elif _limitation(reading):
             message = "The reader reported a limitation for"
         elif _all_read(reading):
             message = "The check found a problem in"
-        more = (f'<p>{message} {len(affected)} files. '
-                f'<a href="{evidence_url}">See the evidence for each file</a>.</p>')
-    return f"<p><strong>{label}</strong> · {address}</p>{more}"
+        link = f' <a href="{evidence_url}">See the evidence for each file</a>.' if evidence_url else ""
+        more = f'<p>{message} {len(affected)} files.{link}</p>'
+    return "".join(lines) + more
 
 
-def _stop_summary(row, other=None):
+def _missing_input(reading):
+    """A partial set of inputs already explains a failure to load the whole set."""
+    docs = reading["documents"]
+    available = {doc.get("asked") for doc in docs if doc.get("syntax")}
+    return (len(available) < len(docs) or bool(reading.get("not_requested"))
+            or any(target(iri) not in available for doc in docs for iri in doc.get("imports", [])))
+
+
+def _cycle_files(reading):
+    """Use the axiom reader's import edges and requested addresses, as in ReadAxioms.order."""
+    reports = (reading.get("owl") or {}).get("documents", [])
+    indices = reading.get("document_indices", range(len(reports)))
+    positions = {reading["documents"][i]["asked"]: i for i in indices}
+    reaches = {i: {positions[target(iri)] for iri in report["imports"] if target(iri) in positions}
+               for i, report in zip(indices, reports, strict=True)}
+    # Bounded by the number of supplied files. A path into a cycle need not be part of it.
+    for i in reaches:
+        for destinations in reaches.values():
+            if i in destinations:
+                destinations.update(reaches[i])
+    return sorted(i for i, destinations in reaches.items() if i in destinations)
+
+
+def _set_stop(reading, code, *, addresses=True):
+    """Identify a joint finding from the isolated readings, without assigning it to one file."""
+    if code not in ("axiom-cycle", "axiom-scope", "axiom-parse", "axiom-depth", "empty-ontology"):
+        return None
+    reports = (reading.get("owl") or {}).get("documents", [])
+    if not reports:
+        return None
+    files = list(reading.get("document_indices", range(len(reports))))
+    note = explain(code)
+    if any(report["axioms"] is None for report in reports):
+        if code != "axiom-depth":
+            return None
+        # Several uncounted files can follow the last successful isolated read.
+        # Name the candidates, without claiming that every one reached the limit.
+        trailing = affected(code, reading["owl"], [reading["documents"][i] for i in files])
+        if len(trailing) < 2:
+            return None
+        files = [files[i] for i in trailing]
+        note["where"] = finding_where(files, reading["documents"], all_read=False,
+                                      addresses=addresses, uncertain=True)
+        return files, note
+    if code == "axiom-cycle":
+        files = _cycle_files(reading)
+        if not files:
+            return [], dict(note, where="The record does not identify the files in the cycle.")
+    elif code == "axiom-scope":
+        # The reader checks for duplicate identities before it tries loading the imports.
+        identities = {}
+        for i, report in zip(files, reports, strict=True):
+            if report["ontology_iri"] is not None:
+                identity = report["ontology_iri"], report["version_iri"]
+                identities.setdefault(identity, []).append(i)
+        shared = {pair: group for pair, group in identities.items() if len(group) > 1}
+        if shared:
+            files = sorted(i for group in shared.values() for i in group)
+            if any(version is None for _, version in shared):
+                note["cause"] += " The reader found the same ontology IRI in different files with no version IRI."
+            if any(version is not None for _, version in shared):
+                note["cause"] += " The reader found the same ontology IRI and version IRI in different files."
+        elif _missing_input(reading):
+            return None
+    elif code == "axiom-parse" and len(files) > 1:
+        note.update(cause=ONLY_TOGETHER, remedy=TOGETHER_REMEDY)
+    note["where"] = finding_where(files, reading["documents"], all_read=code == "empty-ontology",
+                                  addresses=addresses)
+    return files, note
+
+
+def _continued(reading, stop, index=None):
+    if stop["code"] == "axiom-parse":
+        report = reading.get("owl") or {}
+        rows = report.get("documents", [])
+        indices = reading.get("document_indices", range(len(rows)))
+        # A later attempt can also have failed. parse_failures excludes unreached files.
+        return any((index is None or indices[j] == index) and j + 1 < len(rows)
+                   for j in parse_failures(report))
+    return index is not None and index + 1 < len(reading["documents"])
+
+
+def _secondary_stops(reading):
+    """A first stop at an import can mask a separate problem in the surviving reports."""
+    if not reading.get("stop"):
+        return
+    primary = reading["stop"]["code"]
+    owl = reading.get("owl") or {}
+    if not owl.get("documents"):
+        return
+    if primary != "reader-disagreement" and not _disagreements(reading):
+        conflicts = conflicts_in(reading)
+        if conflicts:
+            yield sorted(conflicts), _disagreement_advice(reading, conflicts)
+    code = owl.get("code")
+    indices = reading.get("document_indices", range(len(owl["documents"])))
+    if code in ("axiom-depth", *XML_STOPS):
+        for i in parse_failures(owl):
+            yield [indices[i]], explain("axiom-parse")
+    if code != primary and (group := _set_stop(reading, code)):
+        yield group
+        return
+    if code == "axiom-scope" and _missing_input(reading):
+        return
+    if code != primary and code in ("axiom-scope", "axiom-cycle", "axiom-depth", "axiom-parse", *XML_STOPS):
+        docs = [reading["documents"][i] for i in indices]
+        positions = affected(code, owl, docs)
+        stop = explain(code)
+        yield [indices[i] for i in positions], stop
+
+
+def limitations(reading, row=None):
+    """The build's account of each finding. No part of this list goes into the saved reading."""
+    docs = reading.get("documents") or []
+    stop = reading.get("stop") or {}
+    result = []
+    seen = set()
+
+    def add(i, note):
+        if (i, note["code"]) in seen:
+            return
+        seen.add((i, note["code"]))
+        asked = docs[i].get("asked") if i is not None else None
+        where = note["where"]
+        if i is not None and _continued(reading, note, i) and (
+                note["code"] == "axiom-parse" or docs[i].get("stop")):
+            where += " The catalog continued checking other files."
+        result.append(dict(document_index=i, asked=shown(asked) if asked else None, where=where,
+                           **{key: note[key] for key in ("code", "cause", "remedy", "actor")}))
+
+    def advice(note, doc):
+        # The page sometimes names the actor in the remedy itself. Keep that
+        # sentence intact and identify the same party in the separate field.
+        _, cause, _, remedy, actor = _stop_words(note, row or {}, reading, doc)
+        if not actor:
+            if remedy.startswith("Nobody"):
+                actor = "Nobody needs to act yet."
+            elif "maintainers" in remedy:
+                actor = "The catalog maintainers."
+            elif "publisher" in remedy:
+                actor = "The publisher."
+            else:
+                actor = note["actor"]
+        return dict(note, cause=cause, remedy=remedy, actor=actor)
+
+    for i, doc in enumerate(docs):
+        if isinstance(doc.get("stop"), dict):
+            add(i, at_document(advice(doc["stop"], doc), doc, i))
+
+    owl = reading.get("owl") or {}
+    reports = owl.get("documents", [])
+    indices = reading.get("document_indices", range(len(reports)))
+    for i, report in zip(indices, reports, strict=True):
+        if i >= len(docs) or report.get("axioms") is None or docs[i].get("syntax") == "OWL/XML":
+            continue
+        for code, count in (("axiom-unparsed", report.get("unparsed")), ("axiom-guessed", _properties(report))):
+            if not count:
+                continue
+            statements = code == "axiom-unparsed"
+            together = _counted_whole(owl, docs[i])
+            details = _count_sentences(docs[i], report, together)
+            if report.get("unparsed"):
+                details = details[:1] if statements else details[1:]
+            publisher = f"The publisher of imported file {i}" if i else "The publisher of the main file"
+            if together:
+                remedy = _file_action(publisher, statements, count)
+                actor = (publisher + " and the catalog maintainers." if statements else publisher + ".")
+            else:
+                details.insert(0, _ALONE)
+                remedy, actor = _RECHECK, _MAINTAINERS
+            add(i, dict(code=code, where=f"The reader reported a limitation in {file_role(i, docs[i])}.",
+                        cause=" ".join(details), remedy=remedy, actor=actor))
+
+    if not stop:
+        return result
+    for i in sorted(conflicts_in(reading)):
+        detail = _disagreement_advice(reading, {i})
+        add(i, dict(detail, where=f"The readers disagree about {file_role(i, docs[i])}."))
+
+    def reader_problem(files, detail):
+        if group := _set_stop(reading, detail["code"]):
+            positions, note = group
+            add(positions[0] if len(positions) == 1 else None, note)
+        elif files:
+            for i in files:
+                where = finding_where([i], docs, all_read=_all_read(reading))
+                add(i, dict(detail, where=where))
+        else:
+            add(None, detail)
+
+    for files, detail in _secondary_stops(reading):
+        reader_problem(files, detail)
+    if group := _set_stop(reading, stop["code"]):
+        positions, note = group
+        add(positions[0] if len(positions) == 1 else None, advice(note, {}))
+    for item in (stop, reading.get("previous_stop"), reading.get("axiom_stop")):
+        if not item:
+            continue
+        # A header timeout and a later exhaustion of the collection budget can share a code.
+        budget = item["code"] in ("scope-time", "scope-bytes") and not any(
+            doc.get("stop") == item for doc in docs)
+        if not budget and any(code == item["code"] for _, code in seen):
+            continue
+        detail = dict(item)
+        if item["code"] in _ADDRESS_STOPS or item["code"] == "retry-later":
+            detail = advice(item, _stopped_document(reading, item))
+        if item == stop or budget or item["code"] == "import-limit":
+            detail["where"] = report_location(dict(reading, stop=item), addresses=True) or item["where"]
+        detail["where"] = detail["where"].replace("the submitted file", "the main file")
+        if item["code"] in ("axiom-depth", "axiom-parse", *XML_STOPS):
+            reader_problem(sorted(_affected_indices(reading)), detail)
+        elif item["code"] == "import-limit" and docs:
+            add(len(docs) - 1, detail)
+        else:
+            add(None, detail)
+    return result
+
+
+def _also_found(reading, *, issue=False, short=False):
+    parts = []
+    for indices, stop in _secondary_stops(reading):
+        files = []
+        shorten = short and len(indices) > 3 and not _set_stop(reading, stop["code"])
+        for i in indices[:3] if shorten else indices:
+            name = f"Imported file {i}" if i else "Main file"
+            address = _requested(reading["documents"][i], issue=issue)
+            files.append(f"{name} · {address}")
+        if len(indices) > len(files):
+            files.append(f"{len(indices) - len(files)} more files in the evidence")
+        place = " · ".join(files) if files else "Checking the files together"
+        show = _plain if issue else _text
+        if stop["code"] == "axiom-depth" and len(indices) > 1:
+            place += " · The record does not identify which file reached the limit."
+        parts.append(place + " · " + " ".join(show(stop[k]) for k in ("cause", "remedy", "actor")))
+        if stop["code"] == "axiom-parse" and _continued(reading, stop):
+            parts.append("The catalog continued checking other files.")
+    return " ".join(parts)
+
+
+def _other_findings(row, reading, *, issue=False, page="", inline=False):
+    """The first failure supplies the code. Later files and surviving axiom reports still count."""
+    parts = []
+    show = _plain if issue else _text
+    docs = reading.get("documents", [])
+    first = _stopped_document(reading, reading["stop"])
+    extras = 0
+    short = bool(issue or page)
+    continued = "The catalog continued checking other files."
+    if reading["stop"]["code"] == "axiom-parse" and _continued(reading, reading["stop"]):
+        parts.append(continued if issue or inline else f"<p>{continued}</p>")
+    for i, doc in enumerate(docs):
+        if doc is first:
+            if i + 1 < len(docs):
+                note = "The catalog continued checking other files."
+                parts.append(note if issue or inline else f"<p>{note}</p>")
+        elif isinstance(doc.get("stop"), dict):
+            extras += 1
+            if short and extras > 2:
+                continue
+            where, cause, _, remedy, actor = _stop_words(doc["stop"], row, reading, doc)
+            address = _requested(doc, issue=issue)
+            words = " ".join(show(s) for s in (where, cause, remedy, actor) if s)
+            label = f"Imported file {i}" if i else "Main file"
+            text = f"{label} · {address} · {words}"
+            if i + 1 < len(docs):
+                text += " " + continued
+            parts.append(text if issue or inline else f"<p>{text}</p>")
+    if short and extras > 2:
+        note = f"Other stops in the evidence · {extras - 2}."
+        parts.append(note if issue or inline else f"<p>{note}</p>")
+    if other := _also_found(reading, issue=issue, short=short):
+        parts.append(other if issue or inline else f"<p>{other}</p>")
+    if reading.get("owl"):
+        parts.append(_report_limits(row, reading, issue=issue, page=page, inline=inline))
+    return " ".join(filter(None, parts))
+
+
+def _stop_summary(row, other=None, *, page=""):
     latest = row["latest"]
     text = _stop_text(latest["stop"], row=row, reading=latest, limitation=_limitation(latest))
+    text += _other_findings(row, latest, page=page)
     if note := axiom_note(latest):
-        text += f"<p>{_text(note)}</p>"
+        text += f"<p><strong>Axiom check</strong> · {_text(note)}</p>"
     if other and not row.get("key"):
         return text
     stopped = _stopped_document(latest, latest["stop"])
@@ -1513,9 +1887,9 @@ def _owl_evidence(report, show_examples, document_indices=None, originals=(), *,
         '<p>Logical axioms make assertions or set constraints. The count excludes declarations and annotations.</p>'
         '<p>Guessed declarations count the entity types the reader inferred from RDF. '
         'Unparsed triples count the RDF statements it left unread.</p>',
-        '<p>Annotation properties mark information such as titles and notes. The additional undeclared '
-        'properties are those used without a declaration here or in the imports, excluding built-in '
-        'properties and guesses already counted.</p>',
+        '<p>Annotation properties mark information such as titles and notes. Additional undeclared properties '
+        'exclude built-in properties and guesses already counted. The reader looks for declarations in the imports '
+        'only when it loads the files together.</p>',
         f'<dl>{"".join(overview)}</dl>',
     ]
     docs = report.get("documents", [])
@@ -1550,6 +1924,17 @@ def _owl_evidence(report, show_examples, document_indices=None, originals=(), *,
             if doc.get("undeclared_annotations"):
                 facts.append(_fact("Property types", "OWL/XML names the type of each annotation property "
                                    "even when it has no separate declaration."))
+        if parsed and original.get("syntax") != "OWL/XML":
+            actions = []
+            if doc.get("unparsed"):
+                actions.append(_file_action("The publisher", True, 0))
+            if count := _properties(doc):
+                actions.append(_file_action("The publisher", False, count))
+            if actions:
+                facts.append(_fact("Requested", _requested(original)))
+                if not _counted_whole(report, original):
+                    actions = [_ALONE, _RECHECK, _MAINTAINERS]
+                facts.append(_fact("Next step", " ".join(actions)))
         if show_examples:
             for field, label in (("guessed_examples", "Names used without a declaration"),
                                  ("undeclared_examples", "Additional undeclared annotation properties"),
@@ -1687,8 +2072,12 @@ def _evidence(reading, listed, *, row, show_title, simulated, anchor="", import_
         else:
             facts.append(_fact("Examples", _text(note)))
     body = f'<dl>{"".join(facts)}</dl>' if facts else ""
-    if (listed and reading != row.get("latest") and reading.get("stop")
-            and not any(doc.get("stop") == reading["stop"] for doc in docs)):
+    # Every reading has its own file list. The earlier submission may have
+    # stopped at a file that the listed copy does not even import.
+    if _address_not_requested(reading) and _at_ontology_iri(row, reading):
+        body += f"<p>{_text(_unrequested_iri(reading))}</p>"
+    elif reading.get("stop") and not any(doc.get("stop") == reading["stop"] for doc in docs):
+        body += _affected_files(reading, evidence_url=None)
         body += _stop_text(reading["stop"], row=row, reading=reading, limitation=_limitation(reading))
     readers = reading.get("readers", [])
     if simulated:
@@ -1696,6 +2085,8 @@ def _evidence(reading, listed, *, row, show_title, simulated, anchor="", import_
     if any(doc.get("sha256") and not doc.get("stage") for doc in docs):
         body += _reader_settings(readers)
     if reading.get("owl"):
+        if more := _also_found(reading):
+            body += f"<p>{more}</p>"
         body += _owl_evidence(reading["owl"], listed, reading.get("document_indices"), docs,
                               simulated=simulated, anchor=anchor)
     for i, doc in enumerate(docs):
@@ -1827,7 +2218,10 @@ def _alternate_note(row, alternate, submitted):
         parts.append("<p>The catalog checked the ontology IRI at submission. "
                      "Daily checks use the submitted address. The catalog does not repeat this separate check.</p>")
     if alternate.get("stop"):
+        parts.append(_affected_files(alternate, "#evidence-check-at-the-ontology-iri"))
         parts.append(_stop_text(alternate["stop"], row=row, reading=alternate, limitation=_limitation(alternate)))
+        if not _limitation(alternate):
+            parts.append(_other_findings(row, alternate))
         if note := axiom_note(alternate):
             parts.append(f"<p>{_text(note)}</p>")
     parts.append('<p><a href="#evidence-check-at-the-ontology-iri">Evidence from the ontology IRI</a></p>')
@@ -2648,7 +3042,7 @@ def _entries(rows):
                 address = _affected_files(latest, f"ontologies/{key}/index.html#evidence")
                 if not address:
                     address = f'<p>Listing address · {_value(row.get("listed_address") or row["address"])}</p>'
-                status += address + _stop_summary(row)
+                status += address + _stop_summary(row, page=f"ontologies/{key}/index.html")
             status += _listed_note(row) + _change(row)
         cards.append(f"""
 <li class="panel">

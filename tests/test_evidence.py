@@ -61,10 +61,10 @@ class EvidenceTests(TestCase):
         self.assertIn("read each file by itself", result["stop"]["cause"])
         self.assertIn("how the reader loads their imports together", result["stop"]["remedy"])
         self.assertNotIn("XML limits", result["stop"]["remedy"])
-        self.assertIn("the submitted file and its imports", result["stop"]["where"])
+        self.assertIn(f"the main file ({ROOT}) and imported file 1 ({LEAF})", result["stop"]["where"])
         self.assertEqual(evidence.validate(result, ROOT), result)
         # Here the import failed by itself, and then the main file too. The sentence would be false.
-        for i, where in ((1, "an imported file"), (0, "the submitted file and its imports")):
+        for i, where in ((1, f"imported file 1 ({LEAF})"), (0, f"the main file ({ROOT}) and imported file 1 ({LEAF})")):
             self.report["documents"][i].update(axioms=None, logical_axioms=None, file_names=None, unparsed=None,
                                                guessed=None, guessed_annotations=None)
             self.report["root_alone"] = bool(i)

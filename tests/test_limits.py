@@ -296,12 +296,21 @@ class Limits(TestCase):
                 setattr(budget, field, 0)
                 result = reading.collect(ROOT, self.data, self.source, budget)
                 self.check_stop(result, code)
+                self.assertIn("before requesting the main file", result["stop"]["where"])
                 self.assertEqual(self.source.asked, [])
 
     def test_scope_counts_distinct_requested_documents(self):
         self.source.routes[ROOT] = 200, turtle(ROOT, names(100))
         result = reading.inspect(ROOT, self.source)
         self.check_stop(result, "import-limit")
+        self.assertIn(f"listing the imports of the main file ({ROOT})", result["stop"]["where"])
+        self.assertEqual(evidence.validate(result, ROOT, stored=False), result)
+        old = dict(result, stop=explain("import-limit", imported=True))
+        self.assertEqual(evidence.validate(old, ROOT), old)
+        self.assertEqual(evidence.public_reading(old, ROOT), old)
+        self.assertEqual(evidence.report_location(old, addresses=True), result["stop"]["where"])
+        with self.assertRaises(ValueError):
+            evidence.validate(old, ROOT, stored=False)
         self.assertEqual(self.source.asked, [ROOT])
         self.assertEqual(len(result["imports"]), 100)
         root, = result["documents"]
