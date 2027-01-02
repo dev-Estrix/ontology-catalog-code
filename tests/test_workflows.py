@@ -226,13 +226,21 @@ class WorkflowCommands(unittest.TestCase):
                 self.assertNotIn("--search", text)
         check = workflow("check")
         fault = check[check.index("\n  fault:\n"):]
-        # A run that stopped early or was not published names its catalog errors beside the other fault.
-        self.assertEqual(fault.count('.$more"\n'), 2)
+        # A run that stopped early or was not published names the results that need a maintainer beside the other fault.
+        self.assertEqual(fault.count('$own$more"\n'), 2)
         # Pages that were not published are not said to show anything.
-        self.assertIn('if [ "$PUBLISHED" = "success" ]; then shown="their pages say so for this check"; fi', fault)
-        self.assertEqual(fault.count('and $shown."\n'), 2)
-        self.assertNotIn('those listings, and their pages say so for this check."', fault)
-        self.assertIn('page "$title" "$text The fault is the catalog\'s, not an ontology\'s. The run: $RUN_URL"', fault)
+        self.assertIn('shown="After the next publication, see each listing\'s latest attempt for what stopped', fault)
+        self.assertIn('if [ "$PUBLISHED" = "success" ]; then shown="See each listing\'s latest attempt for what stopped and '
+                      'what the catalog could establish."; fi', fault)
+        self.assertEqual(fault.count('$shown"\n'), 2)
+        # A counted result can be an axiom step whose cause is not established. Of such results the page does not say
+        # whose fault they were. It says so only of a failure of the run itself.
+        self.assertNotIn("the catalog's own program failed on those listings", fault)
+        self.assertIn('text="A check of the listed ontologies ended. Listings that need a maintainer to check the run: '
+                      '$FAULTS. $shown"', fault)
+        self.assertEqual(fault.count("$own"), 4)
+        self.assertIn('own=" The fault is the catalog\'s, not an ontology\'s."', fault)
+        self.assertIn('page "$title" "$text The run: $RUN_URL"', fault)
 
     def test_an_answer_that_could_not_be_written_is_tried_again_and_then_told(self):
         for name, needs in (("intake", "read, record, publish, answer"), ("list", "list, publish, answer")):

@@ -231,24 +231,27 @@ jobs:
           }
           title="The catalog's check needs a maintainer"
           case "$FAULTS" in ''|*[!0-9]*) FAULTS=0 ;; esac
-          # A run that stopped early or was not published can hold catalog errors too. The page names them beside the other fault.
+          # A run that stopped early or was not published can hold results that need a maintainer too. The page names them beside the other fault.
+          # Such a result is a catalog error, or an axiom step that gave no result that the catalog could use, whatever its cause.
+          # So the page says of a run's own failure that the fault is the catalog's, and of these results only that a maintainer is needed.
           more=""
-          shown="their pages will say so after the next publication"
-          if [ "$PUBLISHED" = "success" ]; then shown="their pages say so for this check"; fi
+          own=" The fault is the catalog's, not an ontology's."
+          shown="After the next publication, see each listing's latest attempt for what stopped and what the catalog could establish."
+          if [ "$PUBLISHED" = "success" ]; then shown="See each listing's latest attempt for what stopped and what the catalog could establish."; fi
           if [ "$FAULTS" -gt 0 ]; then
-            more=" Of the results that were recorded, $FAULTS are catalog errors: the catalog's own program failed on those listings, and $shown."
+            more=" Listings among the recorded results that need a maintainer to check the run: $FAULTS. $shown"
           fi
           if [ "$RECORDED" != "success" ]; then
-            text="A check of the listed ontologies stopped before it had recorded all its results. The dates on the listings' pages show the last check that finished."
+            text="A check of the listed ontologies stopped before it had recorded all its results. The dates on the listings' pages show the last check that finished.$own"
           elif [ "$READ" != "success" ]; then
             pages="The pages follow with the next publication."
             if [ "$PUBLISHED" = "success" ]; then pages="The pages show them."; fi
-            text="A check of the listed ontologies stopped early (the reading ended as '$READ'). The results that were finished are recorded. $pages A listing that was not reached keeps the date of its last check.$more"
+            text="A check of the listed ontologies stopped early (the reading ended as '$READ'). The results that were finished are recorded. $pages A listing that was not reached keeps the date of its last check.$own$more"
           elif [ "$PUBLISHED" = "failure" ]; then
-            text="A check of the listed ontologies recorded its results, and the pages could not be published. The listings' pages show the state of the last publication.$more"
+            text="A check of the listed ontologies recorded its results, and the pages could not be published. The listings' pages show the state of the last publication.$own$more"
           elif [ "$FAULTS" -gt 0 ]; then
-            text="A check of the listed ontologies ended, and $FAULTS of its results are catalog errors: the catalog's own program failed on those listings, and $shown."
+            text="A check of the listed ontologies ended. Listings that need a maintainer to check the run: $FAULTS. $shown"
           else
-            text="A check of the listed ontologies did not end as it should. The run's own record says why."
+            text="A check of the listed ontologies did not end as it should. The run's own record says why.$own"
           fi
-          page "$title" "$text The fault is the catalog's, not an ontology's. The run: $RUN_URL"
+          page "$title" "$text The run: $RUN_URL"
