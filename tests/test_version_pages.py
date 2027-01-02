@@ -243,6 +243,9 @@ class VersionPages(Forest, TestCase):
             self.assertTrue(all(type(key) is str for key in spot["listings"]))
         api = self.folder / "versions/api/v1"
         words = load(api / "index.json")["scope"]["places"]
+        for pair in ("submission means the main file", "submitted-import means an imported file",
+                     "listing means the main file", "import means an imported file", "direct or indirect"):
+            self.assertIn(pair, words)
         self.assertIn("submission numbers as integers", words)
         self.assertIn("listing keys as strings", words)
         self.assertIn(words, load(api / "about.json")["limits"])

@@ -25,9 +25,12 @@ _SCOPE = {
                 "See the entry for each reading and the explanation of each stop.",
     "history_imports": "In newer events, each import also gives the ontology_iri that its file stated, the HTTP status, "
                        "and the code of its stop, if any. Older events lack these fields.",
-    "places": "Each entry in versions[].places has two arrays. When how is submission or submitted-import, "
-              "submissions holds the submission numbers as integers. When how is listing or import, listings holds "
-              "the listing keys as strings. The other array is empty.",
+    "places": "In versions[].places, how tells where the catalog found this file. "
+              "For a submission check, submission means the main file and submitted-import means an imported file. "
+              "The submissions array holds the submission numbers as integers. "
+              "For a listing check, listing means the main file and import means an imported file. "
+              "The listings array holds the listing keys as strings. The other array is empty. "
+              "An import can be direct or indirect. The numbers or keys identify the submission or listing the catalog checked.",
     "counts": "Practice entries appear in the index and are excluded from collection counts.",
 }
 
@@ -268,7 +271,8 @@ def about():
             "ontology IRI that led to a change of candidate address. The later check, recorded in alternate, "
             "changed the candidate address to the entered address. Listing still requires a curator’s decision.",
             "A curator can list a file in any format once it arrives, even when the check stops. "
-            "The outcome refused means that the reading holds no axiom counts. The listing still shows the evidence.",
+            "When the outcome is refused, each file’s axiom count is zero or missing. "
+            "The listing still shows the evidence.",
             "In history, received is true when the catalog recorded a digest of the main response body, "
             "even for a web page or an empty response. It is false without a digest and null on a catalog error. "
             "When imported is false, the codes web-page and empty-body mean no main file arrived. "
@@ -389,7 +393,7 @@ def about():
             "An absent import load result gives no evidence that the import loaded.",
             "The catalog never edits an ontology. It records requests, responses, dates and digests.",
             "Complete means both readers read the full scope without a reported gap.",
-            "Incomplete means some axioms were read but a gap remains. Refused means that no axiom count is recorded.",
+            "Incomplete means some axioms were read but a gap remains.",
             "As read limits a claim to the stated files, readers and caveats.",
             "A file check cannot establish logical consistency.",
         ],

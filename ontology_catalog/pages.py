@@ -7,7 +7,7 @@ from urllib.parse import urlsplit
 
 from .checks import _name
 from .disclosure import WITHHELD
-from .evidence import digest, disagreement_where, has_file, headers_disagree, successful
+from .evidence import digest, disagreement_where, has_file, headers_disagree, step_lost, successful
 from .reading import repository, target
 from .stops import ONLY_TOGETHER, TOGETHER_REMEDY, explain
 
@@ -147,18 +147,36 @@ def _outcome(reading):
             if code in ("body-cut", "too-large", "answer-not-read"):
                 return "No complete file confirmed"
             return "No file received"
+        # A reader can finish counting and still lose its report. A recorded zero is different.
+        if (reading.get("axiom_stop") or reading.get("axiom_code")
+                or code in ("axiom-time", "axiom-memory", "axiom-reader-stop")):
+            return "No axiom count"
     return OUTCOMES[reading["outcome"]]
+
+
+def axiom_note(reading):
+    """A failed import and a failed axiom step can belong to the same check."""
+    step = reading.get("axiom_stop")
+    if step and step != reading.get("stop"):
+        # Earlier limits could call the file at the ontology IRI the submitted file.
+        where = step["where"] if "submitted file" not in step["where"] else ""
+        return " ".join(filter(None, (where, step["cause"], step["remedy"], step["actor"])))
+    if (reading.get("owl") or {}).get("examples_left_out"):
+        return "The catalog kept the counts. It left out the examples to keep the record within the size limit."
+    return ""
 
 
 def _explanation(reading, row=None):
     if reading and reading["outcome"] == "complete":
+        extra = axiom_note(reading)
+        note = f"<p>{_text(extra)}</p>" if extra else ""
         if row and not row.get("key") and reading == row.get("alternate"):
             return ("<p>The catalog read the file at the ontology IRI and any imports of that file. "
-                    "This says nothing about the ontology’s quality or consistency.</p>")
+                    "This says nothing about the ontology’s quality or consistency.</p>") + note
         if row and _separate_stop(row):
             return ("<p>The catalog read the file at the submitted address and any imports. "
-                    "This says nothing about the ontology’s quality or consistency.</p>")
-        return f'<p>{COMPLETE}</p>'
+                    "This says nothing about the ontology’s quality or consistency.</p>") + note
+        return f'<p>{COMPLETE}</p>' + note
     return ""
 
 
@@ -223,13 +241,16 @@ def _event_words(event, retained):
     """Use the detail of this exact reading only. Compact events do not keep response details."""
     reading = retained.get(event.get("reading_sha256"))
     code = event.get("code")
+    outcome, reason = _outcome(event), _event_reason(event)
     if reading and code == (reading.get("stop") or {}).get("code"):
         if code == "answer-not-read":
             doc = _stopped_document(reading, reading["stop"])
-            return _outcome(reading), explain(code, detail=doc.get("detail"))["cause"]
+            outcome, reason = _outcome(reading), explain(code, detail=doc.get("detail"))["cause"]
         if code == "axiom-parse" and reading["stop"]["cause"] == ONLY_TOGETHER:
-            return _outcome(reading), ONLY_TOGETHER
-    return _outcome(event), _event_reason(event)
+            outcome, reason = _outcome(reading), ONLY_TOGETHER
+    if event.get("axiom_code") != code and event.get("axiom_reason"):
+        reason = " ".join(filter(None, (reason, event["axiom_reason"])))
+    return outcome, reason
 
 
 def _event_summary(row, event, ordinal, retained):
@@ -524,7 +545,10 @@ def separate_result(row):
             result += " The file there declares a different ontology identifier."
     if doc.get("depth"):
         result += " The problem concerns an imported file."
-    return prefix + result + " " + _separate_advice(alternate, doc)
+    if alternate.get("axiom_stop"):
+        # A different ontology identifier can leave this as the only summary on the issue.
+        result += " " + stop["cause"]
+    return " ".join(filter(None, (prefix + result, _separate_advice(alternate, doc), axiom_note(alternate))))
 
 
 def _only_listed_reading(row, previous):
@@ -915,7 +939,7 @@ def _stop_words(stop, row, reading, doc, limitation=False):
         events = row.get("history", [])
         before = events[-2] if len(events) >= 2 else {}
         once = (_import_was_read(events, before, doc["asked"]) if imported else before.get("read"))
-        if (once and code == "status-not-200" and status == 404
+        if (once and code == "status-not-200" and status == 404 and not reading.get("axiom_stop")
                 and reading is row.get("latest") and row.get("key") and not _withdrawn(row)
                 and row.get("change") == "unchanged" and not _separate_stop(row)
                 and before.get("read") and before.get("outcome") == "complete"
@@ -967,8 +991,14 @@ def attempt_outcome(row):
     return outcome
 
 
+def _kept_after_fault(row):
+    """The check at the submitted address failed. Its header can differ from the saved pair."""
+    return (not row.get("key") and not row.get("retry_submitted") and step_lost(row["latest"])
+            and row["latest"] not in (row.get("submitted"), row.get("alternate")))
+
+
 def address_change(row, *, notice=""):
-    if row.get("key"):
+    if row.get("key") or _kept_after_fault(row):
         return ""
     if row.get("previous_iri_stop_at"):
         return ("After two checks at the ontology IRI gave no usable header, the candidate address for listing "
@@ -1003,11 +1033,14 @@ def _check_advice(row, reading, *, issue):
         then = _text(prior["checked_at"]) if issue else _date(prior)
         now = _text(reading["checked_at"]) if issue else _date(reading)
         parts.append(f"This address returned a file on {then}. The result changed on {now}.")
-    parts.extend(show(word) for word in (remedy, actor) if word)
+    parts.extend(show(word) for word in (remedy, actor, axiom_note(reading)) if word)
     return " ".join(parts)
 
 
 def _submission_context(row, *, issue=False):
+    if _kept_after_fault(row):
+        return ("The axiom check stopped at the submitted address. The catalog kept the earlier reading "
+                "as evidence. A new check is needed before a curator can list this submission.")
     retry = row.get("retry_submitted")
     if retry:
         first = "The catalog read the file at the submitted address."
@@ -1020,6 +1053,10 @@ def _submission_context(row, *, issue=False):
                 first = "The file at the submitted address arrived, but its check also stopped."
             first += " " + _check_advice(row, retry, issue=issue)
         latest = row["latest"]
+        if step_lost(latest):
+            return (f"{first} The axiom check stopped at the ontology IRI. The catalog kept the earlier reading "
+                    "there. This does not count as a failed request at that address. The curator needs "
+                    "a new check to use the label ‘listed’.")
         if latest["stop"]["code"] == "retry-later":
             paused = ("A server pause prevented the next request after a redirect."
                       if latest["documents"] and latest["documents"][0]["hops"]
@@ -1157,15 +1194,16 @@ def _limitation_opening(row, *, issue=False, page=""):
                          "The counts do not tell us whether a missing declaration explains an unread statement.")
         parts.append(f"{publisher} can check the statements and the declarations they depend on. "
                      "The catalog maintainers can check how the reader interpreted the file.")
-        if not listed:
-            parts.append("The catalog page shows examples of unread statements only for the listed reading.")
     else:
         parts.append("An annotation property records information such as a title or note.")
         parts.append(f"{publisher} can check the reader’s interpretation. "
                      f"If it is correct, the publisher can declare {noun} in that file "
                      f"or import a file that declares {pronoun}.")
-        if not listed:
-            parts.append("The catalog page shows property names only for the listed reading.")
+    if note := axiom_note(reading):
+        parts.append(note)
+    elif not listed:
+        examples = "examples of unread statements" if unread else "property names"
+        parts.append(f"The catalog page shows {examples} only for the listed reading.")
     return "\n\n".join(parts) if issue else "".join(f"<p>{part}</p>" for part in parts)
 
 
@@ -1214,8 +1252,10 @@ def _progress(reading):
         if len(docs) == 2:
             words.append("The reader also counted axioms in the imported file." if read
                          else "There is no axiom count for the imported file.")
+        elif not read:
+            words.append(f"The catalog recorded no axiom counts for the {len(docs) - 1} imports it checked.")
         else:
-            words.append(f"The reader reported axiom counts for {read} of the {len(docs) - 1} imports checked.")
+            words.append(f"The catalog recorded axiom counts for {read} of the {len(docs) - 1} imports it checked.")
     return " ".join(words)
 
 
@@ -1313,6 +1353,8 @@ def _affected_files(reading, evidence_url="#evidence"):
 def _stop_summary(row, other=None):
     latest = row["latest"]
     text = _stop_text(latest["stop"], row=row, reading=latest, limitation=_limitation(latest))
+    if note := axiom_note(latest):
+        text += f"<p>{_text(note)}</p>"
     if other and not row.get("key"):
         return text
     stopped = _stopped_document(latest, latest["stop"])
@@ -1602,6 +1644,11 @@ def _evidence(reading, listed, *, row, show_title, simulated, anchor="", import_
     if reading.get("stop"):
         label = "Limitation code" if _limitation(reading) else "Stop code"
         facts.append(_fact(label, f'<code>{_text(reading["stop"]["code"])}</code>'))
+    if note := axiom_note(reading):
+        if step := reading.get("axiom_stop"):
+            facts.append(_fact("Axiom check", f'<code>{_text(step["code"])}</code> · {_text(note)}'))
+        else:
+            facts.append(_fact("Examples", _text(note)))
     body = f'<dl>{"".join(facts)}</dl>' if facts else ""
     if (listed and reading != row.get("latest") and reading.get("stop")
             and not any(doc.get("stop") == reading["stop"] for doc in docs)):
@@ -1744,6 +1791,8 @@ def _alternate_note(row, alternate, submitted):
                      "Daily checks use the submitted address. The catalog does not repeat this separate check.</p>")
     if alternate.get("stop"):
         parts.append(_stop_text(alternate["stop"], row=row, reading=alternate, limitation=_limitation(alternate)))
+        if note := axiom_note(alternate):
+            parts.append(f"<p>{_text(note)}</p>")
     parts.append('<p><a href="#evidence-check-at-the-ontology-iri">Evidence from the ontology IRI</a></p>')
     return "".join(parts) + "</aside>"
 
@@ -1928,7 +1977,7 @@ def version_choice(records, row, assigned, notice, *, issue=False, book=None):
     from .evidence import same_ontology
     from .register import at_entered, entered_choice, holder
 
-    if row.get("key") or not row.get("address") or not row.get("submitted"):
+    if row.get("key") or not row.get("address") or not row.get("submitted") or _kept_after_fault(row):
         return ""
     entered = at_entered(row)
     first, second = entered["submitted"], entered.get("alternate")
@@ -1967,6 +2016,9 @@ def version_choice(records, row, assigned, notice, *, issue=False, book=None):
         # already explain the latest stop and any submitted file kept beside a failed retry.
         if check.get("stop") and (row.get("duplicate_of") or check not in (row["latest"], row.get("retry_submitted"))):
             words += " " + _check_advice(row, check, issue=issue)
+        elif not check.get("stop") and (row.get("duplicate_of") or check != row["latest"]):
+            if note := axiom_note(check):
+                words += " " + note
         return words
 
     parts = [f"Ontology IRI as read at the submitted address · {name(iri)}."]
@@ -1999,7 +2051,7 @@ def version_choice(records, row, assigned, notice, *, issue=False, book=None):
             parts.append("To request that check, close and reopen this issue at least six hours after "
                          "the last check of this submission.")
     elif choice in ("list", "notice"):
-        if both and not notice and not warning:
+        if both and not notice and not warning and not row.get("retry_submitted"):
             parts.append("The curator can choose either address. The label ‘listed’ selects the file at "
                          "the ontology IRI. The label ‘listed as entered’ selects the file at the submitted address.")
         elif second:
@@ -2502,6 +2554,8 @@ def about(*, preview=False):
     or the daily check ended before it reached this file.</dd>
     <dt>No file received, no complete file confirmed or no axioms read</dt>
     <dd>The check returned no usable axiom reading. The record gives the reason and a next step.</dd>
+    <dt>No axiom count</dt>
+    <dd>The catalog has no usable report from the axiom reader. The number of axioms is unknown.</dd>
     <dt>Catalog error</dt>
     <dd>The catalog could not produce a reliable result. This tells you nothing about the file.</dd>
   </dl>

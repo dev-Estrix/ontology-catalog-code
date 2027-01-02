@@ -14,7 +14,7 @@ from .jobs import address_stop, binding, check_plan, next_check, plan, secondary
 from .reading import target, utc_now
 from .register import active, can_be_listed, candidate, pending, recheck, site_url
 from .pages import REVIEW, address_change, attempt_outcome, header_notice, issue_stop, november_notice, separate_result
-from .pages import duplicate_advice, version_choice
+from .pages import axiom_note, duplicate_advice, version_choice
 from .process import _stopped
 from .stops import place
 
@@ -338,7 +338,7 @@ def _intake(args, expected, results):
     if latest["stop"]:
         detail = issue_stop(row, notice=notice)
     else:
-        detail = notice or (REVIEW if can_be_listed(row) else "")
+        detail = " ".join(filter(None, (axiom_note(latest), notice or (REVIEW if can_be_listed(row) else ""))))
     detail = " ".join(filter(None, (detail, other_header, separate_result(row),
                                     address_change(row, notice=notice))))
     if choice:
