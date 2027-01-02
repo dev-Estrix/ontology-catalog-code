@@ -212,7 +212,8 @@ class Pauses(TestCase):
         row = rows[run["not_checked"][0]]
         self.assertFalse(jobs.unasked(row["latest"]))
         home = pages.home(list(rows.values()), run)
-        self.assertIn("2 attempted · 1 read · 1 not received · 1 not attempted", home)
+        self.assertIn("2 attempted (1 listing and 1 practice entry) · 1 read (1 listing) · "
+                      "1 not received (1 practice entry) · 1 not attempted (1 practice entry)", home)
         for page in (home, pages.listing(row), pages.submission(row)):
             self.assertIn("Latest attempt · No request made", page)
             self.assertIn("The daily check ended before it asked for this file.", page)

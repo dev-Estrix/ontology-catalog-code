@@ -253,6 +253,11 @@ def _event_words(event, retained):
     return outcome, reason
 
 
+def _code_label(check):
+    """The outcome describes the reading. History's read flag says whether it supports comparison."""
+    return "Limitation code" if check.get("outcome") == "incomplete" else "Stop code"
+
+
 def _event_summary(row, event, ordinal, retained):
     from .register import address_at
 
@@ -261,7 +266,7 @@ def _event_summary(row, event, ordinal, retained):
         if event["outcome"] == "complete":
             reason = COMPLETE
         elif event.get("code"):
-            reason = f'The check recorded the stop code {event["code"]}.'
+            reason = f'The check recorded the {_code_label(event).lower()} {event["code"]}.'
     summary = f'{outcome} · {_date(event)}'
     if row.get("moves"):
         summary += f'<br>Address for this check · {_value(address_at(row, ordinal))}'
@@ -336,7 +341,7 @@ def _event_evidence(row, retained):
         if row.get("moves"):
             facts.append(_fact("Address for this check", _value(address_at(row, ordinal))))
         for field, label in (("reason", "What happened"), ("status", "HTTP status"),
-                             ("code", "Stop code"), ("ontology_iri", "Main file ontology IRI as read"),
+                             ("code", _code_label(event)), ("ontology_iri", "Main file ontology IRI as read"),
                              ("version_iri", "Main file version IRI as read"),
                              ("root_sha256", "Main file SHA-256"),
                              ("reading_sha256", "SHA-256 of this check’s record")):
@@ -351,7 +356,13 @@ def _event_evidence(row, retained):
     return '<h3>Check records</h3>' + "".join(sections)
 
 
-def _first_seen(listed, current, events, single):
+def _records_import(check, changed):
+    # A reference to another event's imports always points back to the earlier, explicit list.
+    imports = check["documents"][1:] if "documents" in check else check.get("imports") or ()
+    return any(doc["asked"] == changed["asked"] and doc["sha256"] == changed["sha256"] for doc in imports)
+
+
+def _first_seen(listed, current, events, changed):
     """Compare fingerprints, since older events do not hold the digest of each import."""
     fingerprint = current.get("fingerprint")
     if not events or not fingerprint or fingerprint == listed.get("fingerprint"):
@@ -361,8 +372,19 @@ def _first_seen(listed, current, events, single):
         if event["checked_at"] > current["checked_at"]:
             break
         if event.get("fingerprint") == fingerprint:
-            if single and known:
-                return f"This listing’s checks first recorded the changed file’s bytes on {_date(event)}"
+            if changed and known:
+                # A combined fingerprint can predate the first separate record of this import.
+                if _records_import(event, changed):
+                    return f"This listing’s checks first recorded the changed file’s bytes on {_date(event)}"
+                first = next((e for e in events if e["checked_at"] <= current["checked_at"]
+                              and _records_import(e, changed)), None)
+                match = f"The first matching fingerprint for this set of files was on {_date(event)}."
+                if first is None:
+                    # The retained reading can change each day while the history omits large import lists.
+                    return (match + " The match covers all the files together. "
+                            "The check history has no separate record of the import’s new digest")
+                return (match + " From that match the catalog can infer that the import already had these bytes then. "
+                        f"This listing’s first separate record of the import’s new digest is from {_date(first)}")
             return f"The earliest recorded match for this set of files was on {_date(event)}"
         if not listed.get("fingerprint") or event.get("fingerprint") != listed["fingerprint"]:
             known = False
@@ -401,7 +423,8 @@ def _import_change(listed, current, events):
     text = f"{subject} changed since the listed reading of {_date(listed)}"
     if items:
         text += ". " + "<br>".join(items)
-    text += ". " + _first_seen(listed, current, events, len(changed) == len(items) == 1)
+    single = new[changed[0]] if len(changed) == len(items) == 1 else None
+    text += ". " + _first_seen(listed, current, events, single)
     if moved:
         text += ". The main file has the same bytes but came from a different final address."
     elif listed.get("imports") is not None and listed["imports"] == current.get("imports"):
@@ -600,12 +623,18 @@ def _reader_counts(reading):
     return total, counts
 
 
+def _main_report(reading):
+    reports = (reading.get("owl") or {}).get("documents", [])
+    indices = reading.get("document_indices", [0])
+    return reports[0] if reports and indices and indices[0] == 0 else {}
+
+
 def _version_disputed(reading):
     """A different choice of header is not itself a disagreement about the version."""
-    reports = (reading.get("owl") or {}).get("documents", [])
-    if not reports or reading.get("document_indices", [0])[0] != 0:
+    report = _main_report(reading)
+    if not report:
         return False
-    main, report = reading["documents"][0], reports[0]
+    main = reading["documents"][0]
     # Leave the header choice to the readers’ rule. An import dispute alone cannot decide this.
     return (report.get("version_iri") != main.get("version_iri")
             and headers_disagree(dict(report, imports=main.get("imports")), main))
@@ -682,12 +711,15 @@ def _change(row):
     else:
         text = (_import_change(row["listed"], previous, row.get("history", []))
                 if code == "imports" else CHANGES[code])
+    incomplete = previous and previous.get("outcome") == "incomplete"
+    label = "Last successful check" + (" · Incomplete as read" if incomplete else "")
+    heading = f"{label} · {_date(previous)}" if previous else ""
     if not previous:
         text += " No successful reading yet."
     elif previous["checked_at"] < row["listed"]["checked_at"]:
-        text += f" The last successful check, on {_date(previous)}, was before the listed reading."
+        text += f"<br>{heading}<br>This check was before the listed reading."
     elif code == "unchanged" and difference:
-        text = f"Last successful check · {_date(previous)}"
+        text = heading
     elif code in ("imports", "address", "unchanged") or (code == "root" and not row.get("compared_at")):
         if latest != previous:
             why = {
@@ -695,14 +727,16 @@ def _change(row):
                 "No complete file confirmed": "The catalog could not confirm that the whole file arrived, "
                                               "so it could not compare the files.",
             }.get(_outcome(latest), "The latest attempt did not give a reliable comparison.")
-            if code == "unchanged":
+            if code == "unchanged" and not incomplete:
                 if _only_listed_reading(row, previous):
                     text = (f"The last successful check, on {_date(previous)}, produced the listed reading. "
                             "No later check has succeeded yet.")
                 else:
                     text = f"At the last successful check, on {_date(previous)}, the files matched the listed reading."
             else:
-                text = f"Last successful check · {_date(previous)}<br>{text}"
+                if code == "unchanged" and _only_listed_reading(row, previous):
+                    text = "This check produced the listed reading. No later check has succeeded yet."
+                text = f"{heading}<br>{text}"
             text = f"{why} {text}"
         else:
             if code == "unchanged" and _only_listed_reading(row, previous):
@@ -710,10 +744,12 @@ def _change(row):
                         "so there is no later reading to compare with it.")
             elif separate and code == "unchanged":
                 text = "The file at the submitted address matched the listed reading."
-            text = f'Last successful check · {_date(previous)}<br>{text}'
+            text = f'{heading}<br>{text}'
             if (not separate and not collision and code == "unchanged"
                     and latest["outcome"] == "complete" and not latest.get("stop")):
                 text += " Nobody needs to act."
+    elif incomplete:
+        text += f"<br>{heading}"
     if difference:
         text += ("<br>For at least one file, the latest check and the listed reading give different results "
                  "for the same bytes at the same final address.")
@@ -742,12 +778,13 @@ def _anchor(title):
 
 def _reading_card(title, reading, listed_iri=None):
     warning = " warning" if reading and reading.get("stop") else ""
-    parts = [f'<article class="panel{warning}"><h3>{title}</h3>']
+    limited = title == "Last successful reading" and reading and reading.get("outcome") == "incomplete"
+    label = f"{title} · Incomplete as read" if limited else title
+    parts = [f'<article class="panel{warning}"><h3>{label}</h3>']
     if reading:
-        parts.extend([
-            f"<p>{_date(reading)}</p>",
-            f"<p><strong>{_outcome(reading)}</strong></p>",
-        ])
+        parts.append(f"<p>{_date(reading)}</p>")
+        if not limited:
+            parts.append(f"<p><strong>{_outcome(reading)}</strong></p>")
         if reading.get("ontology_iri"):
             if title != "Listed reading" and reading["ontology_iri"] != listed_iri:
                 parts.append(f'<p><span class="label">Ontology IRI as read</span><br>{_value(reading["ontology_iri"])}</p>')
@@ -1642,7 +1679,7 @@ def _evidence(reading, listed, *, row, show_title, simulated, anchor="", import_
         facts.append(_fact("Fingerprint", f'<code>{_text(reading["fingerprint"])}</code> '
                            'Equal fingerprints mean the same bytes were received for the same requested addresses.'))
     if reading.get("stop"):
-        label = "Limitation code" if _limitation(reading) else "Stop code"
+        label = _code_label(reading)
         facts.append(_fact(label, f'<code>{_text(reading["stop"]["code"])}</code>'))
     if note := axiom_note(reading):
         if step := reading.get("axiom_stop"):
@@ -2102,7 +2139,8 @@ def _last_iri_check(row):
         result = f"HTTP {_text(status)} · {result}"
     if check.get("sha256") and iri:
         result += f'<br>SHA-256 at this address · <code>{_text(check["sha256"][:12])}…</code>'
-    return (f'<strong>Last check at the ontology IRI in the saved readings</strong> · {_date(check)}<br>'
+    return (f'<strong>Last check at the ontology IRI in the catalog’s records</strong> · {_date(check)}<br>'
+            'The catalog may have checked this address for an import of another listing.<br>'
             f'{_value(check["address"])}<br>{result}')
 
 
@@ -2120,7 +2158,15 @@ def _version_place(place):
         else:
             refs.append(_key({"key": value}))
     when = _date({"checked_at": place["last_seen"]})
-    return f'<li>{_requested(dict(place, asked=place["address"]))}<br>{source} {", ".join(refs)} · Last seen {when}</li>'
+    dates = f"Last seen {when}"
+    if place["how"] in ("import", "submitted-import") and place["first_seen"] != place["last_seen"]:
+        first = _date({"checked_at": place["first_seen"]})
+        dates = f"First recorded here {first} · {dates}"
+    if len(refs) > 1:
+        if place["how"] in ("submission", "submitted-import"):
+            source += "s"
+        dates = "Across these checks · " + dates
+    return f'<li>{_requested(dict(place, asked=place["address"]))}<br>{source} {", ".join(refs)} · {dates}</li>'
 
 
 def _versions(row):
@@ -2151,7 +2197,7 @@ def _versions(row):
             choice = 'The catalog could not match the file the curator chose to any entry below.'
         pieces.append('<p>Each file appears here because the file itself states this ontology’s IRI, as read. '
                       'The address shows where the catalog found it. The catalog does not establish who made it.</p>'
-                      f'<p>{choice} The dates show when the catalog saw each file. '
+                      f'<p>{choice} The dates are the times of checks that identify each file. '
                       'They do not establish which version the publisher released last.</p><ul class="entries">')
         for item in files:
             ontology, version = item["ontology_iri"], item["version_iri"]
@@ -2568,6 +2614,12 @@ def _import_counts(row, key, *, here=False):
             f'<a href="{page}#imported-by"{context}>{incoming}</a></p>')
 
 
+def header_identifiers_read(reading):
+    """A read file can lack a header. Unselected headers can have versions of their own."""
+    unselected = reading.get("other_headers") and not reading.get("ontology_iri")
+    return bool(reading.get("syntax") and not unselected)
+
+
 def _entries(rows):
     cards = []
     for row in rows:
@@ -2576,8 +2628,9 @@ def _entries(rows):
         title = row.get("name") or listed.get("ontology_iri") or key
         if listed.get("version_iri"):
             version = "Version IRI as read · " + _value(listed["version_iri"])
-        elif listed.get("ontology_iri"):
-            version = "No version IRI recorded"
+        elif header_identifiers_read(listed):
+            # The other reader may have found a version, even under a different header.
+            version = "No version IRI recorded" if _main_report(listed).get("version_iri") else "No version IRI stated"
         else:
             version = "Version IRI unknown"
         latest = row.get("latest")
@@ -2643,22 +2696,44 @@ def _host_groups(listings):
     return "".join(sections)
 
 
-def _run_summary(run, practice):
+def _run_summary(run, records):
     if not run:
         return '<p class="muted">No catalog run recorded yet.</p>'
+    # A run can include entries whose cards are unavailable or have since been withdrawn.
+    kinds = {r["key"]: r["practice"] for r in records
+             if r.get("key") and r.get("duplicate_of") is None and type(r.get("practice")) is bool}
+
+    def identified(keys):
+        return isinstance(keys, list) and all(isinstance(k, str) and k in kinds for k in keys)
+
     values = []
     checked = run.get("checked")
+    present = {kinds[k] for field in ("checked", "not_checked") if isinstance(run.get(field), list)
+               for k in run[field] if isinstance(k, str) and k in kinds}
+    mixed = len(present) == 2
     attempts = "attempted"
-    if isinstance(checked, list) and checked and set(checked) <= {r["key"] for r in practice}:
+    if not mixed and checked and identified(checked) and all(kinds[k] for k in checked):
         attempts = "practice entry attempted" if len(checked) == 1 else "practice entries attempted"
     for field, label in (("checked", attempts), ("read", "read"),
                          ("not_received", "not received"), ("other", "other attempts"),
                          ("not_checked", "not attempted")):
         value = run.get(field)
+        split = ""
         if isinstance(value, list):
+            if mixed and value and identified(value):
+                n = sum(kinds[key] for key in value)
+                m = len(value) - n
+                parts = []
+                if m:
+                    parts.append(f'{m} {"listing" if m == 1 else "listings"}')
+                if n:
+                    parts.append(f'{n} practice {"entry" if n == 1 else "entries"}')
+                split = f' ({" and ".join(parts)})'
             value = len(value)
         if type(value) is int and value >= 0 and (value or field not in ("other", "not_checked")):
-            values.append(f"{value} {label}")
+            if field == "other" and value == 1:
+                label = "other attempt"
+            values.append(f"{value} {label}{split}")
     return f'<p class="muted">Latest catalog run · {" · ".join([_date(run), *values])}</p>'
 
 
@@ -2676,7 +2751,7 @@ def _submission_form(url):
     return f'<p><a href="{escape(url)}">Open the submission form on GitHub</a></p>'
 
 
-def home(rows, run=None, submit_url=None, *, grouped=True):
+def home(rows, run=None, submit_url=None, *, grouped=True, run_records=None):
     listings, withdrawn, practice = [], [], []
     for row in rows:
         if row.get("key") and row.get("duplicate_of") is None:
@@ -2727,7 +2802,7 @@ def home(rows, run=None, submit_url=None, *, grouped=True):
   <div class="links"><a href="#listings">Browse listings</a>
     <a href="#submit">How to submit an ontology</a>
     <a href="api/v1/index.json">View the catalog as JSON</a></div>
-  {_run_summary(run, practice)}
+  {_run_summary(run, rows if run_records is None else run_records)}
 </div>
 <section class="flow">
   <div class="row-heading">
@@ -2812,10 +2887,13 @@ def about(*, preview=False):
   If the listed check read the header, the main file’s ontology identifier must match the listing,
   including when both have none. If the header was unreadable, a later check can supply an identifier
   for comparison. That check alone cannot assign the identifier to this listing.
-  The reading may still be incomplete if the axiom
-  reader left statements unread or inferred a property type without a declaration.
   Until a check meets these conditions the record shows no successful reading.
-  The last successful reading may predate the one the curator chose.</p>
+  The last successful reading may predate the one the curator chose.
+  A successful check can still be incomplete as read. The axiom reader may have left statements
+  unread or found a property whose declaration it could not confirm.</p>
+  <p>The code <code>axiom-guessed</code> concerns an annotation property, a property used for information
+  such as a title or a note. The axiom reader inferred that use or found no declaration for the property
+  in the file or its imports. The second case can occur even when the reader reported no guesses.</p>
   <p>Even if a reader stopped, the catalog can compare the bytes of two copies of the main file.
   That comparison alone says nothing about changes to imports.</p>
   <p>A file can import another file. An import can change while the main file stays the same.
@@ -2876,6 +2954,6 @@ def about(*, preview=False):
 </section>
 <section class="flow">
   <h2>What is still missing</h2>
-  <p>The site and API do not yet offer comparisons,
-  statistics beyond basic axiom counts, term search, classification or reasoning.</p>
+  <p>The site has no search box for ontologies yet. The site and API do not yet offer term search,
+  comparisons, statistics beyond basic axiom counts, classification or reasoning.</p>
 </section>""", "About")

@@ -9,7 +9,7 @@ from urllib.parse import urlsplit
 
 from .evidence import headers_disagree
 from .groups import host
-from .pages import CC0_NAME, CC0_URL, NAME, NOTICE
+from .pages import CC0_NAME, CC0_URL, NAME, NOTICE, header_identifiers_read
 
 
 # The input readings have already been checked for public display.
@@ -45,11 +45,9 @@ def _sourced(value, source="header", prop=None):
 def _identifiers(reading):
     fields = ("ontology_iri", "version_iri")
     values = {field: _sourced(reading.get(field)) for field in fields}
-    # An unselected header can have a version of its own.
     others = reading.get("other_headers") or []
-    unselected = others and not reading.get("ontology_iri")
     missing = [field for field in fields if values[field] is None]
-    read = reading.get("syntax") and not unselected
+    read = header_identifiers_read(reading)
     values["not_stated"] = missing if read else []
     values["not_read"] = [] if read else missing
     reports = (reading.get("owl") or {}).get("documents") or []
@@ -291,9 +289,14 @@ def about():
             "even for a web page or an empty response. It is false without a digest and null on a catalog error. "
             "When imported is false, the codes web-page and empty-body mean no main file arrived. "
             "When imported is true, the code concerns an import. The read field tells whether the check "
-            "can support a comparison of all the files. A false value can accompany a partial reading.",
+            "can support a comparison of all the files. A false value can accompany a partial reading. "
+            "The run totals include practice entries. In run.read, a reading can support comparison "
+            "even when its outcome is incomplete.",
             "After listing, last_successful stays null until a check supports comparison of all the files "
-            "for this identity. It can be older than the listed reading.",
+            "for this identity. It can be older than the listed reading. "
+            "The code axiom-guessed means the axiom reader inferred an annotation property type "
+            "(guessed_annotations) or found no declaration for an annotation property in the file or "
+            "its imports (undeclared_annotations). The latter can occur when guessed is zero.",
             "Only an unlisted submission has a null change. For each listing, compared_at dates the check "
             "behind change. Use this time even when last_successful is older or null.",
             "The value root means the catalog received different main file bytes or read a different version "
@@ -400,6 +403,9 @@ def about():
             "The versions array groups observed files by ontology_iri and version_iri, with sha256 to "
             "distinguish different files under one pair of names. A null version_iri means "
             "the reader recorded none. The dates are check times. Only listed marks the curator’s choice. "
+            "Each place gives first_seen and last_seen across all the sources it names. These dates require "
+            "a record identifying this file. A matching fingerprint can show the same bytes in an earlier "
+            "check that kept no separate record of the import. "
             "An empty array means there are no files to group for this listing. When versions is null, the "
             "catalog could not compare the records and withholds ontology_iri_check too.",
             _SCOPE["places"],
@@ -408,8 +414,9 @@ def about():
             "The count unreviewed_submissions gives the number of submissions with files excluded this way. "
             "The field unreviewed_submissions is absent when versions is null or the catalog cannot group "
             "files under a name for this listing.",
-            "The ontology_iri_check field describes the last check at the ontology IRI in the saved readings. "
-            "It is null if none shows a result there. A brief import history alone may not identify the "
+            "The ontology_iri_check field describes the last check at the ontology IRI in the catalog’s records. "
+            "The field is null if no result is recorded there. The time can come from a check of another "
+            "listing that used this address for an import. A brief import history alone may not identify the "
             "response. A response need not contain an ontology or name this one. The field "
             "ontology_iri_check.received is true when the catalog recorded a digest of the response body, "
             "even for a web page or an empty response. It is false without a digest. The field "

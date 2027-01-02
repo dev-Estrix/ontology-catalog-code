@@ -541,8 +541,21 @@ class VisitorFollowup(unittest.TestCase):
             self.assertNotIn("released on", page)
             self.assertIn("the listed copy had version iri " + address + "/v1", page)
             self.assertIn("the check on 2026-01-05 10:00:00 utc recorded version iri " + address + "/v2", page)
-            self.assertIn("this listing's checks first recorded the changed file's bytes on 2026-01-03", page)
+            self.assertIn("first matching fingerprint for this set of files was on 2026-01-03", page)
+            self.assertIn("the check history has no separate record of the import's new digest", page)
+            self.assertNotIn("first separate record", page)
             self.assertNotIn("the catalog first saw", page)
+
+        # A separate import record can fall between the first fingerprint and the latest check.
+        stored = dict(asked=address, sha256="b" * 64)
+        middle = dict(self.item["history"][1], checked_at="2026-01-04T10:00:00Z", imports=[stored])
+        self.item["history"].insert(2, middle)
+        page = text(pages.home([self.item]))
+        self.assertIn("the catalog can infer that the import already had these bytes then", page)
+        self.assertIn("first separate record of the import's new digest is from 2026-01-04", page)
+        self.item["history"][1]["imports"] = [stored]
+        self.assertIn("this listing's checks first recorded the changed file's bytes on 2026-01-03",
+                      text(pages.home([self.item])))
 
         # A different set between the two observed versions could already have
         # contained today's import. Its compact record has no per-file digests.

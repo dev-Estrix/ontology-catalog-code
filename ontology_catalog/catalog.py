@@ -269,13 +269,16 @@ def _render(rows, site, run, base_url, preview, records=None, submitted=None):
     index["unavailable_submissions"] = unavailable
     project = repository()
     url = project + "/issues/new?template=add-an-ontology.yml" if project else None
-    home = pages.home(listed, run, submit_url=url)
+    home = pages.home(listed, run, submit_url=url, run_records=assigned.values())
     ordered = None
     if any(not row["practice"] and "connections" in row for row in listed):
-        ordered = pages.home(listed, run, submit_url=url, grouped=False)
+        ordered = pages.home(listed, run, submit_url=url, grouped=False, run_records=assigned.values())
     warning = hub = ""
     if unavailable:
-        warning = f'<p class="notice">The catalog could not display {len(unavailable)} records. Counts exclude them.</p>'
+        missing = "1 record" if len(unavailable) == 1 else f"{len(unavailable)} records"
+        warning = (f'<p class="notice">The catalog could not display {missing}. '
+                   'The listing count covers the listings shown. '
+                   'The totals for the latest run come from its own record.</p>')
     if preview:
         links = []
         for row in sorted(rows, key=lambda r: r["number"]):
