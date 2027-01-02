@@ -8,7 +8,7 @@ from urllib.parse import urlsplit
 from .checks import _name
 from .disclosure import WITHHELD
 from .evidence import (XML_STOPS, affected, conflicts_in, digest, finding_where, has_file, headers_disagree,
-                       parse_failures, report_location, step_lost, successful)
+                       joint_stops, parse_failures, report_location, step_lost, successful)
 from .fetch import shown
 from .reading import repository, target
 from .stops import IMPORT_SERVICE, IMPORT_WEB, ONLY_TOGETHER, TOGETHER_REMEDY, at_document, explain, file_role
@@ -449,14 +449,15 @@ def _iri_web_page(reading):
     return not _stopped_document(reading, reading["stop"]).get("depth")
 
 
-def _unrequested_iri(reading):
+def _unrequested_iri(row, reading):
     if reading["stop"]["code"] == "address-query":
         reason = "The ontology IRI contains a query."
     elif reading.get("address_rule") == "scheme":
         reason = "The catalog requests files only over HTTP or HTTPS."
     else:
         reason = reading["stop"]["cause"].replace("The address ", "The ontology IRI ", 1)
-    return f"The catalog did not request the ontology IRI. {reason} This is not an error in the ontology."
+    note = next(item for item in limitations(reading, row) if item["code"] == reading["stop"]["code"])
+    return " ".join(("The catalog did not request the ontology IRI.", reason, _action(note)))
 
 
 def _disagreement_advice(reading, conflicts):
@@ -500,27 +501,29 @@ def _remedy(stop):
 
 
 def _separate_advice(reading, doc):
-    """Keep the remedy and role, without promising another check at the IRI."""
+    """One next step and actor for the issue, the page and the separate check's list."""
+    if _address_not_requested(reading):
+        return "This is not an error in the ontology.", "Nobody needs to act."
     conflicts = _disagreements(reading)
     stop = _disagreement_advice(reading, conflicts) if conflicts else reading["stop"]
     if stop["code"] == "axiom-guessed":
         stop = explain("axiom-guessed")
     code, status = stop["code"], doc.get("status")
     if code == "status-not-200" and type(status) is int and status >= 500:
-        return "The server reported a problem. The publisher can check the server."
+        return "The server reported a problem.", "The publisher can check the server."
     if code == "host-not-found" and (doc.get("detail") or {}).get("reason") == "lookup-failed":
-        return stop["actor"]
+        return stop["actor"], ""
     if not doc.get("depth"):
         if code == "web-page":
-            return "The publisher can choose whether to serve the ontology file there."
+            return "The publisher can choose whether to serve the ontology file there.", ""
         if code in _ADDRESS_STOPS or code in ("redirect-limit", "redirect-not-accepted"):
-            return "The ontology’s publisher can say whether this address should lead to the ontology file."
+            return "The ontology’s publisher can say whether this address should lead to the ontology file.", ""
     elif code == "web-page":
-        return IMPORT_WEB + " " + IMPORT_SERVICE
+        return IMPORT_WEB, IMPORT_SERVICE
     elif code == "status-not-200" and status != 404:
-        return "The publisher can check the import declaration and the server’s response."
+        return "The publisher can check the import declaration and the server’s response.", ""
     if code == "retry-later":
-        return "The server asked the catalog to wait. The catalog maintainers can review the pause."
+        return "The server asked the catalog to wait.", "The catalog maintainers can review the pause."
     remedy = _remedy(stop)
     if code == "scope-time":
         remedy = "Review the response times."
@@ -529,11 +532,41 @@ def _separate_advice(reading, doc):
     elif code == "catalog-error":
         remedy = "Check the service before drawing a conclusion about the file."
     elif code == "too-many-requests" or (code in _CONNECTION_STOPS and remedy.startswith(("Try again", "Repeat "))):
-        return stop["actor"]
-    return remedy + " " + stop["actor"]
+        return stop["actor"], ""
+    return remedy, stop["actor"]
 
 
-def separate_result(row):
+def _separate_files(reading, note):
+    """A single limitation can concern a whole group, even when its index is null."""
+    if note["document_index"] is not None:
+        return [note["document_index"]]
+    for indices, stop in _set_stops(reading, note["code"]):
+        if stop["where"] == note["where"]:
+            return indices
+    return []
+
+
+def _separate_label(reading, note, issue):
+    files = _separate_files(reading, note)
+    labels = []
+    for i in files[:3]:
+        doc = reading["documents"][i]
+        label = f"Imported file {i}" if i else "Requested file at the ontology IRI"
+        if doc.get("asked"):
+            if issue:
+                address = _requested(doc, issue=True)
+            else:
+                address = _plain(note["asked"] or shown(doc["asked"]))
+                if doc.get("query_omitted") or shown(doc["asked"]) != doc["asked"]:
+                    address += " · A query was omitted from the recorded address."
+            label += " · " + address
+        labels.append(label)
+    if len(files) > 3:
+        labels.append(f"{len(files) - 3} more files on the submission page")
+    return " · ".join(labels)
+
+
+def separate_result(row, *, issue=True):
     """Summarize the separate check on cards and issues without quoting file text."""
     stop = _separate_stop(row)
     if not stop or (not row.get("key") and row["latest"] != row.get("submitted")):
@@ -543,18 +576,14 @@ def separate_result(row):
     if not row.get("key") and row["latest"]["outcome"] == "complete":
         prefix = "The catalog read the file at the submitted address. "
     if _address_not_requested(alternate):
-        return prefix + _unrequested_iri(alternate)
+        return prefix + _unrequested_iri(row, alternate)
     if alternate["outcome"] == "error":
-        return prefix + ("A catalog error left the separate check at the ontology IRI without a reliable result. "
-                         "The catalog maintainers can investigate.")
-    doc = _stopped_document(alternate, stop)
-    if _iri_web_page(alternate):
+        result = "A catalog error left the separate check at the ontology IRI without a reliable result."
+    elif _iri_web_page(alternate):
         result = ("The ontology IRI is the identifier in the submitted file. That identifier returned a web page. "
                   "This alone does not indicate an error in the ontology.")
     elif _outcome(alternate) == "No file received":
         result = "The separate check at the ontology IRI received no ontology file."
-        if stop["code"] == "status-not-200" and doc.get("status") == 404:
-            result += " The server answered HTTP 404 (not found)."
     elif _outcome(alternate) == "No complete file confirmed":
         result = "The catalog could not confirm a complete file at the ontology IRI."
     else:
@@ -570,12 +599,46 @@ def separate_result(row):
         original = (row.get("submitted") or {}).get("ontology_iri")
         if original and alternate.get("ontology_iri") and alternate["ontology_iri"] != original:
             result += " The file there declares a different ontology identifier."
-    if doc.get("depth"):
-        result += " The problem concerns an imported file."
-    if alternate.get("axiom_stop"):
-        # A different ontology identifier can leave this as the only summary on the issue.
-        result += " " + stop["cause"]
-    return " ".join(filter(None, (prefix + result, _separate_advice(alternate, doc), axiom_note(alternate))))
+    # Keep the issue reply, listing opening and card short. The panel has every entry.
+    parts = [prefix + result]
+    notes = limitations(alternate, row)
+    # The collection and one file can stop with the same code. Prefer the
+    # deciding stop's own position (None for the collection) before cutting.
+    matches = [note for note in notes if note["code"] == stop["code"]]
+    if matches:
+        position = next((i for i, doc in enumerate(alternate.get("documents", []))
+                         if doc.get("stop") == stop), None)
+        primary = next((note for note in matches if note["document_index"] == position), matches[0])
+        notes.remove(primary)
+        notes.insert(0, primary)
+    for note in notes[:3]:
+        label = _separate_label(alternate, note, issue)
+        if label:
+            parts.append(label + " ·")
+        if note["cause"] not in result:
+            parts.append(note["cause"])
+        parts.append(_action(note))
+    if len(notes) > 3:
+        extra = len(notes) - 3
+        noun = "limitation" if extra == 1 else "limitations"
+        parts.append(f"The submission page gives {extra} more {noun} from this check.")
+    if not alternate.get("axiom_stop"):
+        parts.append(axiom_note(alternate))
+    return " ".join(filter(None, parts))
+
+
+def _action(note):
+    """Keep the separate actor field for the API without repeating a name in prose."""
+    remedy, actor = note["remedy"], note["actor"]
+    if actor == "The publisher." and "publisher" in remedy.lower():
+        return remedy
+    if actor.startswith("The publisher") and actor.endswith("."):
+        parties = actor[:-1].lower().split(" and ")
+        if all(party in remedy.lower() for party in parties):
+            return remedy
+    if actor == "The catalog maintainers." and "catalog maintainers" in remedy:
+        return remedy
+    return " ".join(filter(None, (remedy, actor)))
 
 
 def _only_listed_reading(row, previous):
@@ -772,7 +835,7 @@ def _change(row):
                  f'{_value(latest["ontology_iri"])}. Before replacing the listed reading, '
                  'a curator needs to check whether this identifier belongs to another entry.')
     if separate:
-        text += f'<br>At submission · {_date(row["alternate"])}<br>{_text(separate_result(row))}'
+        text += f'<br>At submission · {_date(row["alternate"])}<br>{_text(separate_result(row, issue=False))}'
     return f"<p>{text}</p>"
 
 
@@ -859,9 +922,9 @@ def _at_ontology_iri(row, reading):
     """The separate IRI request can also become the address for later checks."""
     from .register import known_iri
 
-    if reading is row.get("alternate"):
+    if reading == row.get("alternate"):
         return True
-    if reading is row.get("submitted") or not row.get("listed_address"):
+    if reading == row.get("submitted") or not row.get("listed_address"):
         return False
     if row.get("moves"):
         docs = reading.get("documents")
@@ -909,12 +972,15 @@ def _stop_words(stop, row, reading, doc, limitation=False):
     remedy, actor = _remedy(stop), stop["actor"]
     conflicts = _disagreements(reading) if primary else set()
     if primary and not doc:
-        where = report_location(reading, addresses=False) or where.replace("the submitted file", "the main file")
-        if group := _set_stop(reading, code, addresses=False):
-            detail = group[1]
+        if groups := _set_stops(reading, code, addresses=False):
+            detail = groups[0][1]
             where, cause = detail["where"], detail["cause"]
+            for _, other in groups[1:]:
+                cause += f' {other["where"]} {other["cause"]}'
             if code == "axiom-parse":
                 remedy = detail["remedy"]
+        else:
+            where = report_location(reading, addresses=False) or where.replace("the submitted file", "the main file")
     if code == "reader-disagreement" or conflicts:
         if conflicts:
             where = finding_where(conflicts, documents, all_read=_all_read(reading), addresses=False)
@@ -938,7 +1004,14 @@ def _stop_words(stop, row, reading, doc, limitation=False):
         where = "The catalog made no request."
     if code == "run-limit":
         # The saved words are part of the validated reading. An interrupted run has the same code.
-        where, cause = "The catalog made no request.", RUN_ENDED
+        where = "The catalog made no request."
+        cause = RUN_ENDED + " This says nothing about the file or its address."
+        if _withdrawn(row):
+            remedy = "The catalog no longer checks this withdrawn listing."
+            actor = "Nobody needs to act on the missed check."
+        else:
+            remedy = "The listing remains on the schedule for daily checks."
+            actor = "Nobody needs to act: the next daily check asks for this file again."
     if code == "catalog-error":
         where = "This attempt gives no reliable result about the file."
     if code == "answer-not-read" and (doc.get("detail") or {}).get("rule") == "no-answer":
@@ -1000,18 +1073,25 @@ def _stop_words(stop, row, reading, doc, limitation=False):
         else:
             when = "If this continues" if row.get("key") else "If another check also fails"
             remedy, actor = f"{when}, the catalog maintainers can check the response with the publisher.", ""
-    if (primary and row.get("key") and _separate_stop(row) and reading is row.get("alternate")
-            and not _iri_web_page(reading)):
-        remedy, actor = _separate_advice(reading, doc), ""
     if imported and code == "web-page":
         remedy, actor = IMPORT_WEB, IMPORT_SERVICE
+    # After a JSON round trip the same reading can be present under several keys.
+    alternate = reading == row.get("alternate")
+    repeated = (row.get("key") and not _withdrawn(row)
+                and row.get("listed_address") == (row.get("submitted") or {}).get("ontology_iri"))
     if code == "retry-later":
-        if _separate_stop(row) and reading is row.get("alternate"):
+        if _separate_stop(row) and alternate:
             remedy, actor = "The server asked the catalog to wait.", "The catalog maintainers can review the pause."
         else:
             actor = "Nobody needs to act during the pause. The server asked the catalog to wait."
-            if row.get("key") and not _withdrawn(row) and reading is row.get("latest"):
+            if row.get("key") and not _withdrawn(row) and reading == row.get("latest"):
                 remedy = "The catalog will check again after the pause."
+    # A group's corrected location may differ from the saved stop's location.
+    if (alternate and (primary or (not doc and code == (reading.get("stop") or {}).get("code")))
+            and not _iri_web_page(reading)
+            and (_address_not_requested(reading) or (code == "scope-time" and not repeated)
+                 or (row.get("key") and _separate_stop(row)))):
+        remedy, actor = _separate_advice(reading, doc)
     return where, cause, prior, remedy, actor
 
 
@@ -1071,6 +1151,15 @@ def address_change(row, *, notice=""):
     return ""
 
 
+def _has_counted_step(reading, stop):
+    """The per-file counts already give the action for this stop, even at zero axioms."""
+    if stop.get("code") not in ("axiom-unparsed", "axiom-guessed") or _disagreements(reading):
+        return False
+    return any(r.get("axioms") is not None and
+               (r.get("unparsed") if stop["code"] == "axiom-unparsed" else _properties(r))
+               for r in (reading.get("owl") or {}).get("documents", []))
+
+
 def _check_advice(row, reading, *, issue):
     stop = reading["stop"]
     where, cause, prior, remedy, actor = _stop_words(
@@ -1096,7 +1185,8 @@ def _check_advice(row, reading, *, issue):
         then = _text(prior["checked_at"]) if issue else _date(prior)
         now = _text(reading["checked_at"]) if issue else _date(reading)
         parts.append(f"This address returned a file on {then}. The result changed on {now}.")
-    parts.extend(show(word) for word in (remedy, actor) if word)
+    if not _has_counted_step(reading, stop):
+        parts.extend(show(word) for word in (remedy, actor) if word)
     if more := _other_findings(row, reading, issue=issue, inline=True):
         parts.append(more)
     if note := axiom_note(reading):
@@ -1241,9 +1331,23 @@ def _limitation_opening(row, *, issue=False, page=""):
     return _report_limits(row, reading, issue=issue, page=page, primary=True)
 
 
-def _counted_whole(owl, doc):
+def _counted_whole(owl, doc, report):
     # An unrelated failure can force separate counts even for a self-contained file.
-    return bool(owl.get("with_imports")) or not doc.get("imports")
+    return bool(owl.get("with_imports")) or not (doc.get("imports") or report.get("imports"))
+
+
+def _recheck(owl, docs, indices):
+    code = owl.get("code")
+    if code == "axiom-cycle":
+        return explain(code)["remedy"]
+    if indices is None:
+        indices = range(len(owl.get("documents", ())))
+    reports = owl["documents"]
+    if code == "axiom-parse" and len(reports) > 1 and all(r["axioms"] is not None for r in reports):
+        return TOGETHER_REMEDY
+    if code == "axiom-scope" and docs and joint_stops(code, docs, owl["documents"], indices, addresses=False):
+        return "Review the clashing ontology identities before checking these files together."
+    return _RECHECK
 
 
 def _report_limits(row, reading, *, issue=False, page="", primary=False, inline=False):
@@ -1271,7 +1375,7 @@ def _report_limits(row, reading, *, issue=False, page="", primary=False, inline=
     for i, report in affected[:limit]:
         doc = docs[i]
         parts.append(_limitation_file(doc, i, issue=issue, listed=listed, page=page if primary else None))
-        together = _counted_whole(reading["owl"], doc)
+        together = _counted_whole(reading["owl"], doc, report)
         if not together:
             parts.append(_ALONE)
         parts.extend(_count_sentences(doc, report, together))
@@ -1294,7 +1398,7 @@ def _report_limits(row, reading, *, issue=False, page="", primary=False, inline=
         if unread:
             parts.append("The counts do not tell us whether a missing declaration explains an unread statement.")
     for selected, statements in (([(i, r) for i, r in affected if r.get("unparsed")], True), (properties, False)):
-        whole = [(i, r) for i, r in selected if _counted_whole(reading["owl"], docs[i])]
+        whole = [(i, r) for i, r in selected if _counted_whole(reading["owl"], docs[i], r)]
         if not whole:
             continue
         if len(whole) != len(selected):
@@ -1310,8 +1414,9 @@ def _report_limits(row, reading, *, issue=False, page="", primary=False, inline=
         else:
             publisher = "The publisher of each file with an annotation property in question"
         parts.append(_file_action(publisher, statements, sum(_properties(r) for _, r in selected)))
-    if any(not _counted_whole(reading["owl"], docs[i]) for i, _ in affected):
-        parts.append("For files counted without their imports, " + _RECHECK[0].lower() + _RECHECK[1:]
+    if any(not _counted_whole(reading["owl"], docs[i], r) for i, r in affected):
+        remedy = _recheck(reading["owl"], docs, reading.get("document_indices"))
+        parts.append("For files counted without their imports, " + remedy[0].lower() + remedy[1:]
                      + " " + _MAINTAINERS)
     if inline:
         return " ".join(parts)
@@ -1388,16 +1493,37 @@ def issue_stop(row, *, notice=""):
     return " ".join(filter(None, (context, _progress(reading), _check_advice(row, reading, issue=True), followup)))
 
 
-def _stop_text(stop, *, row, reading, doc=None, limitation=False):
+def _stop_text(stop, *, row, reading, doc=None, limitation=False, recorded=False):
     if doc is None:
         doc = _stopped_document(reading, stop)
     where, cause, prior, remedy, actor = _stop_words(stop, row, reading, doc, limitation)
     heading = _step_heading(reading) if stop == reading.get("stop") and not doc else ""
     prefix = f"<strong>{heading}</strong> · " if heading else ""
-    text = f'<p>{prefix}{_text(where)} {_text(cause)}</p>'
+    if recorded:
+        # A legacy location may point to the wrong file. Locate it by the
+        # evidence today and label the record's own words separately.
+        text = f"<p>{prefix}{_text(where)}</p>"
+        if stop["code"] == "run-limit":
+            # A missed request alone cannot distinguish interruption from timeout.
+            return text + f"<p>{_text(cause)}</p>"
+        if stop["code"] == "axiom-guessed" and stop["cause"] != explain("axiom-guessed")["cause"]:
+            # The old claim that a guess was necessary was withdrawn.
+            return text + f"<p>{_text(cause)} The JSON record keeps the earlier wording.</p>"
+        text += f'<p><strong>Recorded at this check</strong> · {_text(stop["cause"])}</p>'
+    else:
+        text = f'<p>{prefix}{_text(where)} {_text(cause)}</p>'
     if prior:
         text += (f'<p>This address returned a file on {_date(prior)}. '
                  f'The catalog cannot tell why the result changed on {_date(reading)}.</p>')
+    if recorded:
+        # A saved instruction can refer to a different address or an old
+        # schedule. Only show it here when still applicable to this file.
+        recorded_advice = " ".join((stop["remedy"], stop["actor"]))
+        if _has_counted_step(reading, stop) or (stop["remedy"], stop["actor"]) == (remedy, actor):
+            text += f'<p><strong>Advice recorded at this check</strong> · {_text(recorded_advice)}</p>'
+        return text
+    if _has_counted_step(reading, stop):
+        return text
     action = " ".join(filter(None, (remedy, actor)))
     optional = (stop.get("code") == "web-page" and not doc.get("depth")
                 and _at_ontology_iri(row, reading) and not prior)
@@ -1430,7 +1556,7 @@ def _step_heading(reading):
         return "Collecting the files"
     if stop["code"] in ("axiom-time", "axiom-memory", "axiom-reader-stop"):
         return "Axiom check"
-    if stop["code"] == "axiom-cycle" and not _cycle_files(reading):
+    if stop["code"] == "axiom-cycle" and not _affected_cycle(reading):
         return "Checking the files together"
     return ""
 
@@ -1491,67 +1617,50 @@ def _missing_input(reading):
             or any(target(iri) not in available for doc in docs for iri in doc.get("imports", [])))
 
 
-def _cycle_files(reading):
-    """Use the axiom reader's import edges and requested addresses, as in ReadAxioms.order."""
-    reports = (reading.get("owl") or {}).get("documents", [])
-    indices = reading.get("document_indices", range(len(reports)))
-    positions = {reading["documents"][i]["asked"]: i for i in indices}
-    reaches = {i: {positions[target(iri)] for iri in report["imports"] if target(iri) in positions}
-               for i, report in zip(indices, reports, strict=True)}
-    # Bounded by the number of supplied files. A path into a cycle need not be part of it.
-    for i in reaches:
-        for destinations in reaches.values():
-            if i in destinations:
-                destinations.update(reaches[i])
-    return sorted(i for i, destinations in reaches.items() if i in destinations)
+def _affected_cycle(reading):
+    return any(files for files, _ in _set_stops(reading, "axiom-cycle"))
 
 
-def _set_stop(reading, code, *, addresses=True):
-    """Identify a joint finding from the isolated readings, without assigning it to one file."""
+def _set_stop(reading, code):
+    """The single saved location and the union of files to link beside it."""
+    groups = _set_stops(reading, code)
+    if len(groups) < 2:
+        return groups[0] if groups else None
+    files = sorted(i for group, _ in groups for i in group)
+    where = " ".join(note["where"] for _, note in groups)
+    return files, dict(explain(code), where=where)
+
+
+def _set_stops(reading, code, *, addresses=True):
+    """Keep separate cycles and separate clashes of identity apart."""
     if code not in ("axiom-cycle", "axiom-scope", "axiom-parse", "axiom-depth", "empty-ontology"):
-        return None
+        return []
     reports = (reading.get("owl") or {}).get("documents", [])
     if not reports:
-        return None
+        return []
     files = list(reading.get("document_indices", range(len(reports))))
     note = explain(code)
     if any(report["axioms"] is None for report in reports):
         if code != "axiom-depth":
-            return None
+            return []
         # Several uncounted files can follow the last successful isolated read.
         # Name the candidates, without claiming that every one reached the limit.
         trailing = affected(code, reading["owl"], [reading["documents"][i] for i in files])
         if len(trailing) < 2:
-            return None
+            return []
         files = [files[i] for i in trailing]
         note["where"] = finding_where(files, reading["documents"], all_read=False,
                                       addresses=addresses, uncertain=True)
-        return files, note
-    if code == "axiom-cycle":
-        files = _cycle_files(reading)
-        if not files:
-            return [], dict(note, where="The record does not identify the files in the cycle.")
-    elif code == "axiom-scope":
-        # The reader checks for duplicate identities before it tries loading the imports.
-        identities = {}
-        for i, report in zip(files, reports, strict=True):
-            if report["ontology_iri"] is not None:
-                identity = report["ontology_iri"], report["version_iri"]
-                identities.setdefault(identity, []).append(i)
-        shared = {pair: group for pair, group in identities.items() if len(group) > 1}
-        if shared:
-            files = sorted(i for group in shared.values() for i in group)
-            if any(version is None for _, version in shared):
-                note["cause"] += " The reader found the same ontology IRI in different files with no version IRI."
-            if any(version is not None for _, version in shared):
-                note["cause"] += " The reader found the same ontology IRI and version IRI in different files."
-        elif _missing_input(reading):
-            return None
+        return [(files, note)]
+    if groups := joint_stops(code, reading["documents"], reports, files, addresses=addresses):
+        return groups
+    if code == "axiom-scope" and _missing_input(reading):
+        return []
     elif code == "axiom-parse" and len(files) > 1:
         note.update(cause=ONLY_TOGETHER, remedy=TOGETHER_REMEDY)
     note["where"] = finding_where(files, reading["documents"], all_read=code == "empty-ontology",
                                   addresses=addresses)
-    return files, note
+    return [(files, note)]
 
 
 def _continued(reading, stop, index=None):
@@ -1582,8 +1691,8 @@ def _secondary_stops(reading):
     if code in ("axiom-depth", *XML_STOPS):
         for i in parse_failures(owl):
             yield [indices[i]], explain("axiom-parse")
-    if code != primary and (group := _set_stop(reading, code)):
-        yield group
+    if code != primary and (groups := _set_stops(reading, code)):
+        yield from groups
         return
     if code == "axiom-scope" and _missing_input(reading):
         return
@@ -1602,11 +1711,14 @@ def limitations(reading, row=None):
     seen = set()
 
     def add(i, note):
-        if (i, note["code"]) in seen:
+        key = (note["where"] if i is None and note["code"] in ("axiom-cycle", "axiom-scope") else i, note["code"])
+        if key in seen:
             return
-        seen.add((i, note["code"]))
+        seen.add(key)
         asked = docs[i].get("asked") if i is not None else None
         where = note["where"]
+        if i == 0 and row and _at_ontology_iri(row, reading):
+            where = where.replace("examining the main file", "examining the file at the ontology IRI", 1)
         if i is not None and _continued(reading, note, i) and (
                 note["code"] == "axiom-parse" or docs[i].get("stop")):
             where += " The catalog continued checking other files."
@@ -1616,7 +1728,9 @@ def limitations(reading, row=None):
     def advice(note, doc):
         # The page sometimes names the actor in the remedy itself. Keep that
         # sentence intact and identify the same party in the separate field.
-        _, cause, _, remedy, actor = _stop_words(note, row or {}, reading, doc)
+        where, cause, _, remedy, actor = _stop_words(note, row or {}, reading, doc)
+        if note["code"] == "run-limit" or _address_not_requested(reading):
+            note = dict(note, where=where)
         if not actor:
             if remedy.startswith("Nobody"):
                 actor = "Nobody needs to act yet."
@@ -1642,7 +1756,7 @@ def limitations(reading, row=None):
             if not count:
                 continue
             statements = code == "axiom-unparsed"
-            together = _counted_whole(owl, docs[i])
+            together = _counted_whole(owl, docs[i], report)
             details = _count_sentences(docs[i], report, together)
             if report.get("unparsed"):
                 details = details[:1] if statements else details[1:]
@@ -1652,7 +1766,7 @@ def limitations(reading, row=None):
                 actor = (publisher + " and the catalog maintainers." if statements else publisher + ".")
             else:
                 details.insert(0, _ALONE)
-                remedy, actor = _RECHECK, _MAINTAINERS
+                remedy, actor = _recheck(owl, docs, reading.get("document_indices")), _MAINTAINERS
             add(i, dict(code=code, where=f"The reader reported a limitation in {file_role(i, docs[i])}.",
                         cause=" ".join(details), remedy=remedy, actor=actor))
 
@@ -1663,9 +1777,8 @@ def limitations(reading, row=None):
         add(i, dict(detail, where=f"The readers disagree about {file_role(i, docs[i])}."))
 
     def reader_problem(files, detail):
-        if group := _set_stop(reading, detail["code"]):
-            positions, note = group
-            add(positions[0] if len(positions) == 1 else None, note)
+        if detail["code"] in ("axiom-cycle", "axiom-scope") or _set_stop(reading, detail["code"]):
+            add(files[0] if len(files) == 1 else None, detail)
         elif files:
             for i in files:
                 where = finding_where([i], docs, all_read=_all_read(reading))
@@ -1675,8 +1788,7 @@ def limitations(reading, row=None):
 
     for files, detail in _secondary_stops(reading):
         reader_problem(files, detail)
-    if group := _set_stop(reading, stop["code"]):
-        positions, note = group
+    for positions, note in _set_stops(reading, stop["code"]):
         add(positions[0] if len(positions) == 1 else None, advice(note, {}))
     for item in (stop, reading.get("previous_stop"), reading.get("axiom_stop")):
         if not item:
@@ -1687,9 +1799,10 @@ def limitations(reading, row=None):
         if not budget and any(code == item["code"] for _, code in seen):
             continue
         detail = dict(item)
-        if item["code"] in _ADDRESS_STOPS or item["code"] == "retry-later":
+        if item == stop or item["code"] in _ADDRESS_STOPS or item["code"] == "retry-later":
             detail = advice(item, _stopped_document(reading, item))
-        if item == stop or budget or item["code"] == "import-limit":
+        if (item == stop or budget or item["code"] == "import-limit") and not (
+                item["code"] == "run-limit" or _address_not_requested(reading)):
             detail["where"] = report_location(dict(reading, stop=item), addresses=True) or item["where"]
         detail["where"] = detail["where"].replace("the submitted file", "the main file")
         if item["code"] in ("axiom-depth", "axiom-parse", *XML_STOPS):
@@ -1701,7 +1814,7 @@ def limitations(reading, row=None):
     return result
 
 
-def _also_found(reading, *, issue=False, short=False):
+def _also_found(reading, *, issue=False, short=False, evidence=False):
     parts = []
     for indices, stop in _secondary_stops(reading):
         files = []
@@ -1716,7 +1829,8 @@ def _also_found(reading, *, issue=False, short=False):
         show = _plain if issue else _text
         if stop["code"] == "axiom-depth" and len(indices) > 1:
             place += " · The record does not identify which file reached the limit."
-        parts.append(place + " · " + " ".join(show(stop[k]) for k in ("cause", "remedy", "actor")))
+        fields = ("cause",) if evidence else ("cause", "remedy", "actor")
+        parts.append(place + " · " + " ".join(show(stop[k]) for k in fields))
         if stop["code"] == "axiom-parse" and _continued(reading, stop):
             parts.append("The catalog continued checking other files.")
     return " ".join(parts)
@@ -1924,17 +2038,8 @@ def _owl_evidence(report, show_examples, document_indices=None, originals=(), *,
             if doc.get("undeclared_annotations"):
                 facts.append(_fact("Property types", "OWL/XML names the type of each annotation property "
                                    "even when it has no separate declaration."))
-        if parsed and original.get("syntax") != "OWL/XML":
-            actions = []
-            if doc.get("unparsed"):
-                actions.append(_file_action("The publisher", True, 0))
-            if count := _properties(doc):
-                actions.append(_file_action("The publisher", False, count))
-            if actions:
-                facts.append(_fact("Requested", _requested(original)))
-                if not _counted_whole(report, original):
-                    actions = [_ALONE, _RECHECK, _MAINTAINERS]
-                facts.append(_fact("Next step", " ".join(actions)))
+        if parsed and original.get("syntax") != "OWL/XML" and (doc.get("unparsed") or _properties(doc)):
+            facts.append(_fact("Requested", _requested(original)))
         if show_examples:
             for field, label in (("guessed_examples", "Names used without a declaration"),
                                  ("undeclared_examples", "Additional undeclared annotation properties"),
@@ -2036,10 +2141,25 @@ def _document_stop(row, reading, doc):
     stop = doc["stop"]
     if isinstance(stop, str):
         return _text(stop)
-    message = _stop_text(stop, row=row, reading=reading, doc=doc)
+    message = _stop_text(stop, row=row, reading=reading, doc=doc, recorded=True)
     if stop.get("code"):
         message += f'<p>Stop code · <code>{_text(stop["code"])}</code></p>'
     return message
+
+
+def _evidence_steps(reading, row):
+    """Show the API's advice here only for readings without their own panel."""
+    if reading == row.get("alternate") or (reading == row.get("latest") and not _withdrawn(row)):
+        return ""
+    notes = limitations(reading, row)
+    if not notes:
+        return ""
+    steps = "".join(
+        f'<li><p>{_text(note["where"])} {_text(note["cause"])}</p>'
+        f'<p><strong>Next step</strong> · {_text(_action(note))}</p></li>'
+        for note in notes
+    )
+    return f'<h3>Limitations of this reading</h3><ul>{steps}</ul>'
 
 
 def _evidence(reading, listed, *, row, show_title, simulated, anchor="", import_keys=None):
@@ -2068,24 +2188,31 @@ def _evidence(reading, listed, *, row, show_title, simulated, anchor="", import_
         facts.append(_fact(label, f'<code>{_text(reading["stop"]["code"])}</code>'))
     if note := axiom_note(reading):
         if step := reading.get("axiom_stop"):
-            facts.append(_fact("Axiom check", f'<code>{_text(step["code"])}</code> · {_text(note)}'))
+            facts.append(_fact("Axiom check as recorded", f'<code>{_text(step["code"])}</code> · {_text(note)}'))
         else:
             facts.append(_fact("Examples", _text(note)))
     body = f'<dl>{"".join(facts)}</dl>' if facts else ""
     # Every reading has its own file list. The earlier submission may have
     # stopped at a file that the listed copy does not even import.
     if _address_not_requested(reading) and _at_ontology_iri(row, reading):
-        body += f"<p>{_text(_unrequested_iri(reading))}</p>"
+        stop = reading["stop"]
+        if stop["code"] == "address-query":
+            # The saved sentence calls the ontology IRI the submitted address.
+            body += "<p>The ontology IRI contains a query. The JSON record keeps the earlier wording.</p>"
+        else:
+            body += f'<p><strong>Recorded at this check</strong> · {_text(stop["cause"])}</p>'
     elif reading.get("stop") and not any(doc.get("stop") == reading["stop"] for doc in docs):
         body += _affected_files(reading, evidence_url=None)
-        body += _stop_text(reading["stop"], row=row, reading=reading, limitation=_limitation(reading))
+        body += _stop_text(reading["stop"], row=row, reading=reading, limitation=_limitation(reading),
+                           recorded=True)
+    body += _evidence_steps(reading, row)
     readers = reading.get("readers", [])
     if simulated:
         readers = [reader for reader in readers if reader.get("rdflib")]
     if any(doc.get("sha256") and not doc.get("stage") for doc in docs):
         body += _reader_settings(readers)
     if reading.get("owl"):
-        if more := _also_found(reading):
+        if more := _also_found(reading, evidence=True):
             body += f"<p>{more}</p>"
         body += _owl_evidence(reading["owl"], listed, reading.get("document_indices"), docs,
                               simulated=simulated, anchor=anchor)
@@ -2205,7 +2332,7 @@ def _alternate_note(row, alternate, submitted):
     if original:
         parts.append(f'<p>Identifier in the submitted file · {_value(original)}</p>')
     if _address_not_requested(alternate):
-        parts.append(f"<p>{_text(_unrequested_iri(alternate))}</p>")
+        parts.append(f"<p>{_text(_unrequested_iri(row, alternate))}</p>")
         parts.append('<p><a href="#evidence-check-at-the-ontology-iri">See the recorded reason</a></p>')
         return "".join(parts) + "</aside>"
     if alternate.get("ontology_iri"):
@@ -2218,12 +2345,29 @@ def _alternate_note(row, alternate, submitted):
         parts.append("<p>The catalog checked the ontology IRI at submission. "
                      "Daily checks use the submitted address. The catalog does not repeat this separate check.</p>")
     if alternate.get("stop"):
-        parts.append(_affected_files(alternate, "#evidence-check-at-the-ontology-iri"))
-        parts.append(_stop_text(alternate["stop"], row=row, reading=alternate, limitation=_limitation(alternate)))
-        if not _limitation(alternate):
-            parts.append(_other_findings(row, alternate))
-        if note := axiom_note(alternate):
-            parts.append(f"<p>{_text(note)}</p>")
+        named = set()
+        for note in limitations(alternate, row):
+            where = note["where"]
+            if note["code"] == alternate["stop"]["code"] and (heading := _step_heading(alternate)):
+                where = f"{heading} · {where}"
+            for i in _separate_files(alternate, note):
+                doc = alternate["documents"][i]
+                role = f"imported file {i}" if i else "the file at the ontology IRI"
+                location = file_role(i, doc)
+                where = where.replace(location, role, 1)
+                if not i:
+                    # The API already names this copy for some header stops.
+                    where = where.replace(location.replace("the main file", role, 1), role, 1)
+                if i not in named and (i or doc.get("asked") != original or doc.get("query_omitted")):
+                    heading = f"Imported file {i}" if i else "Main file"
+                    parts.append(f"<p><strong>{heading}</strong> · {_requested(doc)}</p>")
+                named.add(i)
+            parts.append(f'<p>{_text(where)} {_text(note["cause"])}</p>')
+            label = ("Optional for the publisher" if note["code"] == "web-page"
+                     and not note["document_index"] else "Next step")
+            parts.append(f'<p><strong>{label}</strong> · {_text(_action(note))}</p>')
+        if not alternate.get("axiom_stop") and (extra := axiom_note(alternate)):
+            parts.append(f"<p>{_text(extra)}</p>")
     parts.append('<p><a href="#evidence-check-at-the-ontology-iri">Evidence from the ontology IRI</a></p>')
     return "".join(parts) + "</aside>"
 

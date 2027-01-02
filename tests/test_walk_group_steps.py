@@ -45,6 +45,14 @@ class GroupSteps(TestCase):
             self.assertIn("Collecting the files · The check stopped before requesting the next import.", text)
             self.assertLess(text.index("Imported file 1"), text.index(self.continued))
 
+    def test_the_separate_panel_locates_the_limit_after_a_failed_import(self):
+        for limit in ("scope-time", "scope-bytes"):
+            check = self.headers((404, b""), limit)
+            note, = (n for n in pages.limitations(check) if n["code"] == limit)
+            panel = Markup(pages._alternate_note({}, check, {})).text
+            self.assertIn("Collecting the files · " + note["where"], panel)
+            self.assertEqual(panel.count("Collecting the files"), 1)
+
     def test_continuation_follows_the_404_not_the_axiom_timeout(self):
         check = evidence.step_failed(self.headers((404, b"")), "axiom-time")
         for text in self.openings(check):

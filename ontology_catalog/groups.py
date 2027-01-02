@@ -3,7 +3,7 @@
 from collections import defaultdict, deque
 
 from . import keys
-from .evidence import XML_STOPS, has_file, headers_disagree, parse_failures
+from .evidence import XML_STOPS, affected, has_file, headers_disagree, parse_failures
 from .reading import target
 
 
@@ -49,9 +49,13 @@ def load_result(reading, doc):
     # The report skips files whose headers could not be read. Its positions can differ from the file numbers.
     indices = reading.get("document_indices", range(len(report.get("documents", []))))
     failed = parse_failures(report)
-    if report.get("code") in XML_STOPS:
-        # This XML document failed. Files after it may never have been tried.
-        failed.append(report["xml_stop_index"])
+    code = report.get("code")
+    if code in XML_STOPS or code == "axiom-depth":
+        # A stop identifies a failed load only when it points to one file.
+        # Other files without counts may never have been tried.
+        positions = affected(code, report, [reading["documents"][i] for i in indices])
+        if len(positions) == 1:
+            failed.extend(positions)
     if any(reading["documents"][indices[i]] == doc for i in failed):
         return False
     return None

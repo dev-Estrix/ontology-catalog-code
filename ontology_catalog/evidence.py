@@ -301,6 +301,48 @@ def affected(code, report, docs):
     return where
 
 
+def joint_stops(code, docs, reports, indices, *, addresses=True):
+    """Locate each clash or cycle from the axiom reader's own reports, in original document order."""
+    if code not in ("axiom-cycle", "axiom-scope") or not reports or any(r["axioms"] is None for r in reports):
+        return []
+    groups = []
+    if code == "axiom-scope":
+        # ReadAxioms checks each (ontology IRI, version IRI) before it tries a joint load.
+        identities = {}
+        for i, report in zip(indices, reports, strict=True):
+            if report["ontology_iri"] is not None:
+                pair = report["ontology_iri"], report["version_iri"]
+                identities.setdefault(pair, []).append(i)
+        for (_, version), files in identities.items():
+            if len(files) > 1:
+                note = explain(code)
+                note["cause"] += (" The reader found the same ontology IRI in different files with no version IRI."
+                                  if version is None else
+                                  " The reader found the same ontology IRI and version IRI in different files.")
+                groups.append((files, note))
+    else:
+        # Follow requested addresses as in ReadAxioms.order. An edge between two cycles
+        # does not join them unless it also leads back. A self-import counts on its own.
+        positions = {docs[i]["asked"]: i for i in indices}
+        reaches = {i: {positions[target(iri)] for iri in report["imports"] if target(iri) in positions}
+                   for i, report in zip(indices, reports, strict=True)}
+        for i in reaches:
+            for destinations in reaches.values():
+                if i in destinations:
+                    destinations.update(reaches[i])
+        seen = set()
+        for i in reaches:
+            if i in reaches[i] and i not in seen:
+                files = sorted(j for j in reaches[i] if i in reaches[j])
+                groups.append((files, explain(code)))
+                seen.update(files)
+        if not groups:
+            return [([], dict(explain(code), where="The record does not identify the files in the cycle."))]
+    for files, note in groups:
+        note["where"] = finding_where(files, docs, all_read=False, addresses=addresses)
+    return groups
+
+
 def _reader_stop(code, report, docs, *, earlier=False):
     where = affected(code, report, docs)
     if earlier and code == "axiom-depth":
@@ -313,6 +355,9 @@ def _reader_stop(code, report, docs, *, earlier=False):
         stop["cause"] = ONLY_TOGETHER
         stop["remedy"] = TOGETHER_REMEDY
     if not earlier:
+        if groups := joint_stops(code, docs, report["documents"], range(len(docs))):
+            stop["where"] = " ".join(note["where"] for _, note in groups)
+            return stop
         finding = code in ("reader-disagreement", "axiom-unparsed", "axiom-guessed", "empty-ontology")
         stop["where"] = finding_where(where or range(len(docs)), docs, all_read=all_read and finding,
                                       uncertain=code == "axiom-depth" and len(where) > 1)
@@ -364,6 +409,8 @@ def report_location(reading, *, addresses):
             "axiom-depth", "axiom-cycle", "axiom-scope", *XML_STOPS):
         return None
     indices = reading.get("document_indices", range(len(report["documents"])))
+    if groups := joint_stops(code, docs, report["documents"], indices, addresses=addresses):
+        return " ".join(note["where"] for _, note in groups)
     if code == "reader-disagreement":
         where = conflicts_in(reading)
     else:
@@ -375,9 +422,16 @@ def report_location(reading, *, addresses):
 
 
 def public_reading(reading, submitted_address, checked_address=None, *, group_where=None):
-    """Correct only a false reference to the submitted file. Keep the exact saved words beside it."""
+    """Correct a false location. Keep the exact saved words beside it."""
     result = dict(reading)
     docs = reading.get("documents") or []
+    stop = reading.get("stop") or {}
+    if (stop.get("code") in ("axiom-cycle", "axiom-scope") and "where_as_recorded" not in stop
+            and stop.get("where") == finding_where(range(len(docs)), docs, all_read=False)):
+        where = group_where or report_location(reading, addresses=True)
+        if where and stop["where"] != where:
+            result["stop"] = dict(stop, where=where, where_as_recorded=stop["where"])
+        return result
     # A collection budget can expire before any request. The intended address
     # then tells us which check this was, never that it reached a server.
     asked = docs[0].get("asked") if docs else checked_address
@@ -529,7 +583,13 @@ def validate(value, address, *, headers_allowed=False, stored=True):
             headers = result
             result = combine(headers, value["owl"])
             if result["stop"] != value["stop"] and stored:
-                result = combine(headers, value["owl"], earlier=True)
+                stop = result["stop"] or {}
+                # One earlier form named every supplied file, even outside the cycle or clash.
+                if (stop.get("code") in ("axiom-cycle", "axiom-scope")
+                        and value["stop"] == dict(stop, where=finding_where(range(len(docs)), docs, all_read=False))):
+                    result["stop"] = value["stop"]
+                else:
+                    result = combine(headers, value["owl"], earlier=True)
         else:
             require(headers_allowed)
     else:

@@ -169,10 +169,12 @@ class VisitorFollowup(unittest.TestCase):
                 self.assertNotIn("submitted address contains a query", page)
                 self.assertNotIn("submit the direct address", page)
                 owner = "the ontology's publisher can say whether"
-                count = 2 if other["documents"] else 0
+                count = 1 if other["documents"] else 0
                 self.assertEqual(page.count(owner), 0 if status == 503 or code == "web-page" else count)
                 if status == 503:
-                    self.assertEqual(page.count("the publisher can check the server"), count)
+                    # Both the current panel and the original advice identify the server.
+                    self.assertEqual(page.count("the publisher can check the server"), 2)
+                    self.assertIn("advice recorded at this check", page)
                 if code == "web-page":
                     self.assertIn("optional for the publisher", page)
                     self.assertIn("reader recognized html", page)
@@ -198,7 +200,10 @@ class VisitorFollowup(unittest.TestCase):
                 item = register.pending(12, source, first, other)
                 answer = pages.separate_result(item)
                 self.assertIn("read the file at the submitted address", answer)
-                self.assertNotIn("https://", answer)
+                self.assertIn("Requested file at the ontology IRI · `" + self.address + "`", answer)
+                self.assertNotIn(source, answer)
+                if status == 404:
+                    self.assertEqual(answer.count("HTTP 404"), 1)
                 item.update(key=self.item["key"], listed=first, last_successful=first, change="unchanged")
                 detail = text(pages.listing(item))
                 for view in (answer, text(pages.home([item])), detail, text(pages.submission(item))):
@@ -248,7 +253,7 @@ class VisitorFollowup(unittest.TestCase):
         answer = text(pages.separate_result(item))
         item.update(key=self.item["key"], listed=self.first, last_successful=self.first, change="unchanged")
         for view in (answer, text(pages.home([item])), text(pages.listing(item))):
-            self.assertIn("problem concerns an imported file", view)
+            self.assertIn("imported file 1 · " + self.address + "/leaf", view.replace("`", ""))
             self.assertIn("size of the imported files and the total limit", view)
             self.assertIn("catalog maintainers can investigate", view)
             self.assertNotIn("publisher can check the import", view)
@@ -256,6 +261,7 @@ class VisitorFollowup(unittest.TestCase):
     def test_an_iri_outside_the_address_rules_was_never_requested(self):
         for code, rule, iri, reason in (
             ("address-not-accepted", "scheme", "urn:x:y", "http or https"),
+            ("address-not-accepted", "host-name", "http://localhost/trees", "cannot use"),
             ("address-not-accepted", "port", "https://example.org:8443/trees", "unsupported port"),
             ("address-query", None, "https://example.org/trees", "contains a query"),
         ):
@@ -268,6 +274,17 @@ class VisitorFollowup(unittest.TestCase):
                 self.assertIn("outcome no request made", submission)
                 item.update(key=self.item["key"], listed=first, last_successful=first,
                             latest=self.good, change="unchanged")
+                for render in (pages.submission, pages.listing):
+                    html = render(item)
+                    anchor = "evidence-check-at-the-ontology-iri"
+                    self.assertIn(f'href="#{anchor}">See the recorded reason</a>', html)
+                    linked = html.split(f'<summary id="{anchor}">', 1)[1].split("</details>", 1)[0]
+                    evidence = Markup(linked).text
+                    if code == "address-query":
+                        self.assertIn("The ontology IRI contains a query.", evidence)
+                        self.assertNotIn("Recorded at this check", evidence)
+                    else:
+                        self.assertIn("Recorded at this check · " + stop["cause"], evidence)
                 for view in (answer, submission, text(pages.home([item])), text(pages.listing(item))):
                     self.assertIn("did not request the ontology iri", view)
                     self.assertIn(reason, view)

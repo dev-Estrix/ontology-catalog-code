@@ -55,11 +55,65 @@ class TwoCopies(TestCase):
         for render in (pages.submission, pages.listing):
             html = render(item)
             panel = html.split("<h2>Check at the ontology IRI</h2>", 1)[1].split("</aside>", 1)[0]
-            for section in (Markup(panel).text, evidence_text(html, "check-at-the-ontology-iri"),
-                            evidence_text(html, "listed-reading")):
-                self.assertIn("Main file · " + iri, section)
+            # The panel explains each limitation. The two evidence sections
+            # also name the file in the account of the saved stop.
+            summary = Markup(panel).text
+            separate = evidence_text(html, "check-at-the-ontology-iri")
+            listed = evidence_text(html, "listed-reading")
+            self.assertIn("limitation in the file at the ontology IRI.", summary)
+            self.assertEqual(summary.split().count(iri), 1)
+            self.assertNotIn("limitation in the main file", summary)
+            self.assertIn("left 5 RDF statements unread", summary)
+            for section in (separate, listed):
                 self.assertIn("found this in the file at the ontology IRI", section)
+                self.assertIn("Main file · " + iri, section)
+                self.assertIn("Recorded at this check · " + alternate["stop"]["cause"], section)
+                self.assertIn("Advice recorded at this check · " + alternate["stop"]["remedy"], section)
+                self.assertNotIn("Next step", section)
+            for section in (summary, separate, listed):
                 self.assertNotIn("Main file · " + entered, section)
             earlier = evidence_text(html, "earlier-reading-at-the-submitted-address")
             self.assertIn("Main file · " + entered, earlier)
             self.assertNotIn("found this in the file at the ontology IRI", earlier)
+
+
+class EarlierSteps(TestCase):
+    def test_failed_followup_keeps_each_earlier_step_in_its_own_evidence(self):
+        from tests.test_visitor_followup import missing
+
+        item = row()
+        first = item["listed"]
+        first.update(outcome="incomplete", stop=stops.explain("axiom-unparsed"))
+        first["documents"].append(dict(first["documents"][0], asked=first["imports"][0],
+                                       answered=first["imports"][0], imports=[], depth=1,
+                                       syntax="Turtle", version_iri=None, ontology_iri=first["imports"][0]))
+        first["owl"] = matching_report(first)
+        main, imported = first["owl"]["documents"]
+        main.update(unparsed=14, guessed_annotations=2)
+        imported.update(guessed_annotations=3)
+        item["latest"] = missing(item["address"])
+        notes = pages.limitations(first, item)
+        self.assertEqual(len(notes), 3)
+        for render in (pages.listing, pages.submission):
+            html = render(item)
+            for title in ("listed-reading", "last-successful-reading"):
+                earlier = evidence_text(html, title)
+                for note in notes:
+                    for field in ("cause", "remedy"):
+                        self.assertIn(note[field], earlier)
+                self.assertIn("Advice recorded at this check", earlier)
+                self.assertIn("The catalog maintainers can check", earlier)
+            self.assertNotIn("14 RDF statements", evidence_text(html, "latest-attempt"))
+
+    def test_withdrawn_listing_keeps_the_steps_for_its_latest_attempt(self):
+        item = row()
+        latest = deepcopy(item["listed"])
+        latest.update(outcome="incomplete", imports=[], stop=stops.explain("axiom-guessed"))
+        latest["owl"] = matching_report(latest)
+        latest["owl"]["documents"][0].update(undeclared_annotations=1)
+        item.update(status="withdrawn", withdrawn_reason="Retired", latest=latest)
+        note, = pages.limitations(latest, item)
+        for render in (pages.listing, pages.submission):
+            html = render(item)
+            self.assertIn(note["remedy"], evidence_text(html, "latest-attempt"))
+            self.assertNotIn(note["remedy"], evidence_text(html, "listed-reading"))
