@@ -210,9 +210,10 @@ def read(work, robot, *, fixture_reader=None):
     summary = load(out / "summary.json")
     require(summary["plan"] == digest(job) and summary["binding"] == binding(job))
     items = job["items"]
-    completed, faults = 0, {}
+    completed, faults, starts = 0, {}, []
     if items:
         with nullcontext(fixture_reader) if fixture_reader else _prepared(robot) as reader:
+            starts = getattr(reader, "starts", starts)
             for i, item in enumerate(items):
                 folder, parts, places = work / str(i), {}, []
                 if not (folder / "headers.json").exists():
@@ -236,4 +237,4 @@ def read(work, robot, *, fixture_reader=None):
                     faults[str(item["ref"])] = places[0]
                 completed += 1
     save(out / "summary.json", summary)
-    return _report("checked", completed, items, faults)
+    return _report("checked", completed, items, faults) | ({"reader_starts": starts} if starts else {})

@@ -5,10 +5,12 @@ from errno import ENETUNREACH, EHOSTUNREACH
 from hashlib import file_digest
 import os
 from pathlib import Path
+import resource
 import socket
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
+from time import monotonic
 
 from .checks import is_name
 from .evidence import MAX_RESULT, READER, READER_SHA256, decode, load, packed, require
@@ -17,10 +19,18 @@ from .fetch import shown
 SOURCE = Path(__file__).with_name("ReadAxioms.java")
 # More than a report can hold: 100 files, with 60 examples each. The record has a limit of its own.
 MAX_REPORT = 16 * MAX_RESULT
+# javac needs a few seconds for the reader. On one hosted machine it did not end in 60, and that cost every listing its check.
+# So a start that reaches its limit is given up for another one, which gets more time.
+START_SECONDS = 60, 120, 240
 
 
 class StepFault(Exception):
     """The axiom step failed through the catalog's own doing. The word of stops.STEP_FAULTS says how."""
+
+
+def _processor_seconds():
+    used = resource.getrusage(resource.RUSAGE_CHILDREN)
+    return used.ru_utime + used.ru_stime
 
 
 def check_isolation():
@@ -68,6 +78,7 @@ class StructuralReader:
     def __init__(self, jar):
         self.jar = jar.resolve()
         self.workspace = None
+        self.starts = []
 
     def __enter__(self):
         check_isolation()
@@ -77,16 +88,33 @@ class StructuralReader:
         self.environment = {"PATH": os.environ["PATH"], "HOME": str(home), "TZ": "UTC"}
         self.classpath = os.pathsep.join((str(home), str(self.jar)))
         try:
-            subprocess.run(
-                ["javac", "-encoding", "UTF-8", "-proc:none", "-cp", str(self.jar),
-                 "-d", str(home), str(SOURCE.resolve())],
-                cwd=home, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL, env=self.environment, check=True, timeout=60,
-            )
+            self._compile(home)
         except BaseException:
             self.workspace.cleanup()
             raise
         return self
+
+    def _compile(self, home):
+        """Compile the reader. Note for the log how long each start took, and how much of a processor it got."""
+        # Java's first compiler and its plain collector do for one small file, and take far less of the processor.
+        # Without its performance file, no start waits for the disk under /tmp.
+        command = ["javac", "-J-XX:TieredStopAtLevel=1", "-J-XX:+UseSerialGC", "-J-XX:-UsePerfData",
+                   "-encoding", "UTF-8", "-proc:none", "-cp", str(self.jar), "-d", str(home), str(SOURCE.resolve())]
+        for limit in START_SECONDS:
+            began, used = monotonic(), _processor_seconds()
+            try:
+                subprocess.run(
+                    command, cwd=home, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL, env=self.environment, check=True, timeout=limit,
+                )
+                return
+            except subprocess.TimeoutExpired as error:
+                last = error
+            finally:
+                self.starts.append({"seconds": round(monotonic() - began, 1),
+                                    "processor_seconds": round(_processor_seconds() - used, 1)})
+        last.reader_starts = self.starts
+        raise last
 
     def __exit__(self, *args):
         self.workspace.cleanup()

@@ -209,6 +209,8 @@ def main(argv=None, *, transport=None):
             code, report = run(args, transport)
     except Exception as error:
         code, report = 1, {"error": step + "-failed", "at": place(error)}
+        if starts := getattr(error, "reader_starts", None):
+            report["reader_starts"] = starts
     finally:
         logging.disable(previous)
     print(json.dumps(report, allow_nan=False))
